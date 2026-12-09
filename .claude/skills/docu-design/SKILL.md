@@ -1,0 +1,99 @@
+---
+name: "docu-design"
+description: "Use for any documentation or presentation output: slide decks, technical reports, design reviews, user guides, READMEs, datasheets, HTML documentation pages, Word/PDF documents, and the figures, tables and diagrams inside them. Enforces a formal house style: white background, navy blue titles and labels, gray explanatory text, professional wording, and concise bullet points."
+---
+
+# Formal Documentation Standard
+
+Produce documentation that reads as if a senior engineer or technical lead wrote it for a design review: clean, structured, restrained and precise. The same standard applies to slides, documents, web pages and figures.
+
+## 1. Color System
+
+Use this palette in every medium (PPTX, DOCX, PDF, HTML/CSS, Markdown with styling, Marp, matplotlib, diagrams). Use no other colors except the accent rules below.
+
+| Role | Color | Hex | Use for |
+|---|---|---|---|
+| Background | White | `#FFFFFF` | Every page, slide, figure and table body |
+| Titles | Navy blue | `#1B365D` | Document, slide, chapter and section titles |
+| Labels | Navy blue | `#1B365D` | Table headers, the "Figure 3." / "Table 2." prefix of captions, axis titles, field names, lead-in terms of bullets, callout headings |
+| Explanatory text | Dark gray | `#333333` | Body paragraphs, bullet text, table cells, descriptions |
+| Secondary text | Slate gray | `#5A6577` | Captions, footnotes, footers, page numbers, metadata, units in tables |
+| Lines and borders | Light slate | `#D0D7DE` | Table borders, dividers, chart gridlines |
+| Emphasis rule | Navy blue | `#1B365D` | Title underline, the rule under a table header row, one key divider per page |
+| Alternate row | Off-white | `#F6F8FA` | Zebra striping in tables only |
+
+- **Background is always plain white.** No dark themes, gradients, textures, watermarks or decorative shapes.
+- **Navy marks structure; gray carries explanation.** Titles and labels tell the reader where they are; gray text tells them what it means. Never set body paragraphs in navy, and never set titles in gray.
+- **Charts and diagrams:** navy for the primary series or block, slate and lighter navy tints (`#4A6A94`, `#8FA6C4`) for secondary ones. Use one restrained accent (e.g. muted red `#A33A3A`) only to flag a violation, failure or the single value the reader must notice.
+- **Contrast:** all text colors above pass WCAG AA on white. Do not use lighter grays for text.
+
+## 2. Typography
+
+- **Fonts:** one sans-serif family throughout: `Calibri`, `Arial`, `Helvetica Neue` or `Inter`. Monospace (`Consolas`, `JetBrains Mono`, `Menlo`) only for code, commands, file paths and netlists.
+- **Hierarchy (slides):** title 24–28 pt bold navy; section or column header 14–16 pt bold navy; body 12–14 pt regular gray; captions 10–11 pt slate.
+- **Hierarchy (documents and web pages):** H1 20–24 pt bold navy; H2 16–18 pt bold navy; H3 13–14 pt bold navy; body 10.5–11 pt (16 px on web) gray, line height 1.4–1.5; captions 9–10 pt slate.
+- **Emphasis:** bold for defined terms and labels; italics sparingly for variables and titles of external works. No underlining except links, no all-caps paragraphs, no colored body text.
+
+## 3. Writing Standard
+
+- **Register:** objective, third-person or imperative, formal technical English. State facts, decisions and results; avoid opinion unless it is a labeled recommendation.
+- **No filler or marketing language.** Remove throat-clearing ("In this section we will…"), hype adjectives (*seamless, powerful, cutting-edge, revolutionary, effortless, robust* without evidence) and rhetorical questions.
+- **Precise and quantified.** Prefer "Phase noise is −112 dBc/Hz at 1 MHz offset" to "phase noise is very good". Give units with every number, use SI prefixes correctly, and keep significant figures consistent.
+- **Titles are formal noun phrases or result statements** that name the exact subject.
+  - Weak: *"Making the PLL Even Better"*, *"Let's Talk Layout"*
+  - Strong: *"Loop-Filter Redesign for 2 MHz Bandwidth"*, *"Layout Parasitics Reduce VCO Tuning Range by 8 %"*
+- **Lead with the conclusion.** Each section or slide opens with the main point; supporting detail follows.
+- **Consistent terminology.** Define each term and acronym at first use, then use exactly the same word every time.
+- **Active voice and short sentences** (aim for under 25 words). One idea per sentence.
+
+## 4. Bullet Points
+
+Use bullets when the content is a set of parallel items: components, steps, findings, requirements, options. Use prose when the content is an argument or a causal explanation that needs connecting words.
+
+- **Lead-in label, then explanation:** start bullets that describe items with a bold navy term and a colon, followed by gray text.
+  - **Loop filter:** third-order passive, 2 MHz bandwidth, 60° phase margin.
+- **Parallel grammar:** all bullets in a list start the same way (all nouns, or all imperative verbs).
+- **Length:** at most about 15 words per bullet on slides, 2 lines in documents; at most 5–6 bullets per group; at most 2 levels of nesting.
+- **Numbered lists** only for ordered procedures or ranked items.
+- **No terminal periods** on fragment bullets; use periods when bullets are full sentences. Be consistent within a list.
+
+## 5. Layout
+
+- **Whitespace:** leave at least 30 % of each slide empty; use generous margins (≥ 2 cm on pages) and spacing between sections.
+- **Grid alignment:** left-align text; align titles, text blocks, tables and figures to the same left and top margins. Center only title-slide elements if at all.
+- **One message per slide or figure.** Split dense content rather than shrinking the font.
+- **Purposeful visuals only:** include a table, chart or diagram only when it explains architecture, data, a flow or a comparison better than text.
+
+## 6. Standard Structures
+
+**Slides**
+1. **Title slide:** left-aligned navy title (32–36 pt), gray subtitle, slate metadata (author, date, version), thin navy rule.
+2. **Content slide:** navy title top-left, thin divider, one- or two-column bullets or a table, slate footer with page number.
+3. **Comparison or specification table:** bold navy header text on white with a 1.5 px navy rule beneath, alternating white and `#F6F8FA` rows, gray cell text, 1 px light-slate borders, units in the header or a slate unit column.
+4. **Results slide:** one figure with a navy title stating the result, a slate caption, and at most three gray bullets interpreting it.
+
+**Documents (reports, design reviews, user guides)**
+1. **Title block:** navy title, gray subtitle, slate metadata line (author, date, version, status).
+2. **Summary:** 3–5 bullets or one short paragraph with the purpose, the main results and the decisions needed.
+3. **Body sections:** numbered navy headings (1, 1.1, 1.1.1); gray prose and bullets; figures and tables numbered and captioned ("**Figure 2.** VCO tuning curve, TT corner, 27 °C.") with the label in navy and the caption in slate.
+4. **Conclusions and next steps:** bullets with owners or conditions where relevant.
+5. **References and appendices:** consistent citation format; appendices for derivations, raw data and long tables.
+
+**READMEs and Markdown** (colors cannot be set): apply the structure and writing rules; use `#`/`##` headings, bold lead-in labels, tables for specifications, fenced code blocks for commands. Use the colors as soon as the Markdown is rendered to HTML or PDF.
+
+## 7. Prohibited Elements
+
+- Emojis, icons used as decoration, glowing or gradient badges, glassmorphism, drop shadows, 3D effects, clip art and stock illustrations.
+- Dark or colored slide backgrounds, colored body text, more than one accent color.
+- Exclamation marks, rhetorical questions, casual or conversational phrasing.
+- Unlabeled axes, figures without captions, numbers without units.
+
+## 8. Final Check
+
+Before delivering, verify:
+- [ ] Background white; titles and labels navy `#1B365D`; explanatory text gray `#333333`; captions slate `#5A6577`.
+- [ ] Every title is a formal noun phrase or result statement.
+- [ ] No filler, hype words or emojis; terminology consistent; acronyms defined.
+- [ ] Bullets parallel, concise, with bold lead-in labels where they describe items.
+- [ ] Every figure and table numbered, captioned, with labeled axes and units.
+- [ ] Rendered output inspected (screenshot or PDF page) for alignment, overflow and contrast.
