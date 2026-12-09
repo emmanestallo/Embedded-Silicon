@@ -9,7 +9,7 @@ This file is the user's standing instruction to delegate to `opus-worker`; no fu
 - Digital physical design (SDC constraints, synthesis, floorplan, power network, placement, CTS, routing, STA and timing closure, DRC/LVS sign-off, HDLPhy runs, place-and-route blocks inside an analog top level): load the `physical-design-engineering` skill first.
 - EDA tool development (simulators, schematic/layout editors, netlisters, DRC/LVS/PEX, synthesis/PnR flows, file-format parsers, graph algorithms on netlists and layouts): load the `eda-tool-development` skill first.
 - General software and application development (desktop apps in Electron/Qt, web apps and APIs, CLIs, Python/Node tooling, packaging and installers): load the `software-development` skill first. For EDA tools, load it together with `eda-tool-development`.
-- Documentation of any kind (reports, design reviews, user guides, READMEs, HTML pages, figures) and slides: load the `docu-design` skill first.
+- Documentation of any kind (reports, design reviews, user guides, READMEs, HTML pages, figures) and slides: load the `docu-design` skill first. Slide decks are implemented in Google Slides and stored in the user's Drive folder `My Drive / chip development group / progress reports (EJ)` (procedure in the skill, section 8).
 - The orchestrator loads the relevant skill before planning, so it can judge the work against it. The worker starts cold and does not see skills the orchestrator loaded: every brief names the skill(s) the worker must load itself.
 
 ## Orchestrator (main session, Fable 5.2, xhigh)

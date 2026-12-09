@@ -88,7 +88,20 @@ Use bullets when the content is a set of parallel items: components, steps, find
 - Exclamation marks, rhetorical questions, casual or conversational phrasing.
 - Unlabeled axes, figures without captions, numbers without units.
 
-## 8. Final Check
+## 8. Slide Delivery: Google Slides
+
+Slide decks are built as native Google Slides presentations, not as PPTX, HTML or Marp files, unless the user names another format for that deck.
+
+- **Destination folder:** `My Drive / chip development group / progress reports (EJ)` in the user's Google Drive. Every new deck is stored there.
+- **Connectors:** the `claude.ai Google Slides` connector edits a deck; the `claude.ai Google Drive` connector locates the folder and creates the file. On a new device both are signed in once with `/mcp`.
+- **Creating the deck:** the Slides connector reads and updates an existing presentation only; it cannot create one or place it in a folder. Create the empty presentation in the destination folder with the Drive connector. If no available tool can create it there, ask the user to create an empty deck in the folder and send its link; do not create it elsewhere and do not fall back to another format without asking.
+- **Building the slides:** use `update_presentation` (batchUpdate requests) on that presentation ID: `createSlide` with the `BLANK` layout, then text boxes, lines and tables placed explicitly, so that the house style is set by the requests and not by the deck's theme.
+- **House style in the API:** colors are given as RGB fractions: navy `#1B365D` = (0.106, 0.212, 0.365), dark gray `#333333` = (0.2, 0.2, 0.2), slate `#5A6577` = (0.353, 0.396, 0.467), light slate `#D0D7DE` = (0.816, 0.843, 0.871), off-white `#F6F8FA` = (0.965, 0.973, 0.980). Set the page background to white. Sections 1 to 7 apply unchanged.
+- **Figures:** `createImage` accepts only a publicly reachable URL. Never upload design data, simulation results or layouts to a public host to satisfy this. Draw diagrams with native shapes and lines, put data in native tables, and for a plot that must be an image, ask the user how to supply it (for example, a file they place in Drive).
+- **Verification:** read back each slide with `read_slide_page_thumbnail` and inspect it for alignment, overflow and contrast before reporting the deck as complete.
+- **Hand-over:** report the presentation link and the folder it is in.
+
+## 9. Final Check
 
 Before delivering, verify:
 - [ ] Background white; titles and labels navy `#1B365D`; explanatory text gray `#333333`; captions slate `#5A6577`.
@@ -97,3 +110,4 @@ Before delivering, verify:
 - [ ] Bullets parallel, concise, with bold lead-in labels where they describe items.
 - [ ] Every figure and table numbered, captioned, with labeled axes and units.
 - [ ] Rendered output inspected (screenshot or PDF page) for alignment, overflow and contrast.
+- [ ] Slide decks: built in Google Slides, stored in `My Drive / chip development group / progress reports (EJ)`, thumbnails inspected, link reported.
