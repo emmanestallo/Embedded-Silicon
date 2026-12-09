@@ -1,4 +1,36 @@
 {
   "model": "fable",
-  "effortLevel": "high"
+  "effortLevel": "high",
+  "permissions": {
+    "disableBypassPermissionsMode": "disable"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write|NotebookEdit|Grep|Glob|WebSearch|WebFetch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\"",
+            "timeout": 15,
+            "onFailure": "block",
+            "statusMessage": "Checking the call against the guardrail"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\"",
+            "timeout": 15,
+            "onFailure": "block",
+            "statusMessage": "Checking the prompt for pasted tool output"
+          }
+        ]
+      }
+    ]
+  }
 }

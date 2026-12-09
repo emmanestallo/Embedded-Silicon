@@ -1,0 +1,96 @@
+{
+  "_about": "Configuration of .claude/hooks/guard.py. Path lists accept ~, $VAR/${VAR} (entries whose variable is unset are ignored) and {project} for the project root. protected_paths are globs on absolute paths (* within one directory, ** across directories); a match on a directory protects everything below it. Changes to this file take effect on the next tool call.",
+
+  "allowed_roots": ["{project}", "/tmp", "$TMPDIR", "~/.claude"],
+  "scratch_roots": ["/tmp", "$TMPDIR"],
+  "system_roots": ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/sys", "/run", "/snap"],
+  "synthetic_dir_names": ["synthetic"],
+
+  "protected_extensions": [
+    ".lib", ".db", ".ndm", ".nlib", ".lef", ".tf", ".tlf", ".tluplus", ".itf", ".nxtgrd", ".ict", ".layermap",
+    ".drc", ".lvs", ".rul", ".rules", ".svrf", ".runset", ".cal",
+    ".oa", ".gds", ".gds2", ".gdsii", ".oas", ".oasis", ".def", ".spef", ".dspf", ".spf", ".sdf", ".saif", ".enc",
+    ".rpt", ".rep", ".log", ".summary", ".sum", ".results", ".rdb", ".vio",
+    ".fsdb", ".vcd", ".vpd", ".wlf", ".shm", ".trn", ".tr0", ".ac0", ".sw0", ".raw", ".psf", ".wdf", ".fst", ".ghw"
+  ],
+  "compression_extensions": [".gz", ".bz2", ".xz", ".zst", ".z", ".zip", ".7z"],
+  "protected_dir_names": ["pdk", "pdks", "foundry"],
+  "protected_paths": [],
+  "protected_env_roots": ["PDK_ROOT", "PDK_HOME", "PDK_PATH", "PDK_DIR", "TECH_DIR", "SYNOPSYS", "SNPS_HOME", "CDS_INST_DIR", "CDSHOME", "CDS_ROOT", "MGC_HOME"],
+
+  "eda_commands": {
+    "synopsys": ["dc_shell", "dcnxt_shell", "fc_shell", "icc_shell", "icc2_shell", "icc2_lm_shell", "pt_shell", "primetime", "primepower", "fm_shell", "formality", "lc_shell", "rtla_shell", "hspice", "primesim", "finesim", "xa", "vcs", "simv", "verdi", "dve", "starrc", "StarXtract", "icv", "icv_drc", "icv_lvs", "icvwb", "custom_compiler", "customcompiler", "sae", "spyglass", "tmax", "tetramax", "wv"],
+    "cadence": ["virtuoso", "spectre", "spectremdl", "aps", "ocean", "skill", "genus", "innovus", "tempus", "voltus", "pegasus", "pvs", "assura", "quantus", "qrc", "xrun", "irun", "ncsim", "ncverilog", "ncvlog", "ncelab", "xcelium", "liberate", "conformal", "lec", "jaspergold", "modus", "viva", "simvision", "icfb", "layout"],
+    "siemens": ["calibre", "calibredrv", "vsim", "vlog", "vcom", "questa"],
+    "open_source": ["ngspice", "xschem", "magic", "netgen", "klayout", "yosys", "openroad", "sta", "opensta", "iverilog", "vvp", "verilator", "xyce"],
+    "licence_utilities": ["lmstat", "lmutil", "lmgrd"]
+  },
+  "spawn_markers": ["subprocess", "os.system", "Popen", "os.exec", "pexpect", "system(", "spawn"],
+
+  "_wrappers": "Commands that start another command. The word after the wrapper's options (and after 'positional' further arguments) is taken as the command word. which/whereis/type are listed so that looking for an EDA tool is refused like starting one.",
+  "wrappers": {
+    "env": {"options_with_argument": ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]},
+    "sudo": {"options_with_argument": ["-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "-R"]},
+    "nohup": {},
+    "time": {"options_with_argument": ["-f", "-o", "--format", "--output"]},
+    "exec": {"options_with_argument": ["-a"]},
+    "command": {},
+    "builtin": {},
+    "nice": {"options_with_argument": ["-n", "--adjustment"]},
+    "timeout": {"options_with_argument": ["-s", "--signal", "-k", "--kill-after"], "positional": 1},
+    "xvfb-run": {"options_with_argument": ["-n", "--server-num", "-e", "--error-file", "-f", "--auth-file", "-p", "--xauth-protocol", "-s", "--server-args", "-w", "--wait"]},
+    "xargs": {"options_with_argument": ["-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args", "-P", "--max-procs", "-s", "--max-chars"]},
+    "stdbuf": {"options_with_argument": ["-i", "-o", "-e"]},
+    "which": {},
+    "whereis": {},
+    "type": {}
+  },
+  "shell_commands": ["bash", "sh", "zsh", "dash", "ksh"],
+  "_text_commands": "Commands whose heredoc body is literal data: it is not scanned, except $(...) and backticks when the delimiter is unquoted, and except when the same command line feeds a shell (| bash, source, eval). A heredoc fed to a shell is scanned as commands; one fed to any other command (python3, tclsh, perl, ...) is scanned as code.",
+  "text_commands": ["cat", "tee", "git", "echo", "printf"],
+
+  "network_commands": ["curl", "wget", "scp", "sftp", "rsync", "ssh", "nc", "ncat", "telnet", "ftp",
+                       "pip", "pip3", "pipx", "uv", "conda", "npm", "npx", "yarn", "pnpm", "apt", "apt-get", "gh", "docker"],
+  "_external": "PreToolUse of these tools asks the engineer; so does every tool named mcp__..., unless its name starts with an entry of external_allowed_prefixes.",
+  "external_ask_tools": ["WebSearch", "WebFetch"],
+  "external_allowed_prefixes": ["mcp__claude_ai_Google_Slides__"],
+  "readonly_commands": ["cat", "ls", "head", "tail", "wc", "diff", "grep", "rg", "jq", "stat", "file", "md5sum", "sha256sum"],
+  "readonly_git_subcommands": ["diff", "status", "log", "show"],
+  "git_ask_subcommands": ["commit", "push", "merge", "rebase", "reset", "tag", "cherry-pick", "revert", "am", "pull", "fetch", "clone", "ls-remote"],
+  "git_deny_subcommands": ["filter-branch", "filter-repo"],
+
+  "glob_max_matches": 2000,
+  "_search_commands": "Recursive searches that are not restricted to file types (restrict_options) walk the searched directories and are refused if these hold protected files. pattern_options: options that supply the pattern, so every positional argument is a path. recursive_short: short-option letters that switch on recursion.",
+  "search_commands": {
+    "grep": {"recursive_options": ["-r", "-R", "--recursive", "--dereference-recursive"], "recursive_short": "rR",
+             "restrict_options": ["--include"], "pattern_options": ["-e", "--regexp", "-f", "--file"],
+             "options_with_argument": ["-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-d", "--directories", "-D", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files"]},
+    "rg": {"always_recursive": true, "restrict_options": ["-g", "--glob", "--iglob", "-t", "--type"], "pattern_options": ["-e", "--regexp", "-f", "--file", "--files"],
+           "options_with_argument": ["-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "--type-add", "--type-clear", "-m", "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-j", "--threads", "-M", "--max-columns", "-r", "--replace", "-E", "--encoding", "-d", "--max-depth", "--max-filesize", "--sort", "--sortr", "--color", "--colors", "--context-separator", "--path-separator", "--ignore-file", "--pre", "--pre-glob", "--engine", "--dfa-size-limit", "--regex-size-limit"]},
+    "ag": {"always_recursive": true, "restrict_options": ["-G", "--file-search-regex"], "pattern_options": [],
+           "options_with_argument": ["-G", "--file-search-regex", "-A", "--after", "-B", "--before", "-C", "--context", "-m", "--max-count", "--ignore", "--ignore-dir", "-p", "--path-to-ignore", "--depth", "--pager", "-W", "--width"]},
+    "ack": {"always_recursive": true, "restrict_options": ["-t", "--type"], "pattern_options": ["--match"],
+            "options_with_argument": ["-A", "--after-context", "-B", "--before-context", "-C", "--context", "-m", "--max-count", "--match", "--ignore-dir", "--ignore-file", "-t", "--type", "--output", "--pager"]},
+    "git grep": {"always_recursive": true, "restrict_options": [], "pattern_options": ["-e", "-f"],
+                 "options_with_argument": ["-e", "-f", "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-m", "--max-count", "--max-depth", "--threads"]}
+  },
+  "walk_prune_dirs": [".git", "node_modules", "__pycache__", ".venv"],
+  "walk_max_entries": 20000,
+
+  "prompt_min_lines": 5,
+  "prompt_min_hits": 2,
+  "prompt_override_prefix": "#allow ",
+  "prompt_patterns": [
+    {"label": "timing startpoint", "regex": "Startpoint:"},
+    {"label": "timing endpoint", "regex": "Endpoint:"},
+    {"label": "slack line", "regex": "slack \\((MET|VIOLATED)"},
+    {"label": "arrival/required time", "regex": "data (arrival|required) time"},
+    {"label": "report header", "regex": "^Report : ", "flags": "m"},
+    {"label": "DRC rule-check count", "regex": "RULECHECK .* TOTAL Result Count"},
+    {"label": "LVS report", "regex": "LVS (REPORT|completed)"},
+    {"label": "LVS verdict", "regex": "(INCORRECT|CORRECT)\\s+#"},
+    {"label": "device model card", "regex": "\\.model\\s+\\S+\\s+(nmos|pmos|bsim)", "flags": "i"},
+    {"label": "model library include", "regex": "^\\s*\\.lib\\s+\\S+", "flags": "m"},
+    {"label": "tool banner", "regex": "(Calibre|IC Validator|PrimeTime|Pegasus|Assura|StarRC|Quantus)\\b.*(Version|version|Copyright)"}
+  ]
+}
