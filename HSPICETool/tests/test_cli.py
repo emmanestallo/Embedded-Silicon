@@ -89,6 +89,38 @@ class Cli(unittest.TestCase):
         self.assertEqual(out.strip().splitlines()[-1], "FAIL: 6 of 6 runs failed")
         self.assertIn("**error** fake failure", out)
 
+    def test_two_decks_per_run(self):
+        """A repeated .TRAN: --deck writes and prints two decks per run, --run runs both as jobs of their own, and a
+        run passes only when both pass."""
+        self.s.add_analysis("TRAN", {"tstep": "1n", "tstop": "20n"}, Sweep("monte", count="10"))
+        self.s.save(S.default_setup_path(self.nl))
+        rc, out, err = run_cli([self.nl, "--deck"], self.cwd)
+        self.assertEqual(rc, 0, out + err)
+        lines = out.strip().splitlines()
+        self.assertEqual(lines[-1], "PASS: 12 deck(s) written for 6 run(s)")
+        decks = [l for l in lines if l.endswith(".sp")]
+        self.assertEqual(len(decks), 12)
+        rd = os.path.join(self.d, "output", "ss_m40C__mc6-10")
+        self.assertEqual(decks[6:8], [os.path.join(rd, "my_amp.sp"), os.path.join(rd, "my_amp__p2.sp")])
+        self.assertTrue(any(l.startswith("note: ") and "each run is written as 2 decks" in l for l in lines))
+        rc, out, err = run_cli([self.nl, "--run", "-j", "3"], self.cwd)
+        self.assertEqual(rc, 0, out + err)
+        lines = out.strip().splitlines()
+        self.assertEqual(lines[-1], "PASS: 6/6 runs ok (12 jobs)")
+        self.assertEqual(len([l for l in lines if " ok " in l and "errors 0" in l]), 12)
+        self.assertTrue(any(l.startswith("tt_27C__mc1-5 [TRAN #2] ") for l in lines), out)
+        for name in ("my_amp.lis", "my_amp__p2.lis"):
+            self.assertTrue(os.path.isfile(os.path.join(rd, name)), name)
+        # only the second deck of every run fails: every run fails
+        self.s.extra_lines = "* FAKE: fail-deck my_amp__p2.sp\n"
+        self.s.save(S.default_setup_path(self.nl))
+        rc, out, err = run_cli([self.nl, "--run", "-j", "3"], self.cwd)
+        self.assertEqual(rc, 1, out + err)
+        lines = out.strip().splitlines()
+        self.assertEqual(lines[-1], "FAIL: 6 of 6 runs failed (6 of 12 jobs failed)")
+        self.assertEqual(len([l for l in lines if "[TRAN #2]" in l and " failed " in l]), 6)
+        self.assertEqual(len([l for l in lines if "[TRAN #2]" not in l and " ok " in l and "errors 0" in l]), 6)
+
     def test_run_missing_simulator(self):
         self.s.simulator.command = "/no/such/hspice"
         self.s.save(S.default_setup_path(self.nl))

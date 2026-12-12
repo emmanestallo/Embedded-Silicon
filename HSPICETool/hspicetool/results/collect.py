@@ -11,8 +11,16 @@ hints_from_deck  reads the tool-generated deck <stem>.sp: only the statement lin
                .dc / .ac / .tran (logical lines with `+` continuation; the embedded netlist's own
                controls are commented out as `*HSPICETool* ...`, so every such line is the tool's).
 sweep_units_from_deck  units of sweep variables from the same deck: top-level V/I sources (V, A), TEMP (°C).
+               A .DC table whose x name is not the deck's sweep variable (HSPICE writes `VOLTS` for
+               `.DC vin ...`, observed 2026-12-12) takes the x unit of the deck's variable; the variable is
+               kept in tab.info['deck_sweep'].
 load_run       one PostTable per waveform file (lazy), Touchstone tables, measure scalars, the
                listing facts. A file that cannot be read is reported in dataset.warnings and skipped.
+               The deck parts of a run (<stem>.sp, <stem>__p2.sp ..., one per repeated analysis type,
+               see deck.py; run_parts) are loaded into one dataset; part k >= 2 only when its deck exists.
+               A deck with more .TRAN/.AC/.DC statements (with .MEASURE lines of that type) than measure
+               files of that family (.mt# .ma# .ms#) gives a warning naming the missing file (decks
+               written by this version hold at most one statement of a type; older decks may hold more).
 load_output    every run sub-directory of output/; Monte Carlo chunk directories
                <label>__mc<first>-<last> are merged back into <label> in sample order.
 
@@ -22,6 +30,9 @@ the same name in several files of one kind keeps it in the lowest-numbered file 
 '<name>#<number>' in the others. A measure with one row is a float (NaN if failed); with several
 rows (sweep, Monte Carlo) a list of floats in row order (NaN if failed).
 Table naming: the first post file of a kind is '<kind>', later ones '<kind>#<number>'.
+Numbers over the parts: a file number of part k counts on from the same kind in the parts before it (part 2's
+.tr0 / .mt0 after part 1's .tr0 / .mt0 are number 1), so a setup with two .TRAN gives the tables 'tran' and
+'tran#1' and the scalars of part 2's .mt0 the names an .mt1 had ('trise#1').
 """
 import csv
 import io
@@ -39,7 +50,8 @@ from .measfile import read_measure
 from .lisfile import scan_lis
 from .touchstone import read_touchstone
 
-__all__ = ["OutputFile", "Hint", "find_outputs", "hints_from_deck", "sweep_units_from_deck", "load_run",
+__all__ = ["OutputFile", "Hint", "find_outputs", "hints_from_deck", "sweep_units_from_deck", "measure_types_from_deck",
+           "load_run", "run_parts", "is_run_file",
            "RunDataset", "RunSet", "load_output", "stats", "check_spec", "export_csv", "export_measures_csv"]
 
 OutputFile = namedtuple("OutputFile", "path suffix number kind format")
@@ -288,18 +300,67 @@ def _open_with_hints(f, hints):
         try:
             if h is None:
                 return open_post(f.path, kind=f.kind)[0], None
-            return open_post(f.path, kind=f.kind, xname=h.xname, n_sweep=h.n_sweep)[0], None
+            tab = open_post(f.path, kind=f.kind, xname=h.xname, n_sweep=h.n_sweep)[0]
+            if h.kind == "dc" and h.xname:
+                tab.info["deck_sweep"] = h.xname             # the deck's .DC sweep variable (lower case)
+            return tab, None
         except ResultError as e:
             last = str(e)
     return None, last
 
 
 def _apply_sweep_units(tab, units):
-    """Unit of the sweep variable (tab.sweep_unit) and of a swept x without unit (a .DC source) from the deck."""
+    """Unit of the sweep variable (tab.sweep_unit) and of the x axis from the deck.
+
+    x of a .DC table: when the file's x name is not the deck's sweep variable (tab.info['deck_sweep'], set by
+    _open_with_hints; HSPICE writes `VOLTS` for `.DC vin ...`, observed 2026-12-12), the unit is the one of the
+    deck's sweep variable ('' when the deck gives none, e.g. a .PARAM); otherwise a swept x without unit takes
+    the unit of its name."""
     if tab.sweep_name and "," not in tab.sweep_name:
         tab.sweep_unit = units.get(tab.sweep_name.strip().lower(), tab.sweep_unit)
-    if not tab.xunit:
+    deck_x = getattr(tab, "info", {}).get("deck_sweep")
+    if deck_x and str(tab.xname).strip().lower() != deck_x:
+        tab.xunit = units.get(deck_x, "")
+    elif not tab.xunit:
         tab.xunit = units.get(str(tab.xname).strip().lower(), "")
+
+
+_MEAS_FAMILY = (("tran", "mt", ".TRAN"), ("ac", "ma", ".AC"), ("dc", "ms", ".DC"))
+
+
+def measure_types_from_deck(deck_path):
+    """Analysis types ('tran', 'ac', 'dc', ...) of the active .MEASURE / .MEAS lines of the tool's deck."""
+    out = set()
+    for s in _deck_lines(deck_path):
+        toks = s.split()
+        if toks[0].lower() in (".measure", ".meas") and len(toks) > 1:
+            out.add(toks[1].lower())
+    return out
+
+
+def _missing_measure_files(stem, files, hints, mtypes):
+    """Warnings for statements whose measure file is missing: a deck with n statements of one analysis type and
+    .MEASURE lines of that type should give n measure files of that family (.mt0 .. .mt<n-1> for .TRAN, .ma# for
+    .AC, .ms# for .DC). File number k is assumed to belong to the k-th statement (HSPICE simulation guide
+    B-2008.09: two .TRAN statements give mt0/tr0 and mt1/tr1; not checked on the installed version)."""
+    out = []
+    for kind, letters, word in _MEAS_FAMILY:
+        stmts = [h for h in hints if h.kind == kind]
+        if kind not in mtypes or not stmts:
+            continue
+        present = sorted(set(f.number for f in files if f.format == "measure" and f.number is not None
+                             and split_suffix(f.suffix)[0] == letters))
+        if len(present) >= len(stmts):
+            continue
+        found = " ".join("%s.%s%d" % (stem, letters, n) for n in present) or "none"
+        for k, h in enumerate(stmts):
+            if k in present:
+                continue
+            text = h.statement if len(h.statement) <= 60 else h.statement[:57] + "..."
+            out.append("%s.%s%d missing: the deck has %d %s statement(s) and .MEASURE %s lines, measure files "
+                       "found: %s; the measures of statement %d (%s) are not available (file number = statement "
+                       "order assumed)" % (stem, letters, k, len(stmts), word, kind.upper(), found, k + 1, text))
+    return out
 
 
 def _row_value(vals):
@@ -307,86 +368,160 @@ def _row_value(vals):
     return vals[0] if len(vals) == 1 else vals
 
 
+_PART_DECK = r"__p([2-9]|[1-9]\d+)\.sp$"       # <stem>__p<k>.sp, k >= 2 without leading zeros
+
+
+def run_parts(run_dir, stem):
+    """[(part index, file stem)] of one run directory in part order: part 1 (<stem>) always, part k >= 2
+    (<stem>__p<k>) only when its deck <stem>__p<k>.sp exists (deck.write_run writes one deck per part)."""
+    out = [(1, stem)]
+    pat = re.compile("^" + re.escape(stem) + _PART_DECK)
+    try:
+        names = os.listdir(str(run_dir))
+    except OSError:
+        return out
+    ks = sorted(int(m.group(1)) for m in (pat.match(n) for n in names)
+                if m and os.path.isfile(os.path.join(str(run_dir), m.group(0))))
+    return out + [(k, "%s__p%d" % (stem, k)) for k in ks]
+
+
+def is_run_file(name, stem):
+    """True for a file name of any part of a run of `stem`: <stem>.<suffix> or <stem>__p<k>.<suffix>."""
+    return re.match(r"^%s(?:__p\d+)?\.." % re.escape(stem), name, re.S) is not None
+
+
+def _deck_facts(ds, deck):
+    """(hints, sweep units, .MEASURE types) of one part's deck; empty when the deck is missing."""
+    if not os.path.isfile(deck):
+        return [], {}, set()
+    try:
+        hints = hints_from_deck(deck)
+    except ResultError as e:
+        ds.warnings.append(str(e))
+        return [], {}, set()
+    try:
+        units = sweep_units_from_deck(deck)
+        mtypes = measure_types_from_deck(deck)
+    except ResultError:                                      # already reported by hints_from_deck
+        units, mtypes = {}, set()
+    return hints, units, mtypes
+
+
 def load_run(run_dir, stem, label=None):
-    """RunDataset of one run directory (see the module docstring). Never raises for a bad file."""
+    """RunDataset of one run directory (see the module docstring). Never raises for a bad file.
+
+    The parts of a run (deck.write_run: <stem>.sp, <stem>__p2.sp, ...; run_parts) are loaded into one dataset in
+    part order. A file number of part k counts on from the files of the same kind in the parts before it (part 2's
+    .tr0 after part 1's .tr0 is number 1), so tables and scalars are named as if all statements had been in one
+    deck: tables 'tran', 'tran#1'; the measures of part 2's .mt0 as those of an .mt1 ('trise#1' when part 1's .mt0
+    has trise too). Measure tables (info['measures']) are keyed by file name (rc.mt0, rc__p2.mt0).
+    info: 'lis' (part 1's listing facts), 'files' (every part), 'hints' (part 1's deck), 'measures', 'text_files',
+    'parts' [{'index', 'stem', 'deck' (path or None), 'lis' (listing facts or None), 'files', 'hints'}]."""
     run_dir = str(run_dir)
     ds = RunDataset(label if label is not None else os.path.basename(os.path.normpath(run_dir)), path=run_dir)
-    files = find_outputs(run_dir, stem)
-    ds.info["files"] = files
-    ds.info["text_files"] = [f.path for f in files if f.format == "text"]
-    deck = os.path.join(run_dir, stem + ".sp")
-    hints = []
-    if os.path.isfile(deck):
-        try:
-            hints = hints_from_deck(deck)
-        except ResultError as e:
-            ds.warnings.append(str(e))
-    ds.info["hints"] = hints
-    sweep_units = {}
-    if os.path.isfile(deck):
-        try:
-            sweep_units = sweep_units_from_deck(deck)
-        except ResultError:
-            pass                                             # already reported by hints_from_deck
+    ds.info["parts"] = []
     seen_kind = set()
     sweep_of = {}
-    for f in files:
-        if f.format == "ascii":
-            try:
-                tab, err = _open_with_hints(f, hints)
-            except Exception as e:                           # never crash a run load
-                tab, err = None, "%s: %s" % (type(e).__name__, e)
-            if tab is None:
-                known = f.kind in ("tran", "dc", "ac")
-                ds.warnings.append("%s: %s%s" % (os.path.basename(f.path), "" if known else "not readable yet: ", err))
+    per_file = []                                            # (kind, number over the parts, {name: value})
+    offsets = {}                                             # kind -> numbers used by the parts before
+    for index, pstem in run_parts(run_dir, stem):
+        files = find_outputs(run_dir, pstem)
+        deck = os.path.join(run_dir, pstem + ".sp")
+        hints, sweep_units, mtypes = _deck_facts(ds, deck)
+        rec = {"index": index, "stem": pstem, "deck": deck if os.path.isfile(deck) else None, "lis": None,
+               "files": files, "hints": hints}
+        ds.info["parts"].append(rec)
+        ds.info["files"] += files
+        ds.info["text_files"] += [f.path for f in files if f.format == "text"]
+        if index == 1:
+            ds.info["hints"] = hints
+        off = dict(offsets)
+
+        def num(f):
+            return None if f.number is None else f.number + off.get(f.kind, 0)
+        for f in files:
+            if f.format == "ascii":
+                try:
+                    tab, err = _open_with_hints(f, hints)
+                except Exception as e:                       # never crash a run load
+                    tab, err = None, "%s: %s" % (type(e).__name__, e)
+                if tab is None:
+                    known = f.kind in ("tran", "dc", "ac")
+                    ds.warnings.append("%s: %s%s" % (os.path.basename(f.path), "" if known else "not readable yet: ",
+                                                     err))
+                    continue
+                name = f.kind if f.kind not in seen_kind else "%s#%d" % (f.kind, num(f))
+                seen_kind.add(f.kind)
+                tab.analysis = name
+                _apply_sweep_units(tab, sweep_units)
+                ds.tables.append(tab)
+                ds.warnings += ["%s: %s" % (os.path.basename(f.path), w) for w in tab.warnings]
+                if tab.sweep_name:
+                    sweep_of[(f.kind, num(f))] = tab.sweep_name.split(",")
+            elif f.format == "unreadable":
+                ds.warnings.append("%s: not an ASCII post file (binary or other format); set .option post=2 "
+                                   "post_version=2001 (the tool's default) and rerun" % os.path.basename(f.path))
+            elif f.format == "touchstone":
+                try:
+                    tds = read_touchstone(f.path)
+                except Exception as e:
+                    ds.warnings.append("%s: %s" % (os.path.basename(f.path), e))
+                    continue
+                for t in tds.tables:
+                    base = t.analysis
+                    k, name = 1, base
+                    while ds.table(name) is not None:
+                        name = "%s#%d" % (base, k)
+                        k += 1
+                    t.analysis = name
+                    ds.tables.append(t)
+        # measures
+        for f in files:
+            if f.format not in ("measure", "measure-csv"):
                 continue
-            name = f.kind if f.kind not in seen_kind else "%s#%d" % (f.kind, f.number)
-            seen_kind.add(f.kind)
-            tab.analysis = name
-            _apply_sweep_units(tab, sweep_units)
-            ds.tables.append(tab)
-            ds.warnings += ["%s: %s" % (os.path.basename(f.path), w) for w in tab.warnings]
-            if tab.sweep_name:
-                sweep_of[(f.kind, f.number)] = tab.sweep_name.split(",")
-        elif f.format == "unreadable":
-            ds.warnings.append("%s: not an ASCII post file (binary or other format); set .option post=2 "
-                               "post_version=2001 (the tool's default) and rerun" % os.path.basename(f.path))
-        elif f.format == "touchstone":
             try:
-                tds = read_touchstone(f.path)
+                mt = read_measure(f.path, sweep_names=sweep_of.get((f.kind, num(f))))
             except Exception as e:
                 ds.warnings.append("%s: %s" % (os.path.basename(f.path), e))
                 continue
-            for t in tds.tables:
-                base = t.analysis
-                k, name = 1, base
-                while ds.table(name) is not None:
-                    name = "%s#%d" % (base, k)
-                    k += 1
-                t.analysis = name
-                ds.tables.append(t)
-    # measures
-    per_file = []                                            # (kind, number, {name: value}, basename)
-    for f in files:
-        if f.format not in ("measure", "measure-csv"):
-            continue
-        try:
-            mt = read_measure(f.path, sweep_names=sweep_of.get((f.kind, f.number)))
-        except Exception as e:
-            ds.warnings.append("%s: %s" % (os.path.basename(f.path), e))
-            continue
-        ds.info["measures"][os.path.basename(f.path)] = mt
-        ds.warnings += ["%s: %s" % (os.path.basename(f.path), w) for w in mt.warnings if "failed value" not in w]
-        vals = OrderedDict()
-        for c in mt.measure_columns:
-            j = mt.columns.index(c)
-            vals[c] = _row_value([r[j] for r in mt.rows]) if mt.rows else float("nan")
-        per_file.append((f.kind, f.number, vals))
+            ds.info["measures"][os.path.basename(f.path)] = mt
+            ds.warnings += ["%s: %s" % (os.path.basename(f.path), w) for w in mt.warnings if "failed value" not in w]
+            vals = OrderedDict()
+            for c in mt.measure_columns:
+                j = mt.columns.index(c)
+                vals[c] = _row_value([r[j] for r in mt.rows]) if mt.rows else float("nan")
+            per_file.append((f.kind, num(f), vals))
+        if hints:
+            ds.warnings += _missing_measure_files(pstem, files, hints, mtypes)
+        # listing
+        for f in files:
+            if f.format == "lis":
+                try:
+                    li = scan_lis(f.path)
+                except Exception as e:
+                    ds.warnings.append("%s: %s" % (os.path.basename(f.path), e))
+                    continue
+                rec["lis"] = li
+                if index == 1:
+                    ds.info["lis"] = li
+                if li.status in ("error", "aborted", "empty"):
+                    ds.warnings.append("%s: listing status %s (%d errors, %d warnings, %d x job concluded)"
+                                       % (os.path.basename(f.path), li.status, li.n_errors, li.n_warnings,
+                                          li.concluded))
+        # numbers of this part: its statements of a kind (deck) or its highest file number + 1, whichever is more
+        used = {}
+        for h in hints:
+            used[h.kind] = used.get(h.kind, 0) + 1
+        for f in files:
+            if f.number is not None:
+                used[f.kind] = max(used.get(f.kind, 0), f.number + 1)
+        for kind, n in used.items():
+            offsets[kind] = off.get(kind, 0) + n
     owners = {}
-    for kind, num, vals in per_file:
+    for kind, num_, vals in per_file:
         for n in vals:
-            owners.setdefault(n, []).append((kind, num))
-    for kind, num, vals in per_file:
+            owners.setdefault(n, []).append((kind, num_))
+    for kind, num_, vals in per_file:
         for n, v in vals.items():
             own = owners[n]
             kinds = set(k for k, _ in own)
@@ -394,21 +529,9 @@ def load_run(run_dir, stem, label=None):
             if len(kinds) > 1:
                 key = "%s:%s" % (kind, n)
             nums = sorted(x for k, x in own if k == kind)
-            if num != nums[0]:
-                key = "%s#%d" % (key, num)
+            if num_ != nums[0]:
+                key = "%s#%d" % (key, num_)
             ds.scalars[key] = v
-    # listing
-    for f in files:
-        if f.format == "lis":
-            try:
-                li = scan_lis(f.path)
-            except Exception as e:
-                ds.warnings.append("%s: %s" % (os.path.basename(f.path), e))
-                continue
-            ds.info["lis"] = li
-            if li.status in ("error", "aborted", "empty"):
-                ds.warnings.append("%s: listing status %s (%d errors, %d warnings, %d x job concluded)"
-                                   % (os.path.basename(f.path), li.status, li.n_errors, li.n_warnings, li.concluded))
     return ds
 
 

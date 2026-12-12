@@ -537,6 +537,26 @@ class Running(GuiBase):
         self.assertEqual(w.runner.max_parallel, 2)
         self.assertTrue(w.panel.run_btn.isEnabled())
 
+    def test_two_decks_per_run(self):
+        """A repeated .TRAN: one run-table row per deck part, the run fails when one part fails, the job count in the
+        corners summary, the deck dialog shows both decks, the part row's listing is the part's."""
+        s = self._setup("* FAKE: fail-deck my_amp__p2.sp\n", [])
+        s.add_analysis("TRAN", {"tstep": "1n", "tstop": "10n"})
+        s.save(self.setup_path)
+        w = self.open()
+        self.assertIn("2 simulator jobs (2 decks per run", w.corners_tab.summary.text())
+        dlg = w.show_deck()
+        self.assertIn("* ==== deck 2 of 2: my_amp__p2.sp (TRAN) ====", dlg.deck_text())
+        dlg.close()
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
+        self.assertEqual(w.last_summary, "FAIL: 1 of 1 runs failed (1 of 2 jobs failed)")
+        self.assertEqual(w.panel.status_of("nominal_27C"), "ok")
+        self.assertEqual(w.panel.status_of("nominal_27C [TRAN #2]"), "failed")
+        self.assertEqual(w.lis_path("nominal_27C [TRAN #2]"),
+                         os.path.join(self.d, "output", "nominal_27C", "my_amp__p2.lis"))
+        self.assertEqual(w.lis_path("nominal_27C"), os.path.join(self.d, "output", "nominal_27C", "my_amp.lis"))
+
     def test_failed_run_and_stop(self):
         self._setup("* FAKE: fail\n", [])
         w = self.open()

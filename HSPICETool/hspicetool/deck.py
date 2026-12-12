@@ -1,9 +1,30 @@
 """
-deck.py -- expand a Setup into runs and write one complete HSPICE deck per run (no Qt).
+deck.py -- expand a Setup into runs and write the complete HSPICE deck(s) of each run (no Qt).
 
 expand_runs(setup)                  -> [RunSpec]: enabled corner x temperature (x Monte chunk)
-build_deck(setup, netlist, run)     -> DeckResult(text, report, problems, notes)
-write_run(setup, netlist, run)      -> path of <netlist dir>/output/<label>/<stem>.sp
+analysis_parts(setup)               -> [[analysis entry]]: the enabled analyses of each deck part
+build_deck(setup, netlist, run)     -> DeckResult(text, report, problems, notes, parts)
+write_run(setup, netlist, run)      -> [path of every part deck], <netlist dir>/output/<label>/<stem>[__p<k>].sp
+job_label(run_label, part)          -> label of the simulator job of one part
+deck_preview(result)                -> the text of every part, one after another (the GUI's deck view)
+
+Deck parts. A repeated analysis type is written into a deck of its own and run as a simulator job of its
+own, so that every job holds at most one statement of a type and its result files are numbered 0 (the
+installed HSPICE, 2020 or newer, wrote no .mt0 for the first of two .TRAN in one deck, only .mt1).
+The enabled analyses without a requirement (AnalysisDef.requires empty, "primary"; .LIN and LINNF
+excepted) are grouped by type in setup order: part 1 holds the first primary analysis of every type,
+part k (k >= 2) the k-th one of every type that has one. Analyses with a requirement (NOISE, FFT, HBAC,
+...) and the .LIN entries (they reuse the first .AC entry or write their own .AC) stay in part 1, where
+the first analysis of every type is, so they run with the first analysis of their host type only.
+Every part holds the same title, .TEMP, model files, .PARAM, netlist body, extra lines and .OPTION
+line; its own analysis statements; and the .PROBE / .MEASURE lines whose keyword an analysis of that
+part provides (part 1 holds all of them, as the single deck did). A setup without a repeated primary
+type gives one part with exactly the deck text of earlier versions. Part 1 is <stem>.sp, part k
+<stem>__p<k>.sp, all in the run directory; a netlist whose own stem ends in __p<digits> is refused.
+
+DeckResult.text is the text of part 1 (the whole deck when there is one part); DeckResult.parts is
+[DeckPart(index, stem, types, text)] with parts[0].text == text. Problems and notes are those of the
+whole setup (the same for every part).
 
 Deck layout (each block under a `* ---- <block> ----` comment): title line, .TEMP, model files,
 .PARAM (one definition per name, corner wins; before the body so netlist expressions can use
@@ -24,11 +45,13 @@ from . import analyses as an
 from .netlist import rewrite_body, wrap_line, MAX_LINE, OWNED_OPTION_KEYS
 from .setup import Corner, atomic_write_text
 
-__all__ = ["RunSpec", "DeckResult", "expand_runs", "monte_plan", "build_deck", "write_run", "run_dir",
+__all__ = ["RunSpec", "DeckResult", "DeckPart", "expand_runs", "monte_plan", "build_deck", "write_run", "run_dir",
            "deck_stem", "output_root", "temp_label", "safe_name", "owned_option_keys", "param_lines",
-           "model_lines", "merged_params", "param_order_notes"]
+           "model_lines", "merged_params", "param_order_notes", "analysis_parts", "part_stem", "job_label",
+           "deck_preview", "PART_SUFFIX"]
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+PART_SUFFIX = re.compile(r"__p(\d+)$")          # <stem>__p<k>: the deck of part k >= 2 of a run
 
 
 @dataclass
@@ -43,11 +66,20 @@ class RunSpec:
 
 
 @dataclass
-class DeckResult:
+class DeckPart:
+    index: int                         # 1-based part number
+    stem: str                          # file stem: <stem> for part 1, <stem>__p<k> for part k
+    types: tuple                       # analysis keys of the part, in setup order, each once
     text: str
+
+
+@dataclass
+class DeckResult:
+    text: str                          # part 1 (the whole deck when there is one part)
     report: list                       # netlist.Change entries of the body rewrite
     problems: list                     # blocking: the deck is not expected to run as intended
     notes: list = field(default_factory=list)   # non-blocking remarks
+    parts: list = field(default_factory=list)   # [DeckPart], at least one when built by build_deck
 
 
 # ======================================================================== names
@@ -70,6 +102,32 @@ def fmt_temp(t):
 
 def deck_stem(netlist_path):
     return safe_name(Path(str(netlist_path)).stem, "deck")
+
+
+def part_stem(stem, index):
+    """File stem of part `index` (1-based) of a run: <stem> for part 1, <stem>__p<index> after."""
+    return stem if index <= 1 else "%s__p%d" % (stem, index)
+
+
+def job_label(run_label, part):
+    """Label of the simulator job of one DeckPart: the run label for part 1, '<label> [TRAN #2, AC #2]' after."""
+    if part.index <= 1:
+        return run_label
+    return "%s [%s]" % (run_label, ", ".join("%s #%d" % (t, part.index) for t in part.types))
+
+
+def deck_preview(result):
+    """Text of every part of a DeckResult, one after another, each under a comment header naming its file;
+    the plain deck text when there is one part."""
+    parts = getattr(result, "parts", None) or []
+    if len(parts) <= 1:
+        return result.text
+    out = []
+    for p in parts:
+        out.append("* ==== deck %d of %d: %s.sp (%s) ====\n" % (p.index, len(parts), p.stem,
+                                                                " ".join(p.types) or "-"))
+        out.append(p.text)
+    return "".join(out)
 
 
 def output_root(netlist_path):
@@ -178,6 +236,79 @@ def expand_runs(setup, split_monte=True):
                 runs.append(RunSpec(label, c.name, float(t), list(lines), OrderedDict(c.params), None,
                                     list(probs)))
     return runs
+
+
+def analysis_parts(setup):
+    """[[enabled analysis entry, ...] per deck part] (at least one part, possibly empty). Part 1: every entry
+    except the 2nd, 3rd, ... primary entry of a type (analyses.splits_repeats); part k: the k-th primary entry of
+    every type that has one. Setup order within a part. An entry of unknown type stays in part 1. O(entries)."""
+    parts = [[]]
+    seen = {}
+    for e in setup.analyses:
+        if not e.enabled:
+            continue
+        try:
+            d = an.get(e.type)
+        except KeyError:
+            d = None
+        if d is None or not an.splits_repeats(d):
+            parts[0].append(e)
+            continue
+        k = seen.get(d.key, 0)
+        seen[d.key] = k + 1
+        while len(parts) <= k:
+            parts.append([])
+        parts[k].append(e)
+    return parts
+
+
+def _part_types(entries):
+    out = []
+    for e in entries:
+        t = str(e.type).upper()
+        if t not in out:
+            out.append(t)
+    return tuple(out)
+
+
+def _part_notes(parts, stem):
+    """Deck notes of a setup written as several parts (none for one part)."""
+    if len(parts) <= 1:
+        return []
+    counts = OrderedDict()
+    for es in parts:
+        for t in _part_types([e for e in es if not _dependent(e)]):
+            counts[t] = counts.get(t, 0) + 1
+    rep = ", ".join("%s x%d" % (t, n) for t, n in counts.items() if n > 1)
+    notes = ["repeated analysis types (%s): each run is written as %d decks, run as %d simulator jobs (%s.sp holds the "
+             "first analysis of every type, %s__p<k>.sp the k-th one of every repeated type), so that every job "
+             "holds one statement of a type and writes its results numbered 0 (.tr0, .mt0, ...)"
+             % (rep, len(parts), len(parts), stem, stem)]
+    deps = OrderedDict()                                  # type -> host types that repeat
+    for e in parts[0]:
+        try:
+            d = an.get(e.type)
+        except KeyError:
+            continue
+        if an.splits_repeats(d):
+            continue
+        hosts = ["AC"] if d.key in an.LIN_KEYS else [h for g in d.requires for h in g]
+        hosts = [h for h in hosts if counts.get(h, 0) > 1]
+        if hosts:
+            deps[d.key] = hosts
+    if deps:
+        notes.append("analyses that depend on another one stay in the first deck and run with the first analysis of "
+                     "their host type only: %s" % ", ".join("%s (with the first %s)" % (t, " or ".join(h))
+                                                            for t, h in deps.items()))
+    return notes
+
+
+def _dependent(e):
+    """True for an entry that stays in part 1 although its type might repeat (a requirement, .LIN, unknown type)."""
+    try:
+        return not an.splits_repeats(an.get(e.type))
+    except KeyError:
+        return True
 
 
 # ======================================================================== deck pieces
@@ -326,15 +457,20 @@ def _extra_problem(line):
 
 # ======================================================================== deck
 def build_deck(setup, netlist, run, timestamp=True):
-    """Deck text of one run. Block order: title, .TEMP, model files, .PARAM, netlist body, extra lines,
-    .OPTION (last, so the tool's options win over any in the body or the model files [sa p.48]),
-    analyses, .PROBE, .MEASURE, .END. Netlist-body and user lines are written as given; only
-    lines the tool generates are wrapped."""
+    """Deck text of every part of one run (see the module docstring for the parts). Block order: title, .TEMP,
+    model files, .PARAM, netlist body, extra lines, .OPTION (last, so the tool's options win over any in the body
+    or the model files [sa p.48]), analyses, .PROBE, .MEASURE, .END. Netlist-body and user lines are written as
+    given; only lines the tool generates are wrapped."""
     problems = list(run.problems)
     notes = []
-    out = []                                  # (line, wrappable)
+    out = []                                  # (line, wrappable); the shared head of every part
+    stem = deck_stem(netlist.path)
+    if PART_SUFFIX.search(stem):
+        problems.append("the netlist file name %s ends in __p<number>, which names the extra decks of a run "
+                        "(<stem>__p2.sp ...): rename the netlist" % os.path.basename(netlist.path))
     title = (netlist.title or "").strip().lstrip("*").strip() or os.path.basename(netlist.path)
-    out.append(("* %s | HSPICETool %s" % (title, run.label), False))
+    title_line = "* %s | HSPICETool %s" % (title, run.label)
+    out.append((title_line, False))
     if timestamp:
         out.append(("* generated %s" % datetime.datetime.now().replace(microsecond=0).isoformat(), False))
     out.append(("* netlist: %s" % netlist.path, False))
@@ -391,10 +527,12 @@ def build_deck(setup, netlist, run, timestamp=True):
         if ln.strip():
             out.append((ln.rstrip(), False))
 
-    _block(out, "analyses")
     enabled = [e for e in setup.analyses if e.enabled]
     if not enabled:
         problems.append("no enabled analysis")
+    groups_of = analysis_parts(setup)
+    part_of = {id(e): k for k, es in enumerate(groups_of) for e in es}
+    body_of = [[] for _ in groups_of]          # analysis lines per part
     ctx = an.Context(setup.analyses, netlist, setup.extra_lines, run.monte_chunk,
                      tuple(p.name for p in setup.params if p.enabled) + tuple(run.params))
     for i, e in enumerate(enabled, 1):
@@ -407,18 +545,19 @@ def build_deck(setup, netlist, run, timestamp=True):
         tag = d.key + (" #%d" % (same.index(e) + 1) if len(same) > 1 else "")
         problems += ["%s: %s" % (tag, m) for m in an.validate(e, ctx)]
         notes += ["%s: %s" % (tag, m) for m in an.notes(e, ctx)]
-        out += [(l, True) for l in an.emit(e, ctx)]
-    types = {e.type.upper() for e in enabled}
+        body_of[part_of[id(e)]] += [(l, True) for l in an.emit(e, ctx)]
+    types = {e.type.upper() for e in enabled}  # the whole setup; part 1 holds every type, so also part 1's
     if types.intersection(an.LIN_KEYS):
         types.add("AC")                       # .LIN writes its own .AC when there is no AC entry
+    part_types = [types] + [{e.type.upper() for e in es} for es in groups_of[1:]]
 
-    _block(out, "probes")
     groups = OrderedDict()
     for p in setup.probes:
         if not p.enabled or not p.expr.strip():
             continue
         kw = p.analysis_keyword.strip().upper()
         groups.setdefault(kw, []).append(" ".join(p.expr.split()))
+    probes = []                               # (line, providers or None)
     for kw, exprs in groups.items():
         prov = an.PROBE_KEYWORDS.get(kw)
         if prov is None:
@@ -426,9 +565,9 @@ def build_deck(setup, netlist, run, timestamp=True):
         elif not prov & types:
             problems.append(".PROBE %s: no enabled analysis produces it (needs %s)"
                             % (kw, " or ".join(sorted(prov))))
-        out.append((".PROBE %s %s" % (kw, " ".join(exprs)), True))
+        probes.append((".PROBE %s %s" % (kw, " ".join(exprs)), prov))
 
-    _block(out, "measures")
+    measures = []                             # (line, providers or None)
     seen = {}
     for m in setup.measures:
         if not m.enabled:
@@ -451,24 +590,41 @@ def build_deck(setup, netlist, run, timestamp=True):
         body = " ".join(m.body_text.split())
         if not body:
             problems.append(".MEASURE %s: empty body" % name)
-        out.append((".MEASURE %s %s %s" % (kw, name, body), True))
+        measures.append((".MEASURE %s %s %s" % (kw, name, body), prov))
 
-    out.append((".END", False))
-
-    final = []
-    for ln, wrappable in out:
-        if not wrappable:
-            final.append(ln)
-            continue
-        w = wrap_line(ln)
-        if any(len(x) > MAX_LINE for x in w):
-            notes.append("a token longer than %d characters could not be wrapped: %s..." % (MAX_LINE, ln[:60]))
-        final += w
+    n = len(groups_of)
+    parts = []
+    for k in range(n):
+        ptypes = _part_types(groups_of[k])
+        lines = list(out)
+        if n > 1:
+            lines[0] = ("%s | deck %d of %d (%s)" % (title_line, k + 1, n, " ".join(ptypes) or "-"), False)
+        _block(lines, "analyses")
+        lines += body_of[k]
+        # part 1 keeps every line (as the single deck did); part k only the lines its analyses provide
+        _block(lines, "probes")
+        lines += [(l, True) for l, prov in probes if k == 0 or (prov is not None and prov & part_types[k])]
+        _block(lines, "measures")
+        lines += [(l, True) for l, prov in measures if k == 0 or (prov is not None and prov & part_types[k])]
+        lines.append((".END", False))
+        final = []
+        for ln, wrappable in lines:
+            if not wrappable:
+                final.append(ln)
+                continue
+            w = wrap_line(ln)
+            if any(len(x) > MAX_LINE for x in w):
+                msg = "a token longer than %d characters could not be wrapped: %s..." % (MAX_LINE, ln[:60])
+                if k == 0 or msg not in notes:
+                    notes.append(msg)
+            final += w
+        parts.append(DeckPart(k + 1, part_stem(stem, k + 1), ptypes, "\n".join(final) + "\n"))
     note = monte_plan(setup)[1]
     if note:
         notes.append(note)
     notes += an.rf_notes(setup.analyses, [p.expr for p in setup.probes if p.enabled], netlist)
-    return DeckResult("\n".join(final) + "\n", report, problems, notes)
+    notes += _part_notes(groups_of, stem)
+    return DeckResult(parts[0].text, report, problems, notes, parts)
 
 
 def setup_corner_section(setup, run, model_id):
@@ -480,24 +636,25 @@ def setup_corner_section(setup, run, model_id):
 
 # ======================================================================== write
 def _remove_previous(dirpath, stem):
-    """Delete only the files <stem>.<suffix> directly in dirpath. Returns the removed names."""
+    """Delete only the files <stem>.<suffix> and <stem>__p<k>.<suffix> (every part, also of parts the setup no
+    longer has) directly in dirpath. Returns the removed names."""
     removed = []
-    prefix = stem + "."
+    own = re.compile(r"^%s(?:__p\d+)?\..+" % re.escape(stem), re.S)
     with os.scandir(dirpath) as it:
         entries = sorted(it, key=lambda e: e.name)
     for e in entries:
-        if e.name.startswith(prefix) and len(e.name) > len(prefix) and \
-                (e.is_symlink() or e.is_file(follow_symlinks=False)):
+        if own.match(e.name) and (e.is_symlink() or e.is_file(follow_symlinks=False)):
             os.unlink(e.path)
             removed.append(e.name)
     return removed
 
 
 def write_run(setup, netlist, run, out_root=None, deck=None, timestamp=True):
-    """Write the deck of one run to <out_root>/<label>/<stem>.sp (out_root default <netlist dir>/output).
+    """Write the deck(s) of one run to <out_root>/<label>/<stem>.sp and <stem>__p<k>.sp (out_root default
+    <netlist dir>/output).
 
-    The previous result files of this run (<stem>.* in that directory, nothing else, not
-    recursive) are removed first. Returns the deck path (pathlib.Path).
+    The previous result files of this run (<stem>.* and <stem>__p<k>.* in that directory, nothing else, not
+    recursive) are removed first. Returns the deck paths in part order ([pathlib.Path], part 1 first).
     """
     if deck is None:
         deck = build_deck(setup, netlist, run, timestamp=timestamp)
@@ -508,6 +665,10 @@ def write_run(setup, netlist, run, out_root=None, deck=None, timestamp=True):
     os.makedirs(d, exist_ok=True)
     stem = deck_stem(netlist.path)
     _remove_previous(d, stem)
-    path = os.path.join(d, stem + ".sp")
-    atomic_write_text(path, deck.text)
-    return Path(path)
+    parts = deck.parts or [DeckPart(1, stem, (), deck.text)]
+    paths = []
+    for p in parts:
+        path = os.path.join(d, part_stem(stem, p.index) + ".sp")
+        atomic_write_text(path, p.text)
+        paths.append(Path(path))
+    return paths

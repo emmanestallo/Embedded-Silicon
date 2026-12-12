@@ -3,13 +3,16 @@ runpanel.py -- run bar, run table, log, deck preview dialog, text dialog, proble
 
 The run table shows one row per run: label, status (queued / running / ok / failed / cancelled /
 not started, as text and colour), elapsed time, errors, warnings and the first error line.
-The deck dialog shows deck.build_deck(...).text of the chosen run unchanged (timestamp=False, so
-the text is reproducible), its rewrite report and its problems.
+The deck dialog shows the deck text of the chosen run as deck.build_deck(...) makes it (timestamp=False, so
+the text is reproducible; deck.deck_preview: every deck part one after another, each under a comment
+header naming its file, when the run has several), its rewrite report and its problems. The run table has
+one row per simulator job (one per deck part of a run).
 """
 import time
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
+from ..deck import deck_preview
 from .widgets import LogView, Section, button, combo, hint, make_table, text_item
 
 Qt = QtCore.Qt
@@ -243,7 +246,8 @@ class DeckDialog(QtWidgets.QDialog):
         split.setSizes([460, 140])
         lay.addWidget(split, 1)
         lay.addWidget(hint("The deck as written for the run, without the '* generated <time>' line that the "
-                           "written file carries."))
+                           "written file carries. A run whose setup repeats an analysis type has several decks, "
+                           "shown one after another."))
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
@@ -267,7 +271,7 @@ class DeckDialog(QtWidgets.QDialog):
             self.text.setPlainText("")
             self.info.setPlainText("cannot build the deck: %s" % e)
             return
-        self.text.setPlainText(self.result.text)
+        self.text.setPlainText(deck_preview(self.result))
         info = []
         if self.result.problems:
             info.append("Problems (the run will not start):")
@@ -283,7 +287,7 @@ class DeckDialog(QtWidgets.QDialog):
         return self.text.toPlainText()
 
     def copy(self):
-        QtWidgets.QApplication.clipboard().setText(self.result.text if self.result is not None else "")
+        QtWidgets.QApplication.clipboard().setText(deck_preview(self.result) if self.result is not None else "")
 
 
 class ProblemsDialog(QtWidgets.QDialog):

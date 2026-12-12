@@ -425,6 +425,154 @@ class PostFileTest(unittest.TestCase):
         x2, _, data2 = gm.read_sw0(p, len(f), len(rows), "hertz", ["onoise"], ac=True)
         np.testing.assert_array_equal(data2[:, :, 0], data[:, :, 1])
 
+    # ------------------------------------------------------------------ shapes of the first server run (2026-12-12)
+    def observed_sw0(self, name="obs.sw0", tables=1):
+        """.sw0 of `.DC vin 0 1 0.1` as observed: `VOLTS v(in v(out i(vin`, 11 rows x 4 columns per table."""
+        x = np.round(np.arange(11) * 0.1, 10)
+        p = self.path(name)
+        synth.write_post(p, "VOLTS", ["v(in", "v(out", "i(vin"],
+                         [((), x, {"v(in": x, "v(out": x, "i(vin": np.zeros(11)})] * tables)
+        return p, x
+
+    def test_observed_sw0_volts(self):
+        """(i) x written as VOLTS while the deck sweeps vin: the first name is the x column (B1)."""
+        p, x = self.observed_sw0()
+        for kw in ({"kind": "dc", "xname": "vin", "n_sweep": 0}, {}):
+            tab = open_post(p, **kw)[0]
+            self.assertEqual(tab.xname, "VOLTS")
+            self.assertEqual(tab.xunit, "V")
+            self.assertEqual(tab.names, ["v(in", "v(out", "i(vin"])
+            self.assertEqual((tab.info["ncols"], tab.info["n_sweep"], tab.n_members()), (4, 0, 1))
+            np.testing.assert_array_equal(tab.x(0), q(x))
+            np.testing.assert_array_equal(tab.wave("v(out)").y, q(x))
+            np.testing.assert_array_equal(tab.wave("i(vin)").y, np.zeros(11))
+            self.assertEqual(tab.info["tokenisation"], "plain")
+            self.assertEqual(tab.info["joined_names"], [])
+        hinted = open_post(p, kind="dc", xname="vin", n_sweep=0)[0]
+        self.assertEqual(hinted.warnings, [])                     # the hint is honoured: nothing inferred
+        self.assertEqual(unit_of("volts"), "V")
+
+    def test_observed_sw0_ranking(self):
+        """(vi) B2 on the observed .sw0 without a hint: VOLTS with 0 sweep values (x strictly increasing) wins over
+        VOLTS with 2 (x only non-decreasing), which made the first server run fail with 'several layouts fit'."""
+        p, x = self.observed_sw0()
+        tab = open_post(p)[0]
+        self.assertEqual(tab.info["n_sweep"], 0)
+        inf = [w for w in tab.warnings if "layout inferred" in w]
+        self.assertEqual(len(inf), 1, tab.warnings)
+        self.assertIn("VOLTS with 2 sweep value(s) (x not strictly monotonic)", inf[0])
+        # a tie (x non-decreasing in both layouts): one table -> 0 sweep values, the alternative named
+        xs = np.repeat(np.arange(6.0), 2)
+        q1 = self.path("tie.sw0")
+        synth.write_post(q1, "VOLTS", ["v(a", "v(b", "v(c"], [((), xs, {"v(a": xs, "v(b": xs, "v(c": xs})])
+        tab = open_post(q1)[0]
+        self.assertEqual(tab.info["n_sweep"], 0)
+        np.testing.assert_array_equal(tab.x(0), xs)
+        self.assertTrue(any("layout inferred" in w and "VOLTS with 2 sweep value(s) (0 sweep values preferred" in w
+                            for w in tab.warnings), tab.warnings)
+        # the same tie in a file of two tables is refused
+        q2 = self.path("tie2.sw0")
+        synth.write_post(q2, "VOLTS", ["v(a", "v(b", "v(c"], [((), xs, {"v(a": xs, "v(b": xs, "v(c": xs})] * 2)
+        with self.assertRaises(ResultError) as cm:
+            open_post(q2)
+        self.assertIn("several layouts fit", str(cm.exception))
+
+    def observed_ac0(self, name, **kw):
+        f = 1e3 * 10.0 ** (np.arange(101) / 20.0)                 # .AC DEC 20 1k 100MEG
+        h = 1.0 / (1.0 + 1j * f / 159.155e3)
+        cols = {"v(out": h, "vdb(out": 20 * np.log10(np.abs(h)), "vp(out": np.degrees(np.angle(h)),
+                "onoise(mag": 4.07e-9 * np.abs(h), "inoise(mag": 4.07e-9 * np.ones(f.size)}
+        names = ["v(out", "vdb(out", "vp(out", "onoise(mag", "inoise(mag"]
+        p = self.path(name)
+        synth.write_post(p, "HERTZ", names, [((), f, cols)], **kw)
+        return p, f, cols
+
+    def check_ac0(self, tab, f, cols):
+        self.assertEqual(tab.xname, "HERTZ")
+        self.assertEqual(tab.names, ["v(out", "vdb(out", "vp(out", "onoise(mag", "inoise(mag"])
+        self.assertEqual(tab.info["ncols"], 7)
+        self.assertEqual(tab.info["complex"], ["v(out"])
+        self.assertEqual(tab.resolve("inoise"), "inoise(mag")
+        self.assertEqual(tab.resolve("onoise"), "onoise(mag")
+        np.testing.assert_array_equal(tab.x(0), q(f))
+        for n, y in cols.items():
+            np.testing.assert_array_equal(tab.wave(n).y, q(y), n)
+        self.assertFalse(tab.wave("inoise").is_complex)
+        self.assertFalse([w for w in tab.warnings if "inferred" in w], tab.warnings)
+
+    def test_observed_ac0_name_cut_by_fixed_length_lines(self):
+        """(ii) header written as a stream of 80-character lines with the break inside inoise(mag (O3)."""
+        p, f, cols = self.observed_ac0("wrap.ac0", record=80, straddle=("inoise(mag", 8))
+        with open(p) as fh:
+            self.assertIn("inoise(m\nag ", fh.read(1000))            # the cut is really there
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=0)[0]
+        self.check_ac0(tab, f, cols)
+        self.assertEqual(tab.warnings, [])                          # joined is the first try: no warning
+        self.assertTrue(tab.info["header_fixed_record"])
+        self.assertEqual(tab.info["header_record_length"], 80)
+        self.assertEqual(tab.info["tokenisation"], "joined")
+        self.assertIn("inoise(m+ag", tab.info["joined_names"])
+        self.assertEqual(open_post(p)[0].info["ncols"], 7)          # without the deck hint as well
+
+    def test_observed_ac0_name_cut_in_free_form_header(self):
+        """(ii) the same names in a free-form header (unequal lines), inoise(m / ag: read through the fallback."""
+        p, f, cols = self.observed_ac0("free.ac0")
+        with open(p) as fh:
+            text = fh.read()
+        head, data = text.split("$&%#", 1)
+        self.assertEqual(head.count("inoise(mag"), 1)
+        with open(p, "w", newline="\n") as fh:
+            fh.write(head.replace("inoise(mag", "inoise(m\nag") + "$&%#" + data)
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=0)[0]
+        self.check_ac0(tab, f, cols)
+        self.assertFalse(tab.info["header_fixed_record"])
+        self.assertEqual(tab.info["tokenisation"], "joined")
+        self.assertEqual(tab.info["joined_names"], ["inoise(m+ag"])
+        self.assertEqual([w for w in tab.warnings if "joined across line breaks" in w and "inoise(m+ag" in w],
+                         tab.warnings)
+        self.assertEqual(len(tab.warnings), 1)
+
+    def test_terminator_cut_by_line_break(self):
+        """(iii) H4: '$&' + line break + '%#' (LF, and CRLF in a hand-typed file)."""
+        p, f, cols = self.observed_ac0("term.ac0", record=80, straddle=("$&%#", 2))
+        with open(p) as fh:
+            self.assertIn("$&\n%#", fh.read(1000))
+        self.assertTrue(is_post_file(p))
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=0)[0]
+        self.check_ac0(tab, f, cols)
+        self.assertTrue(tab.info["terminator_cut"])
+        crlf = self.path("crlf.tr0")
+        with open(crlf, "wb") as fh:
+            fh.write(b"* typed\r\n 1 1\r\nTIME v(a\r\n$&\r\n%#\r\n0.1000000E+010.2000000E+01\r\n"
+                     b"0.2000000E+010.3000000E+010.1000000E+31\r\n")
+        self.assertTrue(is_post_file(crlf))
+        tab = open_post(crlf, kind="tran", xname="time", n_sweep=0)[0]
+        np.testing.assert_array_equal(tab.x(0), [1.0, 2.0])
+        np.testing.assert_array_equal(tab.wave("v(a)").y, [2.0, 3.0])
+        self.assertTrue(tab.info["terminator_cut"])
+        self.assertEqual(tab.warnings, [])
+
+    def test_header_breaks_between_names_are_not_joined_wrongly(self):
+        """(iv) a line ending in a name followed by a line starting with a name: still two names (as before)."""
+        t = np.arange(1, 6) * 1e-9
+        rows = "".join(synth.format_value(v) for k in range(5) for v in (t[k], 2 * t[k], 3 * t[k]))
+        data = "\n".join(rows[i:i + 78] for i in range(0, len(rows), 78)) + "0.1000000E+31\n"
+        free = self.typed("free.tr0", "* free-form header\n       1       1       1\nTIME v(a\nv(b\n$&%#\n" + data)
+        tab = open_post(free, kind="tran", xname="time", n_sweep=0)[0]
+        self.assertEqual(tab.names, ["v(a", "v(b"])
+        np.testing.assert_array_equal(tab.wave("v(b)").y, q(3 * t))
+        self.assertEqual((tab.info["tokenisation"], tab.warnings), ("plain", []))
+        # fixed-length lines (12 characters) with the same break: joining is tried first, does not fit, and the
+        # plain split is used with a warning naming the pieces
+        fixed = self.typed("fixed.tr0", "* fixed hdr \n  1  1  1   \nTIME     v(a\nv(b $&%#\n" + data)
+        tab = open_post(fixed, kind="tran", xname="time", n_sweep=0)[0]
+        self.assertEqual(tab.names, ["v(a", "v(b"])
+        np.testing.assert_array_equal(tab.wave("v(b)").y, q(3 * t))
+        self.assertEqual(tab.info["tokenisation"], "plain")
+        self.assertTrue(tab.info["header_fixed_record"])
+        self.assertEqual(len(tab.warnings), 1)
+        self.assertIn("v(a | v(b read as separate tokens", tab.warnings[0])
+
     # ------------------------------------------------------------------ benchmark
     def test_lin_noise_columns(self):
         """.LIN noisecalc=1 outputs in a swept .ac0 (A3, A9): real scalars one column, gamma_opt and plain s11

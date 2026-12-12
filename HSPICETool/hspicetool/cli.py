@@ -3,7 +3,9 @@ cli.py -- command line of HSPICETool (argparse); the GUI is imported only when i
 
   hspice.py <netlist.sp>                 open the GUI
   hspice.py <netlist.sp> --deck          write the decks of all runs, print paths and problems
-  hspice.py <netlist.sp> --run [-j N]    write the decks and run them without the GUI
+  hspice.py <netlist.sp> --run [-j N]    write the decks and run them without the GUI (a run whose setup
+                                         repeats an analysis type has one deck and one job per part; the
+                                         run passes only when all its parts pass)
   hspice.py --view <file-or-dir>...      open only the waveform viewer
   hspice.py --unchecked                  list the syntax not confirmed by the HSPICE reference
   hspice.py --selfcheck [--hspice "<command>"] [--workdir DIR] [-j N] [--mc] [--rf] [--keep]
@@ -99,7 +101,7 @@ def _load(args):
 
 
 def _write_decks(netlist, setup):
-    """Write every run's deck; returns (runs, [(run, path)], problems, notes)."""
+    """Write every run's deck(s); returns (runs, [(run, part, path)] in run and part order, problems, notes)."""
     from .deck import expand_runs, build_deck, write_run
     runs = expand_runs(setup)
     problems, notes, written = [], [], []
@@ -109,8 +111,8 @@ def _write_decks(netlist, setup):
         notes.append("%s:%d: %s" % (os.path.basename(wf), wl, wt))
     for run in runs:
         res = build_deck(setup, netlist, run)
-        path = write_run(setup, netlist, run, deck=res)
-        written.append((run, path))
+        paths = write_run(setup, netlist, run, deck=res)
+        written += [(run, part, path) for part, path in zip(res.parts, paths)]
         problems += ["%s: %s" % (run.label, p) for p in res.problems]
         notes += ["%s: %s" % (run.label, n) for n in res.notes]
     # the same message for every run is printed once
@@ -131,20 +133,23 @@ def _cmd_deck(args):
         return 1
     netlist, setup = loaded
     runs, written, problems, notes = _write_decks(netlist, setup)
-    for run, path in written:
+    for run, part, path in written:
         print(path)
     for n in notes:
         print("note: %s" % n)
     for p in problems:
         print("problem: %s" % p)
+    per = "" if len(written) == len(runs) else " for %d run(s)" % len(runs)
     if problems:
-        print("FAIL: %d problem(s) in %d deck(s)" % (len(problems), len(written)))
+        print("FAIL: %d problem(s) in %d deck(s)%s" % (len(problems), len(written), per))
         return 1
-    print("PASS: %d deck(s) written" % len(written))
+    print("PASS: %d deck(s) written%s" % (len(written), per))
     return 0
 
 
 def _cmd_run(args):
+    from collections import OrderedDict
+    from .deck import job_label
     from .runner import JobRunner, hspice_job
     loaded = _load(args)
     if loaded is None:
@@ -159,14 +164,14 @@ def _cmd_run(args):
         print("FAIL: not started, %d problem(s) in the decks (fix them or run --deck to inspect)" % len(problems))
         return 1
     try:
-        jobs = [hspice_job(setup.simulator, path, run.label) for run, path in written]
+        jobs = [hspice_job(setup.simulator, path, job_label(run.label, part)) for run, part, path in written]
     except ValueError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
     n_par = args.jobs if args.jobs and args.jobs > 0 else setup.simulator.parallel_jobs
     print("running %d deck(s), %d at a time: %s" % (len(jobs), n_par,
                                                     " ".join(shlex.quote(a) for a in jobs[0].argv) if jobs else ""))
-    width = max([len(r.label) for r, _ in written] + [5])
+    width = max([len(j.label) for j in jobs] + [5])
 
     def on_event(ev):
         if ev.kind == "finished":
@@ -180,11 +185,19 @@ def _cmd_run(args):
 
     runner = JobRunner(n_par, output_events=False)
     results = runner.run_all(jobs, on_event)
-    bad = sum(1 for r in results if r.status != "ok")
+    # a run passes only when every one of its decks (parts) passed
+    run_ok = OrderedDict()
+    for (run, _, _), r in zip(written, results):
+        run_ok[run.label] = run_ok.get(run.label, True) and r.status == "ok"
+    bad = sum(1 for ok in run_ok.values() if not ok)
+    extra = ""
+    if len(results) != len(run_ok):
+        bad_jobs = sum(1 for r in results if r.status != "ok")
+        extra = " (%d of %d jobs failed)" % (bad_jobs, len(results)) if bad else " (%d jobs)" % len(results)
     if bad:
-        print("FAIL: %d of %d runs failed" % (bad, len(results)))
+        print("FAIL: %d of %d runs failed%s" % (bad, len(run_ok), extra))
         return 1
-    print("PASS: %d/%d runs ok" % (len(results), len(results)))
+    print("PASS: %d/%d runs ok%s" % (len(run_ok), len(run_ok), extra))
     return 0
 
 

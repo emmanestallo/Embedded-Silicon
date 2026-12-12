@@ -6,7 +6,10 @@ selfcheck.py -- hand-over check of HSPICETool on the engineer's HSPICE installat
 The circuit is the generic RC low pass examples/rc_check/rc.sp (ideal V source, R, C; R = 1k, C = 1n,
 tau = 1 us, fc = 1/(2*pi*R*C) = 159.155 kHz). Its setup is built in code (make_setup) and run at two
 parameter corners (rnom: R = 1k, r2k: R = 2k) and two temperatures (27, 125 C): 4 runs with OP, DC,
-AC, NOISE, TRAN and a TRAN swept over C. Everything HSPICETool reads back (waveform files, measure
+AC, NOISE, TRAN and a TRAN swept over C. The repeated .TRAN puts each run into two decks (deck.py):
+rc.sp (OP, DC, AC, NOISE, the first TRAN; results rc.sw0 rc.ac0 rc.tr0 rc.ma0 rc.mt0 rc.lis) and
+rc__p2.sp (the swept TRAN; rc__p2.tr0 rc__p2.mt0 rc__p2.lis): 8 simulator jobs. The --mc and --rf setups
+repeat no analysis type (one deck per run). Everything HSPICETool reads back (waveform files, measure
 files, listings, the corner table) is compared with the closed-form answers of the RC low pass; each
 check prints one line
 
@@ -20,8 +23,8 @@ fails).
 
 Pipeline: prepare (claim the work directory, copy the example netlists, write setups and decks) ->
 simulate (runner.JobRunner) -> evaluate(workdir) -> report. evaluate() reads only the output layout
-(<workdir>/output/<run>/rc.*, <workdir>/mc/..., <workdir>/hb/..., <workdir>/lin/..., <workdir>/nf/...), so the tests run
-it on synthetic results without a simulator.
+(<workdir>/output/<run>/rc.* and rc__p2.*, <workdir>/mc/..., <workdir>/hb/..., <workdir>/lin/...,
+<workdir>/nf/...), so the tests run it on synthetic results without a simulator.
 
 Work directory: default ./hspicetool_selfcheck. An existing directory is used only when it is empty or
 holds the marker file .hspicetool_selfcheck of a previous selfcheck; then only the entries the selfcheck
@@ -30,7 +33,11 @@ report stay) unless --keep is given; after a FAIL everything is kept.
 
 Assumed simulator: Synopsys HSPICE 2020 or later, `hspice -i <deck>.sp -o <stem>`, ASCII output
 (.OPTION POST=2 POST_VERSION=2001, the tool's default). RF part: the unified hspice binary with an
-HSPICE RF licence. None of the HSPICE behaviour below was observed here: that is what this check is for.
+HSPICE RF licence. The first server run (2026-12-12, HSPICE 2020 or newer, main case only) showed `TIME`
+in .tr0, `VOLTS` as the x name of .sw0, a header line break inside `inoise(mag` of .ac0 and no .mt0
+(see results/postfile.py O1-O3 and README "Verification status"); the rest of the HSPICE behaviour below
+has not been observed: that is what this check is for. The transient cases set .OPTION DELMAX=10n
+(see DELMAX; version-dependent).
 """
 import datetime
 import math
@@ -83,6 +90,12 @@ NF_FREQ = "1MEG"
 T0_NOISE = 290.0                                  # K, the fixed reference temperature of the noise factor
 MC_SAMPLES = 30
 MC_PARAM = "agauss(1k,100,3)"             # nominal 1k, 100 Ohm at 3 sigma
+# .OPTION DELMAX=10n: maximum internal time step of the transient (cmdref E-2010.12: ".OPTION DELMAX=x",
+# priority over the .TRAN value and the automatic one; VERSION-DEPENDENT, not checked on the installed
+# HSPICE). Without it the first server run (2026-12-12) took about 0.3 us steps (34 points in 10 us) and the
+# trapezoidal error of v(out) was 3.2 mV at t = 1.39 us against the 2 mV tolerance. With 10 ns steps the
+# error is about (t/tau)*(h/tau)^2/12*exp(-t/tau) < 1e-5 V.
+DELMAX = "10n"
 
 MEASURES = (
     ("trise", "TRAN", "TRIG v(out) VAL=0.1 RISE=1 TARG v(out) VAL=0.9 RISE=1"),
@@ -123,6 +136,7 @@ def make_setup(netlist_path=None, command="hspice", jobs=1):
                    Sweep("param", var="cval", type="POI", values=" ".join(SWEEP_C)))
     s.probes = [Probe(kw, expr) for kw, expr in PROBES]
     s.measures = [Measure(name, kw, body) for name, kw, body in MEASURES]
+    s.options.values["DELMAX"] = DELMAX       # tran.wave compares with the exact response (see DELMAX)
     return s
 
 
@@ -135,6 +149,7 @@ def make_mc_setup(netlist_path, command="hspice", jobs=1):
     s.monte.split_jobs = 1
     s.probes = [Probe("TRAN", "v(out)")]
     s.measures = [Measure("trise", "TRAN", MEASURES[0][2])]
+    s.options.values["DELMAX"] = DELMAX       # mc.mean compares trise with R*C*ln 9 (see DELMAX)
     return s
 
 
@@ -353,10 +368,11 @@ def _header_tokens(path, limit=1 << 16):
             buf = fh.read(limit)
     except OSError as e:
         return "cannot read the header: %s" % e
-    k = buf.find(b"$&%#")
-    if k < 0:
+    from .results.postfile import _find_terminator
+    found = _find_terminator(buf)
+    if found is None:
         return "no '$&%%#' header terminator in the first %d bytes (not an ASCII post file)" % len(buf)
-    toks = buf[:k].decode("latin-1").split()
+    toks = buf[:found[0]].decode("latin-1").split()
     last = -1
     for i, t in enumerate(toks):
         if re.match(r"^[-+]?\d+$", t):
@@ -366,7 +382,8 @@ def _header_tokens(path, limit=1 << 16):
 
 
 class _RunCtx(object):
-    """One run directory of one selfcheck part: tables and measure files by suffix, with clear failures."""
+    """One run directory of one selfcheck part: tables and measure files by suffix and deck part (1: <stem>.*,
+    2: <stem>__p2.*, the second deck of a run whose setup repeats an analysis type), with clear failures."""
 
     def __init__(self, workdir, part_dir, stem, exp, ds):
         from .results.collect import RunDataset, load_run
@@ -384,58 +401,63 @@ class _RunCtx(object):
             else:
                 ds = RunDataset(exp.label, path=self.dir)
         self.ds = ds
-        self._lis = None
+        self._lis = {}
 
     @property
     def label(self):
         return self.exp.label
 
-    def path(self, suffix):
-        return os.path.join(self.dir, "%s.%s" % (self.stem, suffix))
+    def file(self, suffix, part=1):
+        """File name of a result of deck part `part`: rc.tr0 (part 1), rc__p2.tr0 (part 2)."""
+        from .deck import part_stem
+        return "%s.%s" % (part_stem(self.stem, part), suffix)
 
-    def rel(self, suffix):
-        return os.path.relpath(self.path(suffix), self.workdir)
+    def path(self, suffix, part=1):
+        return os.path.join(self.dir, self.file(suffix, part))
 
-    def _missing(self, suffix):
-        rel = self.rel(suffix)
+    def rel(self, suffix, part=1):
+        return os.path.relpath(self.path(suffix, part), self.workdir)
+
+    def _missing(self, suffix, part=1):
+        rel = self.rel(suffix, part)
         return _Problem("file missing", ["file missing: %s" % rel], [rel])
 
-    def table(self, suffix):
-        p = self.path(suffix)
+    def table(self, suffix, part=1):
+        p = self.path(suffix, part)
         if not os.path.isfile(p):
-            raise self._missing(suffix)
+            raise self._missing(suffix, part)
         base = os.path.basename(p).lower()
         for t in self.ds.tables:
             tp = getattr(t, "info", {}).get("path") if hasattr(t, "info") else None
             if tp and os.path.basename(tp).lower() == base:
                 return t
         msgs = [w for w in self.ds.warnings if w.lower().startswith(base + ":")]
-        det = ["%s could not be read by the tool:" % self.rel(suffix)]
+        det = ["%s could not be read by the tool:" % self.rel(suffix, part)]
         for m in msgs or ["(no message)"]:
             det += ["  " + x for x in m.splitlines()]
         det.append("  " + _header_tokens(p))
-        raise _Problem("not readable", det, [self.rel(suffix)])
+        raise _Problem("not readable", det, [self.rel(suffix, part)])
 
-    def measure(self, suffix):
-        p = self.path(suffix)
+    def measure(self, suffix, part=1):
+        p = self.path(suffix, part)
         if not os.path.isfile(p):
-            raise self._missing(suffix)
+            raise self._missing(suffix, part)
         base = os.path.basename(p)
         mt = self.ds.info["measures"].get(base)
         if mt is None:
             msgs = [w for w in self.ds.warnings if w.startswith(base + ":")]
-            raise _Problem("not readable", ["%s could not be read: %s" % (self.rel(suffix), "; ".join(msgs) or
-                                                                         "(no message)")], [self.rel(suffix)])
+            raise _Problem("not readable", ["%s could not be read: %s" % (self.rel(suffix, part), "; ".join(msgs) or
+                                                                         "(no message)")], [self.rel(suffix, part)])
         return mt
 
-    def lis(self):
+    def lis(self, part=1):
         from .results.lisfile import scan_lis
-        p = self.path("lis")
+        p = self.path("lis", part)
         if not os.path.isfile(p):
-            raise self._missing("lis")
-        if self._lis is None:
-            self._lis = scan_lis(p)
-        return self._lis
+            raise self._missing("lis", part)
+        if part not in self._lis:
+            self._lis[part] = scan_lis(p)
+        return self._lis[part]
 
     def signal(self, table, name, member=0):
         from .wavemath import table_resolver
@@ -497,59 +519,110 @@ def _ratio_note(got, exp, what, unit_exp):
     return []
 
 
-def _lis_line(ctx):
+def _lis_line(ctx, part=1):
     """First error line of the listing (generic circuit: quoting it is fine) or why there is none."""
     try:
-        li = ctx.lis()
+        li = ctx.lis(part)
     except _Problem as p:
         return p.details[0]
     if li.errors:
-        return "first error in %s (line %d): %s" % (ctx.rel("lis"), li.errors[0][0], li.errors[0][1].splitlines()[0])
+        return "first error in %s (line %d): %s" % (ctx.rel("lis", part), li.errors[0][0],
+                                                    li.errors[0][1].splitlines()[0])
     if not li.concluded:
-        return "%s has no 'job concluded' (the run did not finish)" % ctx.rel("lis")
+        return "%s has no 'job concluded' (the run did not finish)" % ctx.rel("lis", part)
     return ""
 
 
-def _run_check(results, section, ctx, job, cid=None):
-    exp_txt = "job concluded, 0 errors"
+def _run_check(results, section, ctx, job, cid=None, parts=None):
+    """Run status from the listing(s): `parts` [(deck part, JobResult or None)] when the run has several decks
+    (every listing must be fine), else the one listing of part 1 with `job`."""
+    exp_txt = "job concluded, 0 errors" + (" in every listing" if parts and len(parts) > 1 else "")
+    parts = parts or [(1, job)]
 
     def fn():
-        det = []
-        if job is not None and job.status != "ok":
-            det.append("runner: %s%s" % (job.status, (" -- " + job.first_error) if job.first_error else ""))
-        try:
-            li = ctx.lis()
-        except _Problem as p:
-            raise _Problem(p.got, det + p.details, p.files)
-        got = "%s: %d x job concluded, %d errors, %d warnings" % (li.status, li.concluded, li.n_errors, li.n_warnings)
-        ok = li.concluded > 0 and li.n_errors == 0 and not li.aborted
-        if not ok:
-            line = _lis_line(ctx)
-            if line:
-                det.append(line)
-        return _ok(ok), got, None, det, [ctx.rel("lis")]
-    _guard(results, section, cid or "run.%s" % ctx.label, "run status of %s (listing %s)" % (ctx.label,
-                                                                                           ctx.rel("lis")),
+        det, gots, ok_all, missing = [], [], True, []
+        for k, jb in parts:
+            if jb is not None and jb.status != "ok":
+                det.append("runner (%s): %s%s" % (ctx.file("sp", k), jb.status,
+                                                  (" -- " + jb.first_error) if jb.first_error else ""))
+            try:
+                li = ctx.lis(k)
+            except _Problem as p:
+                if len(parts) == 1:
+                    raise _Problem(p.got, det + p.details, p.files)
+                gots.append("%s: file missing" % ctx.file("lis", k))
+                det += p.details
+                missing += p.files
+                ok_all = False
+                continue
+            got = "%s: %d x job concluded, %d errors, %d warnings" % (li.status, li.concluded, li.n_errors,
+                                                                      li.n_warnings)
+            gots.append(got if len(parts) == 1 else "%s %s" % (ctx.file("lis", k), got))
+            ok = li.concluded > 0 and li.n_errors == 0 and not li.aborted
+            if not ok:
+                line = _lis_line(ctx, k)
+                if line:
+                    det.append(line)
+            ok_all = ok_all and ok
+        return _ok(ok_all), "; ".join(gots), None, det, missing or [ctx.rel("lis", k) for k, _ in parts]
+    _guard(results, section, cid or "run.%s" % ctx.label, "run status of %s (listing%s %s)"
+           % (ctx.label, "s" if len(parts) > 1 else "", ", ".join(ctx.rel("lis", k) for k, _ in parts)),
            exp_txt, "-", fn)
 
 
 # ======================================================================== main part: one run
-_MAIN_FILES = ("sw0", "ac0", "tr0", "tr1", "ma0", "mt0", "mt1", "lis")
+# result files per deck part of a main run: part 1 rc.sp (OP, DC, AC, NOISE, the unswept TRAN), part 2 rc__p2.sp
+# (the TRAN swept over cval, the second .TRAN of the setup)
+_MAIN_FILES = ((1, ("sw0", "ac0", "tr0", "ma0", "mt0", "lis")), (2, ("tr0", "mt0", "lis")))
+MAIN_PARTS = tuple(k for k, _ in _MAIN_FILES)
+
+
+def _measure_file_facts(ctx, have):
+    """Diagnostics for a missing file: the reader's warning about missing measure files, every measure file
+    present (rows, column names) and how often each measure name is echoed in the listings (names and counts
+    only, no listing text). have: [(deck part, suffix)] of the files present."""
+    det = [w for w in ctx.ds.warnings if " missing: the deck has " in w]
+    for k, suffix in sorted((k, s) for k, s in have if re.match(r"^m[tas]\d+$", s.lower())):
+        mt = ctx.ds.info["measures"].get(ctx.file(suffix, k))
+        if mt is None:
+            det.append("%s: present, not readable by the tool" % ctx.rel(suffix, k))
+        else:
+            det.append("%s: %d row(s), columns %s" % (ctx.rel(suffix, k), len(mt.rows), " ".join(mt.columns) or "-"))
+    for k in MAIN_PARTS:
+        try:
+            li = ctx.lis(k)
+        except _Problem:
+            continue
+        counts = OrderedDict()
+        for name, _, _ in li.measures:
+            counts[name.lower()] = counts.get(name.lower(), 0) + 1
+        det.append("measure names echoed in %s: %s" % (ctx.rel("lis", k), ", ".join("%s x%d" % kv
+                                                                                   for kv in counts.items())
+                                                       or "none"))
+    return det
 
 
 def _files_check(results, ctx):
+    from .deck import part_stem
+    wanted = [(k, s) for k, suffixes in _MAIN_FILES for s in suffixes]
+
     def fn():
-        missing = [s for s in _MAIN_FILES if not os.path.isfile(ctx.path(s))]
-        have = sorted(n[len(ctx.stem) + 1:] for n in (os.listdir(ctx.dir) if os.path.isdir(ctx.dir) else [])
-                      if n.startswith(ctx.stem + "."))
-        det = ["file missing: %s" % ctx.rel(s) for s in missing]
+        missing = [(k, s) for k, s in wanted if not os.path.isfile(ctx.path(s, k))]
+        names = sorted(os.listdir(ctx.dir)) if os.path.isdir(ctx.dir) else []
+        have = []
+        for k in MAIN_PARTS:
+            pre = part_stem(ctx.stem, k) + "."
+            have += [(k, n[len(pre):]) for n in names if n.startswith(pre)]
+        det = ["file missing: %s" % ctx.rel(s, k) for k, s in missing]
         if missing:
-            det.append("files of %s present in %s: %s" % (ctx.stem, os.path.relpath(ctx.dir, ctx.workdir),
-                                                           " ".join(have) or "(none)"))
-        got = "all present" if not missing else "missing " + " ".join("." + s for s in missing)
-        return _ok(not missing), got, None, det, [ctx.rel(s) for s in missing] or [ctx.rel("lis")]
+            det.append("files of %s present in %s: %s" % (" and ".join(part_stem(ctx.stem, k) for k in MAIN_PARTS),
+                                                           os.path.relpath(ctx.dir, ctx.workdir),
+                                                           " ".join(ctx.file(s, k) for k, s in have) or "(none)"))
+            det += _measure_file_facts(ctx, have)
+        got = "all present" if not missing else "missing " + " ".join(ctx.file(s, k) for k, s in missing)
+        return _ok(not missing), got, None, det, [ctx.rel(s, k) for k, s in missing] or [ctx.rel("lis")]
     _guard(results, "files", "files.%s" % ctx.label, "result files of %s: %s" % (ctx.label, " ".join(
-        "." + s for s in _MAIN_FILES)), "all present", "-", fn)
+        ctx.file(s, k) for k, s in wanted)), "all present", "-", fn)
 
 
 def _dc_checks(results, ctx):
@@ -755,6 +828,13 @@ def _tran_checks(results, ctx):
         if err[k] > 2e-3 and y.size and abs(y[0]) > 0.1:
             det.append("v(out) starts at %s at t = %s: the transient started from the DC value of vin (dc 1) "
                        "instead of the pulse's initial value 0 V" % (_num(y[0], "V"), _num(x[0], "s")))
+        if err[k] > 2e-3 and x.size:
+            steps = np.diff(x)
+            j = int(np.argmax(steps)) if steps.size else 0
+            det.append("time points in the table: %d; largest time step %s (from t = %s); .OPTION DELMAX=%s is "
+                       "set, so a step clearly above %s suggests the option was not honoured (the trapezoidal "
+                       "error grows with the step squared)" % (x.size, _num(steps[j], "s") if steps.size else "-",
+                                                    _num(x[j], "s"), DELMAX, DELMAX))
         return (_ok(err[k] <= 2e-3), "%s%s" % (_num(y[k], "V"), _at(x[k], "s")), "%s (worst of %d points)"
                 % (_num(want[k], "V"), x.size), det, files)
     _guard(results, sec, "tran.wave.%s" % ctx.label, "v(out)(t) = exact response to the 1 ns ramp then hold: "
@@ -780,13 +860,13 @@ def _swept_checks(results, ctx):
     sec = "swept TRAN"
     e = ctx.exp
     cs = _sweep_cs()
-    files = [ctx.rel("tr1")]
+    files = [ctx.rel("tr0", 2)]                     # the swept .TRAN is the second .TRAN: deck part 2
 
     def rise():
-        t = ctx.table("tr1")
+        t = ctx.table("tr0", 2)
         if t.n_members() != len(cs):
             raise _Problem("%d members" % t.n_members(), ["%s holds %d sweep members, expected %d"
-                                                          % (ctx.rel("tr1"), t.n_members(), len(cs))], files)
+                                                          % (ctx.rel("tr0", 2), t.n_members(), len(cs))], files)
         got, want = [], []
         for k, c in enumerate(cs):
             got.append(ctx.wavemath("risetime(v(out))", t, k))
@@ -797,19 +877,19 @@ def _swept_checks(results, ctx):
         k = _worst(err)
         return (_ok(err[k] <= 0.01), "%s @ C=%s" % (_num(got[k], "s"), SWEEP_C[k]), "%s (members %s)"
                 % (_num(want[k], "s"), " ".join(_num(w, "s", 4) for w in want)), [], files)
-    _guard(results, sec, "sweep.risetime.%s" % ctx.label, "wavemath risetime per member = R*C*ln((1-0.1*vend)/"
-           "(1-0.9*vend)) for C = %s" % "/".join(SWEEP_C), "-", "rel 1 %", rise, files)
+    _guard(results, sec, "sweep.risetime.%s" % ctx.label, "wavemath risetime per member of %s = R*C*ln((1-0.1*vend)/"
+           "(1-0.9*vend)) for C = %s" % (ctx.file("tr0", 2), "/".join(SWEEP_C)), "-", "rel 1 %", rise, files)
+    mt_rel = ctx.rel("mt0", 2)
 
     def meas():
-        mt = ctx.measure("mt1")
+        mt = ctx.measure("mt0", 2)
         j = _col(mt, "trise")
         if j is None:
-            raise _Problem("no trise column", ["%s columns: %s" % (ctx.rel("mt1"), " ".join(mt.columns))],
-                           [ctx.rel("mt1")])
+            raise _Problem("no trise column", ["%s columns: %s" % (mt_rel, " ".join(mt.columns))], [mt_rel])
         if len(mt.rows) != len(cs):
             raise _Problem("%d rows" % len(mt.rows), ["%s has %d rows, expected one per sweep value (%d); "
-                                                      "columns: %s" % (ctx.rel("mt1"), len(mt.rows), len(cs),
-                                                                       " ".join(mt.columns))], [ctx.rel("mt1")])
+                                                      "columns: %s" % (mt_rel, len(mt.rows), len(cs),
+                                                                       " ".join(mt.columns))], [mt_rel])
         jc = _col(mt, "cval")
         got, want, cv = [], [], []
         for k, row in enumerate(mt.rows):
@@ -820,9 +900,9 @@ def _swept_checks(results, ctx):
         err = np.abs(np.array(got) / np.array(want) - 1.0)
         k = _worst(err)
         return (_ok(err[k] <= 0.01), "%s @ C=%s" % (_num(got[k], "s"), _num(cv[k], "F")), _num(want[k], "s"), [],
-                [ctx.rel("mt1")])
-    _guard(results, sec, "sweep.meas.%s" % ctx.label, "trise rows of the swept .mt1 = R*C*ln 9 per C (rows "
-           "matched by the cval column)", "-", "rel 1 %", meas, [ctx.rel("mt1")])
+                [mt_rel])
+    _guard(results, sec, "sweep.meas.%s" % ctx.label, "trise rows of the swept %s = R*C*ln 9 per C (rows "
+           "matched by the cval column)" % ctx.file("mt0", 2), "-", "rel 1 %", meas, [mt_rel])
 
 
 def _col(mt, name):
@@ -871,13 +951,13 @@ def _measure_checks(results, ctx):
             return _ok(err <= tol), _num(got, unit), _num(want, unit), [], [ctx.rel(suffix)]
         return fn
 
-    _guard(results, sec, "meas.trise.%s" % ctx.label, "trise (TRIG v(out)=0.1 TARG v(out)=0.9) from .mt0 = "
+    _guard(results, sec, "meas.trise.%s" % ctx.label, "trise (TRIG v(out)=0.1 TARG v(out)=0.9) from rc.mt0 = "
            "tau*ln 9, tau = %s" % _num(e.tau, "s"), "-", "rel 1 %",
            scalar("mt0", "trise", e.tau * math.log(9.0), 0.01, True, "s"), [ctx.rel("mt0")])
-    _guard(results, sec, "meas.vfinal.%s" % ctx.label, "vfinal (FIND v(out) AT=9u) from .mt0 = "
+    _guard(results, sec, "meas.vfinal.%s" % ctx.label, "vfinal (FIND v(out) AT=9u) from rc.mt0 = "
            "1-(tau/tr)*(exp(tr/tau)-1)*exp(-9us/tau)", "-", "abs 2 mV",
            scalar("mt0", "vfinal", float(step_response([T_FIND], e.tau)[0]), 2e-3, False, "V"), [ctx.rel("mt0")])
-    _guard(results, sec, "meas.f3db.%s" % ctx.label, "f3db (WHEN vdb(out)=%s) from .ma0 = fc*sqrt(10^(%s/10)-1)"
+    _guard(results, sec, "meas.f3db.%s" % ctx.label, "f3db (WHEN vdb(out)=%s) from rc.ma0 = fc*sqrt(10^(%s/10)-1)"
            % (F3DB_LEVEL, -F3DB_LEVEL), "-", "rel 0.2 %",
            scalar("ma0", "f3db", e.fc * math.sqrt(10.0 ** (-F3DB_LEVEL / 10.0) - 1.0), 2e-3, True, "Hz"),
            [ctx.rel("ma0")])
@@ -886,7 +966,7 @@ def _measure_checks(results, ctx):
         mt, j, got = _measure_value(ctx, "ma0", "gdc")
         want = -10.0 * math.log10(1.0 + (F_START / e.fc) ** 2)
         return _ok(abs(got - want) <= 1e-3), "%.6f dB" % got, "%.6f dB" % want, [], [ctx.rel("ma0")]
-    _guard(results, sec, "meas.gdc.%s" % ctx.label, "gdc (FIND vdb(out) AT=1k) from .ma0 = -10*log10(1+(1k/fc)^2)",
+    _guard(results, sec, "meas.gdc.%s" % ctx.label, "gdc (FIND vdb(out) AT=1k) from rc.ma0 = -10*log10(1+(1k/fc)^2)",
            "-", "abs 1e-3 dB", gdc, [ctx.rel("ma0")])
 
     def vfail():
@@ -915,31 +995,33 @@ def _measure_checks(results, ctx):
            "failed (NaN)", "-", vfail, [ctx.rel("mt0")])
 
     def temper():
-        files = [s for s in ("mt0", "mt1", "ma0") if os.path.isfile(ctx.path(s))]
+        files = [(s, k) for s, k in (("mt0", 1), ("mt0", 2), ("ma0", 1)) if os.path.isfile(ctx.path(s, k))]
         if not files:
             raise ctx._missing("mt0")
         bad, seen = [], []
-        for s in files:
-            mt = ctx.measure(s)
+        for s, k in files:
+            mt = ctx.measure(s, k)
             j = _col(mt, "temper")
             if j is None:
-                bad.append("%s has no temper column (columns: %s)" % (ctx.rel(s), " ".join(mt.columns)))
+                bad.append("%s has no temper column (columns: %s)" % (ctx.rel(s, k), " ".join(mt.columns)))
                 continue
             for r in mt.rows:
                 v = r[j]
                 seen.append(v)
                 if v is None or abs(v - e.temp) > 1e-6 * max(1.0, abs(e.temp)):
-                    bad.append("%s: temper = %s" % (ctx.rel(s), v))
+                    bad.append("%s: temper = %s" % (ctx.rel(s, k), v))
                     break
         got = "temper = %s in %s" % (", ".join(sorted(set("%g" % v for v in seen if v is not None))) or "-",
-                                     " ".join("." + s for s in files))
-        return _ok(not bad), got, "%g in every row" % e.temp, bad, [ctx.rel(s) for s in files]
-    _guard(results, sec, "meas.temper.%s" % ctx.label, "temper column of every measure file = run temperature",
+                                     " ".join(ctx.file(s, k) for s, k in files))
+        return _ok(not bad), got, "%g in every row" % e.temp, bad, [ctx.rel(s, k) for s, k in files]
+    _guard(results, sec, "meas.temper.%s" % ctx.label, "temper column of every measure file present (%s) = run "
+           "temperature" % " ".join(ctx.file(s, k) for s, k in (("mt0", 1), ("mt0", 2), ("ma0", 1))),
            "-", "abs 1e-6", temper, [ctx.rel("mt0")])
 
 
 # ======================================================================== main part: across runs
 def _struct_checks(results, ctxs):
+    from .deck import part_stem
     sec = "reader structure"
 
     def per_run(suffix, fn):
@@ -967,22 +1049,24 @@ def _struct_checks(results, ctxs):
                 files += p.files
         return good, got, det, files
 
-    def xname(suffix, want, cid, what):
+    def xname(suffix, wants, cid, what, expected):
         def fn():
             rows = per_run(suffix, lambda c, t: "%r" % t.xname)
-            good, got, det, files = summarize(rows, lambda a: a.strip("'").lower() == want)
+            good, got, det, files = summarize(rows, lambda a: a.strip("'").lower() in wants)
             ok = len(good) == len(rows) and rows
             if not ok:
                 for c, a, p in rows:
-                    if p is None and a.strip("'").lower() != want:
+                    if p is None and a.strip("'").lower() not in wants:
                         det.append("%s: %s" % (c.rel(suffix), _header_tokens(c.path(suffix))))
                         files.append(c.rel(suffix))
             return _ok(ok), got, None, det, files
-        _guard(results, sec, cid, what, "'%s'" % want, "-", fn)
+        _guard(results, sec, cid, what, expected, "-", fn)
 
-    xname("tr0", "time", "struct.tran_x", "name of the independent variable of the transient file .tr0 (reader "
-          "assumption A1)")
-    xname("sw0", "vin", "struct.dc_x", "name of the independent variable of the DC file .sw0 (the swept source)")
+    xname("tr0", ("time",), "struct.tran_x", "name of the independent variable of the transient file rc.tr0 (reader "
+          "assumption A1)", "'time'")
+    xname("sw0", ("volts", "vin"), "struct.dc_x", "name of the independent variable of the DC file rc.sw0 of .DC vin "
+          "(the reader takes the first name, whatever it is)", "'volts' (observed 2026-12-12) or 'vin' (the swept "
+          "source)")
 
     want_c = _sweep_cs()
 
@@ -997,7 +1081,7 @@ def _struct_checks(results, ctxs):
         rows, ok_all = [], True
         for c in ctxs:
             try:
-                t = c.table("tr1")
+                t = c.table("tr0", 2)
                 rows.append((c, ans(c, t), None))
                 ok_all = ok_all and good(c, t)
             except _Problem as p:
@@ -1007,11 +1091,12 @@ def _struct_checks(results, ctxs):
         if not ok_all:
             for c, a, p in rows:
                 if p is None:
-                    det.append("%s: %s" % (c.rel("tr1"), _header_tokens(c.path("tr1"))))
-                    files.append(c.rel("tr1"))
+                    det.append("%s: %s" % (c.rel("tr0", 2), _header_tokens(c.path("tr0", 2))))
+                    files.append(c.rel("tr0", 2))
         return _ok(ok_all), got, None, det, files
-    _guard(results, sec, "struct.swept", "swept TRAN .tr1: one table per sweep value, each led by its value "
-           "(reader R5)", "3 tables, sweep 'cval', values %s" % " ".join(SWEEP_C), "-", swept)
+    _guard(results, sec, "struct.swept", "swept TRAN %s.tr0 (second deck): one table per sweep value, each led by "
+           "its value (reader R5)" % part_stem(STEM, 2), "3 tables, sweep 'cval', values %s" % " ".join(SWEEP_C), "-",
+           swept)
 
     def accols():
         names = ("v(out)", "vdb(out)", "vp(out)", "onoise", "inoise")
@@ -1034,8 +1119,31 @@ def _struct_checks(results, ctxs):
                     det.append("%s: %s" % (c.rel("ac0"), _header_tokens(c.path("ac0"))))
                     files.append(c.rel("ac0"))
         return _ok(ok), got, expected, det, files
-    _guard(results, sec, "struct.ac_cols", "AC file .ac0: v(out) complex (2 columns), vdb(out) vp(out) onoise "
+    _guard(results, sec, "struct.ac_cols", "AC file rc.ac0: v(out) complex (2 columns), vdb(out) vp(out) onoise "
            "inoise one real column each (reader R6/A3)", "-", "-", accols)
+
+    def noise_names():
+        def ans(c, t):
+            info = getattr(t, "info", {})
+            parts = ["%s -> %s" % (n, "missing" if t.resolve(n) is None else repr(t.resolve(n)))
+                     for n in ("onoise", "inoise")]
+            rec = info.get("header_record_length")
+            joined = info.get("joined_names") or []
+            return "%s; header lines %s, tokens %s, joined across line breaks: %s" % (
+                ", ".join(parts), ("of fixed length %d" % rec) if rec else "free-form", info.get("tokenisation", "?"),
+                " ".join(joined) or "none")
+        rows = per_run("ac0", ans)
+        good, got, det, files = summarize(rows, lambda a: "missing" not in a)
+        ok = len(good) == len(rows) and bool(rows)
+        if not ok:
+            for c, a, p in rows:
+                if p is None and "missing" in a:
+                    det.append("%s: %s" % (c.rel("ac0"), _header_tokens(c.path("ac0"))))
+                    files.append(c.rel("ac0"))
+        return _ok(ok), got, None, det, files
+    _guard(results, sec, "struct.noise_names", "AC file rc.ac0: onoise and inoise found by name lookup (names such as "
+           "inoise(mag can be cut by a header line break, first server run 2026-12-12; the joined names are listed)",
+           "onoise and inoise found", "-", noise_names)
 
     def inferred():
         found, files = [], []
@@ -1060,9 +1168,9 @@ def _struct_checks(results, ctxs):
     def repeats():
         hits, n = [], 0
         for c in ctxs:
-            for s in ("tr0", "tr1"):
+            for s, part in (("tr0", 1), ("tr0", 2)):
                 try:
-                    t = c.table(s)
+                    t = c.table(s, part)
                 except _Problem:
                     continue
                 for m in range(t.n_members()):
@@ -1070,15 +1178,16 @@ def _struct_checks(results, ctxs):
                     n += 1
                     d = np.flatnonzero(np.diff(x) <= 0)
                     if d.size:
-                        hits.append((c, s, m, x[d[0]], d.size))
+                        hits.append((c, (s, part), m, x[d[0]], d.size))
         if not n:
             raise _Problem("no transient table readable", ["see struct.tran_x and the files lines"])
         det = ["%s member %d: t = %s repeats or decreases (%d place(s)); the reader requires strictly increasing "
                "time in a table (postfile A1/_fits): a repeat within the first 8192 values makes the file "
-               "unreadable" % (c.rel(s), m, _num(xv, "s"), k) for c, s, m, xv, k in hits]
+               "unreadable" % (c.rel(*s), m, _num(xv, "s"), k) for c, s, m, xv, k in hits]
         got = "no repeated time value in %d tables" % n if not hits else "%d table(s) with a repeated time" % len(hits)
-        return _ok(not hits), got, None, det, sorted(set(c.rel(s) for c, s, m, xv, k in hits))
-    _guard(results, sec, "struct.time_repeat", "does a time value repeat in a transient table (.tr0, .tr1)?",
+        return _ok(not hits), got, None, det, sorted(set(c.rel(*s) for c, s, m, xv, k in hits))
+    _guard(results, sec, "struct.time_repeat", "does a time value repeat in a transient table (%s.tr0, %s.tr0)?"
+           % (STEM, part_stem(STEM, 2)),
            "no repeat", "-", repeats)
 
 
@@ -1133,7 +1242,8 @@ def _evaluate_main(workdir, results, jobs):
     ctxs = [_RunCtx(workdir, workdir, STEM, e, runset.runs.get(e.label) if runset is not None else None)
             for e in exps]
     for c in ctxs:
-        _run_check(results, "run status", c, jobs.get(("main", c.label)))
+        _run_check(results, "run status", c, None, parts=[(k, jobs.get(_job_key("main", c.label, k)))
+                                                          for k in MAIN_PARTS])
     for c in ctxs:
         _files_check(results, c)
     _struct_checks(results, ctxs)
@@ -1475,7 +1585,39 @@ def evaluate(workdir, mc=False, rf=False, job_results=None):
         except Exception as e:                               # a bug here must still give a report
             results.append(CheckResult("FAIL", "%s.evaluate" % name, "evaluation of the %s checks" % name, "error",
                                        "-", "-", ["%s: %s" % (type(e).__name__, e)], [], name))
+    _dedupe_unreadable(results)
     return results
+
+
+_UNREADABLE = re.compile(r"^(\S.*) could not be read by the tool:$")
+
+
+def _dedupe_unreadable(results):
+    """Keep the long "<file> could not be read by the tool:" block (the header line and the indented lines after
+    it, as _RunCtx.table writes them) only in the first FAIL/SKIP check that shows it; later ones get one line
+    naming that check. O(total detail lines)."""
+    first = {}
+    for r in results:
+        if r.status == "PASS" or not r.details:
+            continue
+        d, out, i = [str(x) for x in r.details], [], 0
+        while i < len(d):
+            m = _UNREADABLE.match(d[i])
+            if not m:
+                out.append(d[i])
+                i += 1
+                continue
+            j = i + 1
+            while j < len(d) and d[j].startswith("  "):
+                j += 1
+            rel = m.group(1)
+            if rel in first:
+                out.append("%s could not be read by the tool: see %s above" % (rel, first[rel]))
+            else:
+                first[rel] = r.id
+                out.extend(d[i:j])
+            i = j
+        r.details = out
 
 
 def summary_line(results, max_files=12):
@@ -1549,8 +1691,21 @@ class Part:
     dir: str
     netlist: str
     setup: object
-    decks: list = field(default_factory=list)       # [(RunSpec, deck path)]
+    decks: list = field(default_factory=list)       # [(RunSpec, deck path)], one per deck (run x deck part)
     problems: list = field(default_factory=list)
+    job_labels: dict = field(default_factory=dict)  # deck path -> job label (deck.job_label)
+
+
+def _deck_index(path):
+    """Deck part of a deck path written by deck.write_run: 1 for <stem>.sp, k for <stem>__p<k>.sp."""
+    from .deck import PART_SUFFIX
+    m = PART_SUFFIX.search(os.path.splitext(os.path.basename(str(path)))[0])
+    return int(m.group(1)) if m else 1
+
+
+def _job_key(part_key, label, index=1):
+    """Key of a simulator job in the job results: (part, run label) for deck part 1, (part, run label, k) after."""
+    return (part_key, label) if index <= 1 else (part_key, label, index)
 
 
 def _copy_example(name, dest_dir):
@@ -1565,7 +1720,7 @@ def _copy_example(name, dest_dir):
 
 def prepare(workdir, command="hspice", jobs=1, mc=False, rf=False):
     """Claim the work directory, copy the example netlists, save the setups and write every deck -> [Part]."""
-    from .deck import expand_runs, build_deck, write_run
+    from .deck import expand_runs, build_deck, write_run, job_label
     from .netlist import scan
     workdir = claim_workdir(workdir)
     specs = [("main", workdir, NETLIST, make_setup)]
@@ -1585,13 +1740,16 @@ def prepare(workdir, command="hspice", jobs=1, mc=False, rf=False):
         for run in expand_runs(setup):
             res = build_deck(setup, netlist, run)
             part.problems += ["%s: %s" % (run.label, p) for p in res.problems]
-            part.decks.append((run, str(write_run(setup, netlist, run, deck=res))))
+            for dp, path in zip(res.parts, write_run(setup, netlist, run, deck=res)):
+                part.decks.append((run, str(path)))
+                part.job_labels[str(path)] = job_label(run.label, dp)
         parts.append(part)
     return parts
 
 
 def simulate(parts, jobs=1, say=None):
-    """Run every deck of the parts without deck problems -> {(part key, run label): JobResult}."""
+    """Run every deck of the parts without deck problems -> {(part key, run label[, deck part k >= 2]): JobResult}
+    (_job_key)."""
     from .runner import JobRunner, hspice_job
     say = say or (lambda s: None)
     queue, keys = [], []
@@ -1599,9 +1757,11 @@ def simulate(parts, jobs=1, say=None):
         if p.problems:
             continue
         for run, path in p.decks:
-            label = "%s/%s" % (p.key, run.label) if p.key != "main" else run.label
+            k = _deck_index(path)
+            label = p.job_labels.get(path, run.label)
+            label = "%s/%s" % (p.key, label) if p.key != "main" else label
             queue.append(hspice_job(p.setup.simulator, path, label))
-            keys.append((p.key, run.label))
+            keys.append(_job_key(p.key, run.label, k))
     if not queue:
         return {}
     width = max(len(j.label) for j in queue)
@@ -1624,13 +1784,13 @@ def _clean_results(parts):
     """After a PASS: delete the waveform and measure files; keep decks (.sp), listings (.lis), console logs."""
     n = 0
     for p in parts:
-        stem = os.path.splitext(os.path.basename(p.netlist))[0]
         for run, deck in p.decks:
             d = os.path.dirname(deck)
+            dstem = os.path.splitext(os.path.basename(deck))[0]      # <stem> or <stem>__p<k>
             for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-                if not name.startswith(stem + "."):
+                if not name.startswith(dstem + "."):
                     continue
-                suffix = name[len(stem) + 1:].lower()
+                suffix = name[len(dstem) + 1:].lower()
                 if suffix in ("sp", "lis", "console.log"):
                     continue
                 path = os.path.join(d, name)
@@ -1665,6 +1825,16 @@ def run(workdir="hspicetool_selfcheck", command="hspice", jobs=1, mc=False, rf=F
     say("work directory: %s" % workdir)
     say("simulator command: %s -i <stem>.sp -o <stem> (run in output/<run>/); assumed HSPICE 2020 or later, "
         "ASCII output POST=2 POST_VERSION=2001" % command)
+    main = [p for p in parts if p.key == "main"]
+    if main:
+        stems = []
+        for run, path in main[0].decks:
+            st = os.path.splitext(os.path.basename(path))[0]
+            if st not in stems:
+                stems.append(st)
+        say("main case: %d deck(s) per run, one simulator job each: %s (the second .TRAN, swept over cval, is in "
+            "the second deck so that each deck holds one .TRAN and its results are numbered 0)"
+            % (len(stems), " and ".join("%s -i %s.sp -o %s" % (command, st, st) for st in stems)))
     say("circuit %s: vin in 0 dc 1 ac 1 pulse(0 1 0 1n 1n 50u 100u); r1 in out rval; c1 out 0 cval; R = %s "
         "(corner r2k: %s), C = %s; tau = R*C, fc = 1/(2*pi*R*C); temperatures %s C"
         % (NETLIST, R_NOM, r_alt, C_NOM, " ".join("%g" % t for t in TEMPS)))

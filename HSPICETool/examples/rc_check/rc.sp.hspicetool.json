@@ -38,7 +38,9 @@
     "post": 2,
     "post_version": 2001,
     "probe": true,
-    "values": {},
+    "values": {
+      "DELMAX": "10n"
+    },
     "raw_lines": []
   },
   "analyses": [

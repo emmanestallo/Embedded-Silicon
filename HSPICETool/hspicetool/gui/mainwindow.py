@@ -5,7 +5,8 @@ The window holds one Setup object (self.setup), the single source of truth: tabs
 call changed(what); the window autosaves it (debounced 500 ms, atomic) to
 <netlist>.hspicetool.json (or the setup_path given), re-checks the decks of all runs in a worker thread (problems badge,
 Run button) and tells the other tabs. Nothing here writes HSPICE text: decks come from
-deck.build_deck / deck.write_run, statements from analyses.emit.
+deck.build_deck / deck.write_run, statements from analyses.emit. A run is one simulator job per deck part
+(deck.analysis_parts); the run table has one row per job and a run passes only when all its parts pass.
 
 Background work (netlist scan, deck checks, deck writing, listing reads) runs through
 widgets.Tasks; simulator processes through runner.JobRunner, whose event queue a QTimer polls.
@@ -114,7 +115,10 @@ def _write_decks(setup, netlist, labels=None):
             probs.setdefault(p, []).append(r.label)
     if probs:
         return {"problems": [{"text": t, "runs": l} for t, l in probs.items()]}
-    written = [(r, str(deck.write_run(setup, netlist, r, deck=res))) for r, res in built]
+    written = []                             # (run, DeckPart, path): one simulator job per part
+    for r, res in built:
+        paths = deck.write_run(setup, netlist, r, deck=res)
+        written += [(r, part, str(path)) for part, path in zip(res.parts, paths)]
     return {"problems": [], "written": written}
 
 
@@ -135,7 +139,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._checking = False
         self.runner = None
         self._stopping = False             # stop_and_wait is running (a second close is ignored)
-        self._batch = {}                   # job id -> label of the current run batch
+        self._batch = {}                   # job id -> job label (run-table row) of the current run batch
+        self._batch_run = {}               # job id -> run label (a run has one job per deck part)
+        self._job_rows = {}                # job label -> (run label, deck stem of the part)
         self._watched = []                 # [(JobRunner, callback)]
         self._last_event = 0.0
         self._viewer = None
@@ -607,22 +613,26 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_run_state()
             return
         try:
-            jobs = [(run, runner_mod.hspice_job(snap.simulator, path, run.label)) for run, path in res["written"]]
+            jobs = [(run, part, runner_mod.hspice_job(snap.simulator, path, deck.job_label(run.label, part)))
+                    for run, part, path in res["written"]]
         except ValueError as e:
             self._run_failed("not started", e)
             return
         self.runner = runner_mod.JobRunner(snap.simulator.parallel_jobs)
         self._batch = {}
+        self._batch_run = {}
         if labels is None:
             self.panel.clear()
         self.panel.table_section.set_expanded(True)
-        for run, job in jobs:
-            self.panel.add_run(run.label, "queued")
-            self._batch[job.id] = run.label
+        for run, part, job in jobs:
+            self.panel.add_run(job.label, "queued")
+            self._batch[job.id] = job.label
+            self._batch_run[job.id] = run.label
+            self._job_rows[job.label] = (run.label, part.stem)
         self.log("running %d deck(s), %d at a time: %s" % (len(jobs), self.runner.max_parallel,
-                                                           " ".join(jobs[0][1].argv) if jobs else ""))
+                                                           " ".join(jobs[0][2].argv) if jobs else ""))
         self._run_t0 = time.monotonic()
-        for _, job in jobs:
+        for _, _, job in jobs:
             self.runner.submit(job)
         self.watch_runner(self.runner, self._run_event)
         self._update_run_state()
@@ -689,9 +699,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _batch_done(self):
         res = [self.runner.result(j) for j in self._batch]
-        bad = sum(1 for x in res if x.status != "ok")
-        line = ("PASS: %d/%d runs ok" % (len(res), len(res)) if not bad
-                else "FAIL: %d of %d runs failed" % (bad, len(res)))
+        run_ok = OrderedDict()                 # a run passes only when every one of its decks (parts) passed
+        for j, x in zip(self._batch, res):
+            lab = self._batch_run.get(j, self._batch[j])
+            run_ok[lab] = run_ok.get(lab, True) and x.status == "ok"
+        bad = sum(1 for ok in run_ok.values() if not ok)
+        extra = ""
+        if len(res) != len(run_ok):
+            bad_jobs = sum(1 for x in res if x.status != "ok")
+            extra = " (%d of %d jobs failed)" % (bad_jobs, len(res)) if bad else " (%d jobs)" % len(res)
+        line = ("PASS: %d/%d runs ok%s" % (len(run_ok), len(run_ok), extra) if not bad
+                else "FAIL: %d of %d runs failed%s" % (bad, len(run_ok), extra))
         self.last_summary = line
         self.status(line, error=bool(bad))
         self.log(line)
@@ -712,14 +730,14 @@ class MainWindow(QtWidgets.QMainWindow):
         return stopped
 
     def _run_context(self, action, label):
+        base = self._job_rows.get(label, (label, None))[0]      # a row is one job: one part of a run
         if action == "lis":
             self.open_lis(label)
         elif action == "folder":
-            self.open_folder(deck.run_dir(self.netlist_path, label))
+            self.open_folder(deck.run_dir(self.netlist_path, base))
         elif action == "deck":
-            self.show_deck(select=label)
+            self.show_deck(select=base)
         elif action == "rerun":
-            base = label
             self.run(labels=[base])
 
     # ================================================================ deck dialog, folders, listings
@@ -751,7 +769,9 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def lis_path(self, label):
-        return os.path.join(deck.run_dir(self.netlist_path, label), deck.deck_stem(self.netlist_path) + ".lis")
+        """Listing of a run-table row (a job: the run label for part 1, '<run> [TRAN #2]' for part 2 ...)."""
+        base, stem = self._job_rows.get(label, (label, None))
+        return os.path.join(deck.run_dir(self.netlist_path, base), (stem or deck.deck_stem(self.netlist_path)) + ".lis")
 
     def open_lis(self, label):
         path = self.lis_path(label)

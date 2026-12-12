@@ -4,7 +4,8 @@ corners_tab.py -- model files and corners x temperatures.
 Model files: enabled, path, kind lib/include, default section (editable combo filled in the
 background from netlist.lib_sections, cached per (path, mtime, size)).
 Corners: enabled, name, one column per model file (section, '(default)' or '(omit)'),
-temperatures, parameter overrides. The run-count line comes from deck.expand_runs.
+temperatures, parameter overrides. The run-count line comes from deck.expand_runs (and the job count, when a
+repeated analysis type gives several decks per run, from deck.analysis_parts).
 """
 import os
 import re
@@ -380,6 +381,7 @@ class CornersTab(QtWidgets.QWidget):
         try:
             base = deck.expand_runs(s, split_monte=False)
             full = deck.expand_runs(s)
+            nparts = len(deck.analysis_parts(s))
         except Exception as e:
             self.summary.setText("cannot count the runs: %s" % e)
             return
@@ -398,6 +400,9 @@ class CornersTab(QtWidgets.QWidget):
             text += " (no corner: one nominal run)"
         if len(full) != len(base) and base:
             text += " (%d with Monte Carlo split ×%d)" % (len(full), len(full) // len(base))
+        if nparts > 1 and full:
+            text += "; %d simulator jobs (%d decks per run: an analysis type is repeated)" % (len(full) * nparts,
+                                                                                            nparts)
         self.summary.setText(text)
         self.summary.setToolTip("Runs: " + ", ".join(r.label for r in full[:40]) + (" …" if len(full) > 40 else ""))
 

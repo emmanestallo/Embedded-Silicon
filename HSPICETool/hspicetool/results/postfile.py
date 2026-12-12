@@ -18,8 +18,20 @@ The facts it encodes, and therefore the only ones relied on here:
   R6  in AC files plain voltages/currents take two columns (real, imaginary), names containing
       `noise` take one;
   R7  names can be decorated, e.g. `onoise(mag`.
+Observed on the first server run (2026-12-12, HSPICE 2020 or newer, engineer's server, the self-check's
+RC deck with POST=2 POST_VERSION=2001 PROBE=1; main case only):
+  O1  `.tr0`: the independent variable is written `TIME` (A1 confirmed); `.tr1` of `.TRAN ... SWEEP cval
+      POI 3 ...`: 3 tables, each led by its sweep value (R5 confirmed on a real file);
+  O2  `.sw0` of `.DC vin 0 1 0.1`: the independent variable is written `VOLTS`, not the source name
+      (`VOLTS v(in v(out i(vin`, one table of 11 rows x 4 columns);
+  O3  `.ac0` of `.AC` + `.NOISE`: `HERTZ v(out vdb(out vp(out onoise(mag inoise(m ag` -- a header line
+      break falls inside the name `inoise(mag`, so the header is a character stream cut into lines;
+      `onoise(mag` in the same file is intact.
+Still not observed: the AC/noise column widths read with the join (H1-H3) and the noise values; the
+record length of the header lines; whether the terminator is ever cut (H4); `VOLTS`-like names for
+current-source or parameter DC sweeps; every HSPICE RF file (A8, A9); Monte Carlo files.
 What this module adds (the tool's own inference -- to be confirmed on a real run):
-  A1  the transient independent variable is named `time`;
+  A1  the transient independent variable is named `time` (observed, O1);
   A2  the name list starts after the last integer-looking header token (the independent-variable
       name is searched there only);
   A3  besides R6, names that are by their meaning single real quantities take one column in
@@ -34,7 +46,8 @@ What this module adds (the tool's own inference -- to be confirmed on a real run
       is a keyword, not a signal, and fixes n_sweep to the number of names after it (the `.ev#`
       header printed in the HSPICE RF user guide p.274: `hertz v(in) v(out) n0 f0 n1 f1 sweep
       env_time`);
-  A5  units come from the names only (see `unit_of`);
+  A5  units come from the names only (see `unit_of`; `volts` -> V from O2); collect replaces the x
+      unit of a .DC table from the deck when the file's x name is not the deck's sweep variable;
   A6  fixed-width conversion is used when every number of a chunk has the same length and the
       lines are whole multiples of it (derived from the data, no documented width is assumed);
       otherwise the regex tokenizer with the `_FLOAT` semantics is used;
@@ -51,14 +64,42 @@ What this module adds (the tool's own inference -- to be confirmed on a real run
       SWEEP var` every sweep member holds one frequency point. How HSPICE writes these columns has not been
       observed: the --rf self-check (nf_lin case) is the check.
 
-Which layout applies (independent-variable name and number of leading sweep values per table)
-comes from the caller -- `collect.hints_from_deck` reads the tool-generated deck -- or, when no
-hint is given or the hint does not fit, from inference: every header token after the last integer
-token is tried as the independent variable together with n_sweep = 0, 1, 2, 3; a candidate is
-accepted only if its column count divides every complete table exactly and its independent
-variable is monotonic in every table (strictly for time and hertz; checked on the first values of
-every table). Exactly one accepted candidate is used (a warning names it); none or several raise
-a ResultError that lists the header tokens, the table sizes and what was tried.
+Header tokenisation (because of O3):
+  H1  the header keeps its physical lines; it is "fixed-record" when it has at least two lines before
+      the last one and all of them have one length (after removing CR/LF only);
+  H2  "plain" splits on whitespace including line breaks (R1); "joined" removes a line break that has a
+      non-blank character on both sides (the two pieces form one token) and splits elsewhere as plain --
+      except after an integer token when the next line does not start with a digit (a line of integer
+      codes followed by a line of names, as in a free-form header, is not glued into '1HERTZ');
+  H3  trial order: fixed-record header joined, then plain; otherwise plain, then joined (only one of
+      them when both give the same tokens). The first tokenisation on which B1/B2 find a layout is used;
+      when it is not the first one tried, a warning names the joined or split tokens. Tokens merged by
+      the tokenisation used are listed in `info["joined_names"]` (e.g. ['inoise(m+ag']), not as a
+      warning. The B3 inference runs on the first tokenisation only (on a split name it can find a wrong
+      layout that fits, as O3 showed);
+  H4  a terminator `$&%#` cut by a line break is accepted (`info["terminator_cut"]`).
+  The real layout of the header before the names (count fields, title, date) is not known; only the
+  tokens after the last integer token are used.
+
+Which layout applies (independent-variable column and number of leading sweep values per table):
+  B1  the first candidate is always the first name token (after the last integer token) with the
+      sweep count(s) hinted by the caller (`collect.hints_from_deck` reads the tool-generated deck);
+      a hinted x name that differs from it does not block it (O2: the deck sweeps `vin`, the file
+      says `VOLTS`). For kinds with a fixed expected name (`time`, `hertz`): when the first name
+      token differs, the tokens with the expected name are tried instead and a warning says so;
+  B2  when several sweep counts fit for that token: x strictly monotonic in every table ranks before x
+      merely non-decreasing; if still tied and the file holds exactly one table, 0 sweep values is
+      preferred with a "layout inferred" warning that lists the alternatives; otherwise a ResultError;
+  B3  only when nothing fits there: inference -- every header token after the last integer token is
+      tried as the independent variable with n_sweep = 0, 1, 2, 3 (first with the hinted counts when no
+      x name is hinted); exactly one accepted candidate is used (a warning names it), none or several
+      raise a ResultError that lists the header tokens, the table sizes and what was tried.
+  A candidate is accepted only if its column count divides every complete table exactly and its
+  independent variable is monotonic in every table (strictly for time and hertz; checked on the first
+  values of every table). The table keeps the x name as written in the file (`VOLTS`).
+
+Table facts in `info` besides the layout: tokenisation ('plain'/'joined'), header_fixed_record,
+header_record_length (None unless fixed-record), terminator_cut, joined_names.
 
 Name normalisation for lookup (the stored names stay as in the file):
   N1  case and whitespace are ignored (dataset.canonical_name): `V( OUT )` finds `v(out`;
@@ -198,6 +239,8 @@ def unit_of(name, kind=None):
         return "s"
     if n == "hertz":
         return "Hz"
+    if n == "volts":                                     # x of a .DC voltage-source sweep (observed 2026-12-12)
+        return "V"
     if n.startswith(("onoise", "inoise")):
         return "dB" if n[6:].startswith("(db") else "V/sqrt(Hz)"
     base = n.split("(")[0]
@@ -409,6 +452,63 @@ def _regex_tokens(buf, path, base, check_text, allow_partial):
     return vals, st, en
 
 
+# ------------------------------------------------------------------------------------- header tokens
+# H4: the terminator, possibly cut by a line break (CR/LF between its characters)
+_TERMINATOR_CUT = re.compile(rb"\$[\r\n]*&[\r\n]*%[\r\n]*#")
+_JOIN = "\x00"                       # marks a join point inside a token (a header holds no NUL: binary check)
+
+# One way of splitting the header into tokens: label 'plain' or 'joined', the tokens, the index of the
+# first name (A2) and the tokens merged across a line break [(index, 'inoise(m+ag')].
+_Tok = namedtuple("_Tok", "label tokens first_name merged")
+
+
+def _find_terminator(buf):
+    """(start, end, cut) of the first header terminator in buf, or None. cut: a line break inside it (H4)."""
+    m = _TERMINATOR_CUT.search(buf)
+    if m is None:
+        return None
+    return m.start(), m.end(), (m.end() - m.start()) != len(TERMINATOR)
+
+
+def _first_name_index(tokens):
+    last_int = -1
+    for i, t in enumerate(tokens):
+        if _INT_TOKEN.match(t):
+            last_int = i
+    return last_int + 1
+
+
+def _tokenisations(text):
+    """H1-H3: ([_Tok] in trial order, fixed_record, record_length) of the header text before the terminator.
+
+    plain   split on whitespace, line breaks included (R1);
+    joined  a line break with a non-blank character on both sides is removed (the two pieces form one
+            token), every other line break separates as in plain; except after a piece that is an
+            integer token when the next line does not start with a digit (integer codes, then a name).
+    Fixed-record header (at least two lines before the last one, all of them of one length after removing
+    CR/LF): joined first, then plain; otherwise plain first, then joined. When both give the same tokens
+    only one is returned. Cost O(header length)."""
+    lines = [ln.replace("\r", "") for ln in text.split("\n")]
+    body = lines[:-1]
+    fixed = len(body) >= 2 and len(set(len(ln) for ln in body)) == 1 and len(body[0]) > 0
+    record = len(body[0]) if fixed else None
+    plain_toks = text.split()
+    plain = _Tok("plain", plain_toks, _first_name_index(plain_toks), [])
+    pieces = [lines[0]]
+    for prev, ln in zip(lines, lines[1:]):
+        join = bool(prev[-1:].strip() and ln[:1].strip())
+        if join and _INT_TOKEN.match(prev.split()[-1]) and not ln[:1].isdigit():
+            join = False                     # integer codes then a name ('1' + 'HERTZ'): a name never starts with them
+        pieces.append((_JOIN if join else "\n") + ln)
+    raw = "".join(pieces).split()
+    jtoks = [t.replace(_JOIN, "") for t in raw]
+    merged = [(i, t.replace(_JOIN, "+")) for i, t in enumerate(raw) if _JOIN in t]
+    joined = _Tok("joined", jtoks, _first_name_index(jtoks), merged)
+    if jtoks == plain_toks:
+        return [plain], fixed, record
+    return ([joined, plain] if fixed else [plain, joined]), fixed, record
+
+
 # ------------------------------------------------------------------------------------- the reader
 _Span = namedtuple("_Span", "v0 v1 b0 b1 complete")     # values [v0, v1), bytes [b0, b1), end value seen
 
@@ -431,7 +531,7 @@ class _Reader(object):
 
     # ------------------------------------------------------------------ header
     def _read_header(self):
-        parts, total, found = [], 0, -1
+        parts, total, found = [], 0, None
         with open(self.path, "rb") as f:
             while total < _HEADER_LIMIT:
                 d = f.read(1 << 16)
@@ -442,23 +542,27 @@ class _Reader(object):
                 parts.append(d)
                 total += len(d)
                 joined_tail = b"".join(parts[-2:])
-                if TERMINATOR in joined_tail:
+                if TERMINATOR in joined_tail or _TERMINATOR_CUT.search(joined_tail):
                     buf = b"".join(parts)
-                    found = buf.find(TERMINATOR)
+                    found = _find_terminator(buf)
                     break
-        if found < 0:
+        if found is None:
             raise ResultError("%s: no '$&%%#' header terminator in the first %d bytes: not an HSPICE ASCII post file "
                               "(or the header is incomplete); %s" % (self.path, min(total, _HEADER_LIMIT), _POST_FIX))
-        text = buf[:found].decode("latin-1")
-        self.tokens = text.split()
-        self.data_start = found + len(TERMINATOR)
+        start, end, self.terminator_cut = found
+        text = buf[:start].decode("latin-1")
+        self.data_start = end
         rest = buf[self.data_start:]                         # skip the whitespace after the terminator
         self.data_start += len(rest) - len(rest.lstrip())
-        last_int = -1
-        for i, t in enumerate(self.tokens):
-            if _INT_TOKEN.match(t):
-                last_int = i
-        self.first_name = last_int + 1                       # A2
+        toks, self.fixed_record, self.record_length = _tokenisations(text)
+        self.tokenisations = toks                            # in trial order (H1-H3 of the module docstring)
+        self.use(toks[0])
+
+    def use(self, tk):
+        """Make tokenisation tk the current one (tokens, first_name)."""
+        self.tok = tk
+        self.tokens = tk.tokens
+        self.first_name = tk.first_name                      # A2
 
     # ------------------------------------------------------------------ data access
     def _read(self, b0, b1):
@@ -674,36 +778,25 @@ def _flat(rd, h, names, widths, ncols, xpos):
     return _Layout(xpos, 0, names, widths, ncols, True, n_inner, False)
 
 
+def _x_strict(rd, heads, lay):
+    """B2 ranking: is x strictly monotonic (increasing or decreasing) in every table (first values)?"""
+    if lay.flat or lay.relaxed:
+        return False
+    for j in range(len(rd.spans)):
+        h = heads[j]
+        rows = max(0, (h.size - lay.n_sweep) // lay.ncols)
+        x = h[lay.n_sweep:lay.n_sweep + rows * lay.ncols:lay.ncols]
+        if x.size >= 2:
+            d = np.diff(x)
+            if not (np.all(d > 0) or np.all(d < 0)):
+                return False
+    return True
+
+
 def _choose(rd, heads, kind, xname, n_sweep):
-    """Hint first, inference second (see the module docstring)."""
-    toks = rd.tokens
-    L = len(toks)
+    """Layout choice B1-B3 over the header tokenisations H1-H3 (see the module docstring); leaves the chosen
+    tokenisation current in rd (rd.use) and its warnings in rd.warnings."""
     tried = []
-
-    def done(lay, inferred):
-        if inferred:
-            rd.warnings.append("layout inferred: independent variable %r, %d sweep value(s) per table%s"
-                               % (toks[lay.xpos], lay.n_sweep, ", one flat table split in segments" if lay.flat else ""))
-        if lay.relaxed:
-            rd.warnings.append("%s is not increasing in every table (harmonic / mixing-product order of a %s "
-                               "spectrum); accepted because it is non-decreasing or the same list in every sweep "
-                               "member" % (toks[lay.xpos], kind))
-        return lay
-
-    def candidates(xn, sweeps):
-        acc = []
-        for i in range(rd.first_name, L):
-            if xn is not None and toks[i].lower() != xn:
-                continue
-            for s in sweeps:
-                if i + 1 >= L - s:
-                    continue
-                lay, why = _fits(rd, heads, i, s, kind)
-                tried.append("%s with %d sweep value(s): %s" % (toks[i], s, "fits" if lay else why))
-                if lay is not None:
-                    acc.append(lay)
-        return acc
-
     all_s = list(range(0, _MAX_SWEEP + 1))
     if n_sweep is None:
         hint_s = all_s
@@ -711,24 +804,120 @@ def _choose(rd, heads, kind, xname, n_sweep):
         hint_s = [int(n_sweep)]
     else:
         hint_s = [int(s) for s in n_sweep]
-    hint_x = xname.lower() if xname else _DEFAULT_X.get(kind)
+    default_x = _DEFAULT_X.get(kind)
+    fixed_x = (xname.lower() if xname else default_x) if default_x is not None else None
     exact = bool(xname) and n_sweep is not None and len(hint_s) == 1
-    if hint_x is not None:
-        acc = candidates(hint_x, hint_s)
-        if len(acc) == 1:
-            return done(acc[0], not exact)
-        if len(acc) > 1:
-            raise ResultError(_report(rd, heads, "several layouts fit", tried))
+    tks = rd.tokenisations
+    two = len(tks) > 1
+
+    def candidates(tk, pick, sweeps):
+        toks = tk.tokens
+        L = len(toks)
+        acc = []
+        for i in range(tk.first_name, L):
+            if not pick(i):
+                continue
+            for s in sweeps:
+                if i + 1 >= L - s:
+                    continue
+                lay, why = _fits(rd, heads, i, s, kind)
+                tried.append("%s%s with %d sweep value(s): %s" % ("[%s] " % tk.label if two else "", toks[i], s,
+                                                                  "fits" if lay else why))
+                if lay is not None:
+                    acc.append(lay)
+        return acc
+
+    def describe(lay):
+        return "%s with %d sweep value(s)" % (rd.tokens[lay.xpos], lay.n_sweep)
+
+    def several(tk):
+        rd.use(tks[0])
+        return ResultError(_report(rd, heads, "several layouts fit", tried))
+
+    def stage1(tk):
+        """B1/B2 on one tokenisation -> (layout or None, warnings, inferred, alternatives)."""
+        rd.use(tk)
+        toks, first = tk.tokens, tk.first_name
+        warns = []
+        if first >= len(toks):
+            return None, warns, False, []
+        if fixed_x is not None and toks[first].lower() != fixed_x:
+            # a kind with a fixed independent variable whose first name differs: today's hint behaviour
+            warns.append("the first name in the header is %r, not the expected independent variable %r"
+                         % (toks[first], fixed_x))
+            acc = candidates(tk, lambda i: toks[i].lower() == fixed_x, hint_s)
+            if len(acc) > 1:
+                raise several(tk)
+            return (acc[0] if acc else None), warns, not exact, []
+        acc = candidates(tk, lambda i: i == first, hint_s)
+        if len(acc) <= 1:
+            return (acc[0] if acc else None), warns, not exact, []
+        strict = [lay for lay in acc if _x_strict(rd, heads, lay)]
+        tied = strict if strict else acc
+        if len(tied) == 1:
+            pick = tied[0]
+        else:
+            zero = [lay for lay in tied if lay.n_sweep == 0]
+            if len(rd.spans) == 1 and len(zero) == 1:
+                pick = zero[0]
+            else:
+                raise several(tk)
+        alts = ["%s (%s)" % (describe(lay), "x not strictly monotonic" if (strict and lay not in strict) else
+                             "0 sweep values preferred for a file of one table") for lay in acc if lay is not pick]
+        return pick, warns, True, alts
+
+    def done(lay, warns, inferred, alts):
+        rd.warnings.extend(warns)
+        toks = rd.tokens
+        if inferred:
+            rd.warnings.append("layout inferred: independent variable %r, %d sweep value(s) per table%s%s"
+                               % (toks[lay.xpos], lay.n_sweep, ", one flat table split in segments" if lay.flat else "",
+                                  ("; other layouts that fit: " + "; ".join(alts)) if alts else ""))
+        if lay.relaxed:
+            rd.warnings.append("%s is not increasing in every table (harmonic / mixing-product order of a %s "
+                               "spectrum); accepted because it is non-decreasing or the same list in every sweep "
+                               "member" % (toks[lay.xpos], kind))
+        return lay
+
+    # stage 1: the first name token (or the fixed name) on every tokenisation, in trial order (H3)
+    first_warns = None
+    for k, tk in enumerate(tks):
+        lay, warns, inferred, alts = stage1(tk)
+        if first_warns is None:
+            first_warns = warns
+        if lay is None:
+            continue
+        if k > 0:
+            warns = warns + [_fallback_warning(tk, tks[0])]
+        return done(lay, warns, inferred, alts)
+    # stage 2 (B3): today's inference over every token, on the first tokenisation only
+    tk = tks[0]
+    rd.use(tk)
+    rd.warnings.extend(first_warns or [])
+    if tk.first_name < len(tk.tokens):
+        expect = fixed_x if (fixed_x is not None and tk.tokens[tk.first_name].lower() != fixed_x) else \
+            "first name %r" % tk.tokens[tk.first_name]
         rd.warnings.append("the expected layout (%s, %s sweep value(s)) does not fit; inferring"
-                           % (hint_x, "/".join(str(s) for s in hint_s)))
-    elif hint_s != all_s:
-        acc = candidates(None, hint_s)
+                           % (expect, "/".join(str(s) for s in hint_s)))
+    if fixed_x is None and not xname and hint_s != all_s:
+        acc = candidates(tk, lambda i: True, hint_s)
         if len(acc) == 1:
-            return done(acc[0], True)
-    acc = candidates(None, all_s)
+            return done(acc[0], [], True, [])
+    acc = candidates(tk, lambda i: True, all_s)
     if len(acc) == 1:
-        return done(acc[0], True)
+        return done(acc[0], [], True, [])
     raise ResultError(_report(rd, heads, "no layout fits" if not acc else "several layouts fit", tried))
+
+
+def _fallback_warning(used, first):
+    """H3: the tokenisation used is not the first one tried; name the tokens concerned."""
+    if used.label == "joined":
+        return ("header names joined across line breaks (the names as split at the line breaks do not fit the "
+                "data): %s" % " ".join(t for i, t in used.merged if i >= used.first_name)
+                if any(i >= used.first_name for i, _ in used.merged) else
+                "header tokens joined across line breaks: %s" % " ".join(t for _, t in used.merged[:12]))
+    return ("header tokens split at the line breaks of this fixed-length header (joining them does not fit the "
+            "data): %s read as separate tokens" % " ".join(t.replace("+", " | ") for _, t in first.merged[:12]))
 
 
 def _report(rd, heads, what, tried):
@@ -742,6 +931,9 @@ def _report(rd, heads, what, tried):
              "  %d table(s)%s; sizes (values: count): %s" % (
                  len(sizes), " (last one incomplete)" if rd.spans and not rd.spans[-1].complete else "",
                  ", ".join("%d: %d" % kv for kv in list(uniq.items())[:12]))]
+    for tk in getattr(rd, "tokenisations", [])[1:]:
+        lines.append("  the same with the header %s at its line breaks: %s" % (
+            "names joined" if tk.label == "joined" else "split", " ".join(tk.tokens[tk.first_name:][:60])))
     if heads and heads[0].size:
         lines.append("  first values of table 0: %s" % " ".join("%.7g" % v for v in heads[0][:12]))
     tried = list(OrderedDict.fromkeys(tried))
@@ -752,22 +944,22 @@ def _report(rd, heads, what, tried):
 
 # ------------------------------------------------------------------------------------- public API
 def is_post_file(path):
-    """Cheap sniff: text file with the '$&%#' terminator within the first 8 MB."""
+    """Cheap sniff: text file with the '$&%#' terminator (also cut by a line break, H4) within the first 8 MB."""
     try:
         with open(str(path), "rb") as f:
             first = f.read(1 << 16)
             if not first or b"\x00" in first[:4096]:
                 return False
-            if TERMINATOR in first:
+            if _find_terminator(first) is not None:
                 return True
-            buf, read = first[-8:], len(first)
+            buf, read = first[-16:], len(first)
             while read < (8 << 20):
                 d = f.read(1 << 20)
                 if not d:
                     return False
-                if TERMINATOR in buf + d:
+                if _find_terminator(buf + d) is not None:
                     return True
-                buf, read = d[-8:], read + len(d)
+                buf, read = d[-16:], read + len(d)
     except (IOError, OSError):
         return False
     return False
@@ -777,8 +969,10 @@ def open_post(path, kind=None, xname=None, n_sweep=None):
     """Open an ASCII post file -> [PostTable] (one table; data loaded on first access).
 
     kind     analysis kind ('tran', 'dc', 'ac', ...); default from the suffix (kind_from_suffix)
-    xname    independent-variable name as written in the header (e.g. 'vgs'); default 'time' for
-             tran and 'hertz' for ac, else inferred
+    xname    expected independent-variable name (e.g. the deck's sweep variable 'vgs'); default 'time'
+             for tran and 'hertz' for ac. Only kinds with a fixed name (time, hertz) search for it; for
+             the others the first name token is the x column whatever its name (B1). Given together
+             with a single n_sweep, the layout counts as known (no "layout inferred" warning)
     n_sweep  leading sweep values per table: an int, a sequence of allowed ints, or None (0 .. 3 tried)
     Raises ResultError when the file is not an ASCII post file or no single layout fits.
     """
@@ -861,6 +1055,9 @@ def _make_table(rd, kind, lay, xname, heads):
         "path": rd.path, "format": "ascii", "kind": kind, "n_sweep": lay.n_sweep, "ncols": lay.ncols,
         "complex": [s for s, _, c in layout if c], "fixed_chunks": rd.fixed_chunks, "regex_chunks": rd.regex_chunks,
         "n_tables": len(spans), "flat": lay.flat,
+        "tokenisation": rd.tok.label, "header_fixed_record": rd.fixed_record,
+        "header_record_length": rd.record_length, "terminator_cut": rd.terminator_cut,
+        "joined_names": [t for i, t in rd.tok.merged if i >= rd.first_name],
     }
     tab = PostTable(kind, xname, unit_of(xname), stored, units, sweep_name, sweep_values, blocks,
                     aliases=aliases, warnings=warnings, info=info)

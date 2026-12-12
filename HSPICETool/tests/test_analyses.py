@@ -151,12 +151,16 @@ class RF(unittest.TestCase):
         self.assertIn("90", A.SOURCE_TEMPLATES_NOTE)
 
     def test_only_last_one_used(self):
-        for key, pre in (("HBAC", "HB"), ("SNAC", "SN"), ("HBXF", "HB"), ("HB", None), ("SN", None)):
+        for key, pre in (("HBAC", "HB"), ("SNAC", "SN"), ("HBXF", "HB")):
             a, b = entry(key, minimal(A.get(key))), entry(key, minimal(A.get(key)))
             ctx = A.Context([a, b] + ([entry(pre, minimal(A.get(pre)))] if pre else []))
             self.assertTrue(any("only the last one is used" in p for p in A.validate(a, ctx)), key)
             b.enabled = False
             self.assertFalse(any("only the last" in p for p in A.validate(a, ctx)), key)
+        for key in ("HB", "SN"):          # no requirement: a repeated one goes into a deck of its own (deck.py)
+            self.assertTrue(A.splits_repeats(A.get(key)), key)
+            a, b = entry(key, minimal(A.get(key))), entry(key, minimal(A.get(key)))
+            self.assertFalse(any("only the last" in p for p in A.validate(a, A.Context([a, b]))), key)
 
     def test_sweeps_belong_on_hb(self):
         e = entry("HBAC", minimal(A.get("HBAC")), A.Sweep("param", var="pin", type="LIN", start="0",
@@ -598,8 +602,10 @@ class Emit(unittest.TestCase):
         self.assertTrue(any("not an independent" in m for m in A.validate(noise, A.Context([ac, noise], nl))))
         lin = entry("LIN", {"fsweep": "dec 10 1 1g"})
         self.assertTrue(any("without gaps" in m for m in A.validate(lin, A.Context([lin], nl))))
-        two = [entry("OP"), entry("OP")]
-        self.assertTrue(any("only one" in m for m in A.validate(two[0], A.Context(two))))
+        two = [entry("OP"), entry("OP")]                         # split into two decks (deck.analysis_parts)
+        self.assertFalse(any("only one" in m for m in A.validate(two[0], A.Context(two))))
+        two = [entry("NOISE", {"output": "v(out)", "input": "vin"}) for _ in range(2)]     # stays in deck 1
+        self.assertTrue(any("only one" in m for m in A.validate(two[0], A.Context([ac] + two, nl))))
 
     def test_templates_and_report(self):
         for kw, items in A.PROBE_TEMPLATES.items():

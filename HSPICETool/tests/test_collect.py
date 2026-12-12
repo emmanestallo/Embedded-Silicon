@@ -267,6 +267,149 @@ class CollectTest(unittest.TestCase):
         synth.write_post(os.path.join(d, "amp.sw0"), "vin", ["v(out"], [((), x, {"v(out": x / 2})])
         self.assertEqual(load_run(d, "amp").table("dc").xunit, "V")
 
+    def test_observed_dc_volts(self):
+        """(i) .sw0 written with x VOLTS for `.DC vin 0 1 0.1` (first server run): read through the deck hint, x unit
+        V, the deck's sweep variable kept in info['deck_sweep'], nothing inferred. The unit comes from the deck's
+        variable when the file's x name differs (rule test on synthetic names: current source A, .PARAM none)."""
+        x = np.round(np.arange(11) * 0.1, 10)
+        for var, lines, unit in (("vin", ["vin in 0 dc 1"], "V"), ("iin", ["iin 0 in dc 1m"], "A"),
+                                 ("pv", [".param pv=1"], "")):
+            d = self.path("run_" + var)
+            os.makedirs(d)
+            synth.write_deck(os.path.join(d, "rc.sp"), lines + [".dc %s 0 1 0.1" % var])
+            synth.write_post(os.path.join(d, "rc.sw0"), "VOLTS", ["v(in", "v(out", "i(vin"],
+                             [((), x, {"v(in": x, "v(out": x, "i(vin": np.zeros(11)})])
+            ds = load_run(d, "rc")
+            tab = ds.table("dc")
+            self.assertIsNotNone(tab, ds.warnings)
+            self.assertEqual((tab.xname, tab.xunit, tab.info["deck_sweep"]), ("VOLTS", unit, var))
+            self.assertEqual(tab.info["n_sweep"], 0)
+            np.testing.assert_array_equal(tab.x(0), x)
+            self.assertFalse([w for w in ds.warnings if "inferred" in w], ds.warnings)
+
+    def test_missing_measure_file_warning(self):
+        """(v) two .TRAN statements with .MEASURE TRAN lines and only .mt1 present: a warning names rc.mt0."""
+        d = self.path("meas")
+        os.makedirs(d)
+        deck = ["vin in 0 dc 1", ".TRAN 10n 10u", ".TRAN 10n 10u SWEEP cval POI 3 0.5n 1n 2n", ".AC DEC 20 1k 100MEG",
+                ".MEASURE TRAN trise TRIG v(out) VAL=0.1 RISE=1 TARG v(out) VAL=0.9 RISE=1",
+                ".MEASURE AC gdc FIND vdb(out) AT=1k"]
+        synth.write_deck(os.path.join(d, "rc.sp"), deck)
+        rows = [[c, 2.2e-6 * c / 1e-9, 27.0, 1.0] for c in (0.5e-9, 1e-9, 2e-9)]
+        synth.write_measure(os.path.join(d, "rc.mt1"), [("rc", ["cval", "trise", "temper", "alter#"], rows)])
+        synth.write_measure(os.path.join(d, "rc.ma0"), [("rc", ["gdc", "temper", "alter#"], [[-1e-4, 27.0, 1.0]])])
+        ds = load_run(d, "rc")
+        w = [x for x in ds.warnings if "missing: the deck has" in x]
+        self.assertEqual(len(w), 1, ds.warnings)
+        self.assertTrue(w[0].startswith("rc.mt0 missing: the deck has 2 .TRAN statement(s) and .MEASURE TRAN lines"),
+                        w[0])
+        self.assertIn("found: rc.mt1", w[0])
+        self.assertIn("measures of statement 1 (.TRAN 10n 10u) are not available", w[0])
+        # .ma0 missing as well
+        os.unlink(os.path.join(d, "rc.ma0"))
+        w = [x for x in load_run(d, "rc").warnings if "missing: the deck has" in x]
+        self.assertEqual([x.split(" ")[0] for x in w], ["rc.mt0", "rc.ma0"])
+        # every file present, or no .MEASURE line of that type: no warning
+        synth.write_measure(os.path.join(d, "rc.mt0"), [("rc", ["trise", "temper", "alter#"], [[2.2e-6, 27.0, 1.0]])])
+        synth.write_measure(os.path.join(d, "rc.ma0"), [("rc", ["gdc", "temper", "alter#"], [[-1e-4, 27.0, 1.0]])])
+        self.assertFalse([x for x in load_run(d, "rc").warnings if "missing: the deck has" in x])
+        os.unlink(os.path.join(d, "rc.mt0"))
+        synth.write_deck(os.path.join(d, "rc.sp"), deck[:4] + deck[5:])
+        self.assertFalse([x for x in load_run(d, "rc").warnings if "missing: the deck has" in x])
+
+    def _two_tran_files(self, d, layout, swept):
+        """Results of a setup with two .TRAN (the second swept over cval when `swept`) and one .AC, written either
+        as one deck (layout 'one': rc.tr0 rc.tr1 rc.mt0 rc.mt1) or as two deck parts (layout 'parts': rc.* and
+        rc__p2.*, as deck.write_run writes them). Same numbers in both layouts."""
+        os.makedirs(d)
+        tr2 = ".TRAN 10n 10u" + (" SWEEP cval POI 3 0.5n 1n 2n" if swept else "")
+        meas = [".MEASURE TRAN trise TRIG v(out) VAL=0.1 RISE=1 TARG v(out) VAL=0.9 RISE=1",
+                ".MEASURE TRAN vfinal FIND v(out) AT=9u", ".MEASURE AC gdc FIND vdb(out) AT=1k"]
+        x = np.arange(1, 6) * 1e-9
+        f = np.array([1e3, 1e4, 1e5])
+        cs = (0.5e-9, 1e-9, 2e-9)
+        if swept:
+            tabs2 = [((c,), x, {"v(out": x * c * 1e9}) for c in cs]
+            rows2 = [[c, 2.2e-6 * c / 1e-9, 0.99, 27.0, 1.0] for c in cs]
+            cols2 = ["cval", "trise", "vfinal", "temper", "alter#"]
+        else:
+            tabs2 = [((), x, {"v(out": x * 3})]
+            rows2 = [[4.4e-6, 0.98, 27.0, 1.0]]
+            cols2 = ["trise", "vfinal", "temper", "alter#"]
+        p1 = lambda s: os.path.join(d, "rc." + s)
+        p2 = (lambda s: os.path.join(d, "rc__p2." + s)) if layout == "parts" else None
+        if layout == "one":
+            synth.write_deck(p1("sp"), [".TRAN 10n 10u", tr2, ".AC DEC 20 1k 100MEG"] + meas)
+        else:
+            synth.write_deck(p1("sp"), [".TRAN 10n 10u", ".AC DEC 20 1k 100MEG"] + meas)
+            synth.write_deck(p2("sp"), [tr2] + meas[:2])
+        synth.write_post(p1("tr0"), "TIME", ["v(out"], [((), x, {"v(out": x})])
+        synth.write_post(p1("ac0"), "HERTZ", ["v(out"], [((), f, {"v(out": f * (1 + 1j)})])
+        synth.write_measure(p1("mt0"), [("rc", ["trise", "vfinal", "temper", "alter#"], [[2.2e-6, 0.999, 27.0, 1.0]])])
+        synth.write_measure(p1("ma0"), [("rc", ["gdc", "temper", "alter#"], [[-1e-4, 27.0, 1.0]])])
+        synth.write_lis(p1("lis"), "concluded")
+        if layout == "one":
+            synth.write_post(p1("tr1"), "TIME", ["v(out"], tabs2, sweep_names=["cval"] if swept else ())
+            synth.write_measure(p1("mt1"), [("rc", cols2, rows2)])
+        else:
+            synth.write_post(p2("tr0"), "TIME", ["v(out"], tabs2, sweep_names=["cval"] if swept else ())
+            synth.write_measure(p2("mt0"), [("rc", cols2, rows2)])
+            synth.write_lis(p2("lis"), "error")
+
+    def test_load_run_parts(self):
+        """Two deck parts load into one dataset named as the one-deck layout was: tables tran, tran#1, ac; the
+        measures of part 2's .mt0 where an .mt1's were ('trise#1'); RunSet.measure_table() as before."""
+        for swept in (True, False):
+            sets = {}
+            for layout in ("one", "parts"):
+                out = self.path("%s_%s" % (layout, swept), "output")
+                self._two_tran_files(os.path.join(out, "nominal_27C"), layout, swept)
+                ds = load_run(os.path.join(out, "nominal_27C"), "rc")
+                sets[layout] = (ds, load_output(out, "rc"))
+            one, parts = sets["one"][0], sets["parts"][0]
+            self.assertEqual([t.analysis for t in parts.tables], ["ac", "tran", "tran#1"])
+            self.assertEqual([t.analysis for t in parts.tables], [t.analysis for t in one.tables])
+            self.assertEqual(os.path.basename(parts.table("tran#1").info["path"]), "rc__p2.tr0")
+            self.assertEqual(parts.table("tran#1").n_members(), 3 if swept else 1)
+            self.assertEqual(list(parts.scalars), list(one.scalars))
+            for k in one.scalars:
+                np.testing.assert_allclose(parts.scalars[k], one.scalars[k], rtol=1e-6)
+            self.assertIn("trise#1", parts.scalars)
+            self.assertEqual(isinstance(parts.scalars["trise#1"], list), swept)
+            self.assertEqual(sorted(parts.info["measures"]), ["rc.ma0", "rc.mt0", "rc__p2.mt0"])
+            if swept:                                              # the sweep column of part 2's .mt0 is cval
+                self.assertEqual(parts.info["measures"]["rc__p2.mt0"].sweep_columns, ["cval"])
+            # per-part record: deck path, listing facts, files; part 1's listing stays in info['lis']
+            recs = parts.info["parts"]
+            self.assertEqual([(r["index"], r["stem"]) for r in recs], [(1, "rc"), (2, "rc__p2")])
+            self.assertEqual([os.path.basename(r["deck"]) for r in recs], ["rc.sp", "rc__p2.sp"])
+            self.assertEqual([r["lis"].status for r in recs], ["ok", "error"])
+            self.assertEqual(parts.info["lis"].status, "ok")
+            self.assertEqual([[os.path.basename(f.path) for f in r["files"]] for r in recs],
+                             [["rc.ac0", "rc.ma0", "rc.lis", "rc.mt0", "rc.tr0"],      # find_outputs order
+                              ["rc__p2.lis", "rc__p2.mt0", "rc__p2.tr0"]])
+            self.assertEqual([h.kind for h in recs[1]["hints"]], ["tran"])
+            self.assertTrue(any(w.startswith("rc__p2.lis: listing status error") for w in parts.warnings))
+            self.assertFalse([w for w in parts.warnings if "missing: the deck has" in w], parts.warnings)
+            n1, l1, a1 = sets["one"][1].measure_table()
+            n2, l2, a2 = sets["parts"][1].measure_table()
+            self.assertEqual((n2, l2), (n1, l1))
+            np.testing.assert_allclose(a2, a1, rtol=1e-6)
+            self.assertEqual(sorted(n2), ["gdc", "trise", "vfinal"] if swept
+                             else ["gdc", "trise", "trise#1", "vfinal", "vfinal#1"])
+
+    def test_part_without_deck_not_loaded(self):
+        d = self.path("output", "r")
+        self._two_tran_files(d, "parts", True)
+        os.unlink(os.path.join(d, "rc__p2.sp"))
+        touch(os.path.join(d, "rc__p02.sp"))                      # not a part name (leading zero)
+        touch(os.path.join(d, "rc__p1.sp"))                       # part 1 is rc.sp
+        ds = load_run(d, "rc")
+        self.assertEqual([r["stem"] for r in ds.info["parts"]], ["rc"])
+        self.assertEqual([t.analysis for t in ds.tables], ["ac", "tran"])
+        self.assertNotIn("rc__p2.mt0", ds.info["measures"])
+        self.assertNotIn("trise#1", ds.scalars)
+
     def test_export_csv(self):
         x = np.linspace(0, 1, 7) * 1e-9
         a = Waveform(x, np.sin(x * 1e9) / 3.0, name="v(a)", unit="V", xname="TIME", xunit="s")

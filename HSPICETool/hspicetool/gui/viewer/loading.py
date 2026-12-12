@@ -29,6 +29,7 @@ _RESULT_SUFFIX = re.compile(r"^(.+)\.(tr|ac|sw|mt|ma|ms|hb|hr|pn|sn|snpn|jt|e|li
                             re.IGNORECASE)
 _MEAS_SUFFIX = re.compile(r"\.m[tsa]\d+$", re.IGNORECASE)
 _TOUCH_SUFFIX = re.compile(r"\.s\d+p$", re.IGNORECASE)
+_PART_STEM = re.compile(r"__p\d+$")
 
 
 class LoadResult(object):
@@ -39,7 +40,8 @@ class LoadResult(object):
 
 
 def guess_stems(run_dir):
-    """Netlist stems with result files in run_dir, most files first (ties by name)."""
+    """Netlist stems with result files in run_dir, most files first (ties by name). The files of a deck part
+    <stem>__p<k> count for <stem> (deck.py: the extra decks of a run whose setup repeats an analysis type)."""
     counts = {}
     try:
         names = os.listdir(run_dir)
@@ -48,7 +50,8 @@ def guess_stems(run_dir):
     for n in names:
         m = _RESULT_SUFFIX.match(n)
         if m:
-            counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+            st = _PART_STEM.sub("", m.group(1)) or m.group(1)
+            counts[st] = counts.get(st, 0) + 1
     return sorted(counts, key=lambda s: (-counts[s], s))
 
 
@@ -115,10 +118,11 @@ def text_files(ds):
     if path and os.path.isdir(str(path)):
         stems = [stem] if stem else guess_stems(str(path))[:1]
         for st in stems:
-            deck = os.path.join(str(path), st + ".sp")
-            if os.path.isfile(deck) and deck not in seen:
-                out.append((os.path.basename(deck), deck))
-                seen.add(deck)
+            for _, pst in collect.run_parts(str(path), st):          # every deck part of the run
+                deck = os.path.join(str(path), pst + ".sp")
+                if os.path.isfile(deck) and deck not in seen:
+                    out.append((os.path.basename(deck), deck))
+                    seen.add(deck)
     for p in info.get("text_files") or []:
         if p not in seen:
             out.append((os.path.basename(p), p))
@@ -159,7 +163,7 @@ class Source(object):
         for d in dirs:
             try:
                 for e in os.scandir(d):
-                    if e.is_file() and (self.stem is None or e.name.startswith(self.stem + ".")):
+                    if e.is_file() and (self.stem is None or collect.is_run_file(e.name, self.stem)):
                         out.append(e.path)
             except OSError:
                 continue

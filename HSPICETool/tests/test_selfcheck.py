@@ -85,18 +85,38 @@ def f_at_db(R, C, level):
     return math.sqrt(lo * hi)
 
 
+def trap_tran(R, C, h):
+    """Trapezoidal integration of the RC ODE with step h after the 1 ns edge (the simulator's own error, as on
+    the first server run without DELMAX); returns t, vin, vout."""
+    t = np.concatenate(([0.0, 1e-9], np.arange(1e-9 + h, 10e-6 + h / 2, h)))
+    tau = R * C
+    v = np.zeros(t.size)
+    for k in range(t.size - 1):
+        dt = t[k + 1] - t[k]
+        a, b = vin_pulse(t[k]), vin_pulse(t[k + 1])
+        v[k + 1] = (v[k] * (1 - dt / (2 * tau)) + dt / (2 * tau) * (a + b)) / (1 + dt / (2 * tau))
+    return t, np.array([vin_pulse(x) for x in t]), v
+
+
 def write_main(workdir, c_scale=1.0, onoise_sq=False, vp_rad=False, drop=(), lis_error=None, trise_off=None,
-               tran_xname="TIME"):
-    """Synthetic results of the 4 main runs (planted faults by argument)."""
+               tran_xname="TIME", dc_xname="VOLTS", ac_record=80, tran_step=None):
+    """Synthetic results of the 4 main runs (planted faults by argument), in the two decks of each run: rc.* (OP,
+    DC, AC, NOISE, the first TRAN) and rc__p2.* (the TRAN swept over cval).
+
+    The defaults reproduce the shapes of the first server run (2026-12-12): .sw0 with x name VOLTS, .ac0 with
+    the names v(out vdb(out vp(out onoise(mag inoise(mag and a header line break inside inoise(mag (the header
+    written as a stream cut into ac_record-character lines; ac_record=None: free-form header, no cut).
+    tran_step: .tr0 by the trapezoidal rule with this fixed step instead of the exact RK4 grid."""
     for label, R, temp in RUNS:
         d = os.path.join(workdir, "output", label)
         p = lambda s: os.path.join(d, "rc." + s)
+        p2 = lambda s: os.path.join(d, "rc__p2." + s)
         C = C0 * c_scale
         T = temp + 273.15
         # DC: C open; v(out) = v(in) = vin, no current
         x = np.round(np.arange(11) * 0.1, 10)
-        synth.write_post(p("sw0"), "vin", ["v(in", "v(out", "i(vin"], [((), x, {"v(in": x, "v(out": x,
-                                                                                   "i(vin": np.zeros(x.size)})])
+        synth.write_post(p("sw0"), dc_xname, ["v(in", "v(out", "i(vin"], [((), x, {"v(in": x, "v(out": x,
+                                                                                      "i(vin": np.zeros(x.size)})])
         # AC + NOISE in one file
         sol = mna(FREQ, R, C)
         vo = sol[:, 1]
@@ -105,12 +125,13 @@ def write_main(workdir, c_scale=1.0, onoise_sq=False, vp_rad=False, drop=(), lis
         if onoise_sq:
             on = on ** 2
         vp = np.angle(vo) if vp_rad else np.degrees(np.angle(vo))
-        cols = {"v(out": vo, "vdb(out": 20 * np.log10(np.abs(vo)), "vp(out": vp, "onoise": on,
-                "inoise": math.sqrt(4 * KB * T / R) * np.abs(z) / np.abs(vo)}
+        cols = {"v(out": vo, "vdb(out": 20 * np.log10(np.abs(vo)), "vp(out": vp, "onoise(mag": on,
+                "inoise(mag": math.sqrt(4 * KB * T / R) * np.abs(z) / np.abs(vo)}
         if ("ac0", label) not in drop and ("ac0", "*") not in drop:
-            synth.write_post(p("ac0"), "HERTZ", ["v(out", "vdb(out", "vp(out", "onoise", "inoise"], [((), FREQ, cols)])
+            synth.write_post(p("ac0"), "HERTZ", ["v(out", "vdb(out", "vp(out", "onoise(mag", "inoise(mag"],
+                             [((), FREQ, cols)], record=ac_record, straddle=("inoise(mag", 8) if ac_record else None)
         # TRAN
-        t, vi, vt = rk4_tran(R, C)
+        t, vi, vt = rk4_tran(R, C) if tran_step is None else trap_tran(R, C, tran_step)
         synth.write_post(p("tr0"), tran_xname, ["v(in", "v(out", "i(vin"],
                          [((), t, {"v(in": vi, "v(out": vt, "i(vin": -(vi - vt) / R})])
         trise = cross(t, vt, 0.9) - cross(t, vt, 0.1)
@@ -124,13 +145,15 @@ def write_main(workdir, c_scale=1.0, onoise_sq=False, vp_rad=False, drop=(), lis
             tt, vv, ww = rk4_tran(R, c * c_scale)
             tabs.append(((c,), tt, {"v(in": vv, "v(out": ww, "i(vin": -(vv - ww) / R}))
             rows.append([c, cross(tt, ww, 0.9) - cross(tt, ww, 0.1), float(np.interp(9e-6, tt, ww)), None, temp, 1.0])
-        synth.write_post(p("tr1"), "TIME", ["v(in", "v(out", "i(vin"], tabs, sweep_names=["cval"])
-        synth.write_measure(p("mt1"), [("rc", ["cval", "trise", "vfinal", "vfail", "temper", "alter#"], rows)])
+        synth.write_post(p2("tr0"), "TIME", ["v(in", "v(out", "i(vin"], tabs, sweep_names=["cval"])
+        synth.write_measure(p2("mt0"), [("rc", ["cval", "trise", "vfinal", "vfail", "temper", "alter#"], rows)])
         f3 = f_at_db(R, C, -3.0103)
         gdc = 20 * math.log10(abs(mna(1e3, R, C)[0, 1]))
         synth.write_measure(p("ma0"), [("rc", ["f3db", "gdc", "temper", "alter#"], [[f3, gdc, temp, 1.0]])])
         synth.write_lis(p("lis"), "error" if lis_error == label else "concluded",
                         measures=[("trise", trise), ("vfail", None)])
+        synth.write_lis(p2("lis"), "error" if lis_error == (label, 2) else "concluded",
+                        measures=[("trise", r[1]) for r in rows] + [("vfail", None)] * len(rows))
 
 
 def write_mc(workdir, n=30, seed=3):
@@ -385,7 +408,7 @@ class Evaluate(Base):
         res = SC.evaluate(self.w)
         one = ("rnom_125C",)
         want = per_run(("files", "ac.mag", "ac.phase", "ac.vdb", "ac.vp", "ac.bw", "noise.onoise", "noise.inoise",
-                        "noise.rms"), one) | {"struct.ac_cols", "noise.temp.rnom"}
+                        "noise.rms"), one) | {"struct.ac_cols", "struct.noise_names", "noise.temp.rnom"}
         self.assertEqual(fails(res), want)
         r = next(x for x in res if x.id == "ac.mag.rnom_125C")
         self.assertEqual(r.got, "file missing")
@@ -410,6 +433,127 @@ class Evaluate(Base):
         r = next(x for x in res if x.id == "struct.tran_x")
         self.assertIn("'TEMPO'", r.got)
         self.assertIn("header tokens after the integer codes: TEMPO", " ".join(r.details))
+
+    def test_observed_shapes_struct_lines(self):
+        """The defaults of write_main are the shapes of the first server run: VOLTS, inoise(mag cut by a line break."""
+        self.prepared()
+        res = dict((r.id, r) for r in SC.evaluate(self.w))
+        self.assertEqual(res["struct.dc_x"].status, "PASS")
+        self.assertIn("'VOLTS' in all 4 runs", res["struct.dc_x"].got)
+        r = res["struct.noise_names"]
+        self.assertEqual(r.status, "PASS")
+        self.assertIn("inoise -> 'inoise(mag'", r.got)
+        self.assertIn("joined across line breaks: inoise(m+ag in all 4 runs", r.got)
+        write_main(self.w, ac_record=None, dc_xname="vin")      # free-form .ac0 header, no cut; x named vin
+        res = dict((r.id, r) for r in SC.evaluate(self.w))
+        self.assertEqual([r.line() for r in res.values() if r.status == "FAIL"], [])
+        self.assertIn("free-form", res["struct.noise_names"].got)
+        self.assertIn("'vin' in all 4 runs", res["struct.dc_x"].got)
+
+    def test_mt0_missing(self):
+        """As on the first server run: no .mt0 in any run. Only the checks that need .mt0 fail, and the files lines
+        carry the reader's warning, the measure files present (rows, columns) and the listing's measure counts."""
+        self.prepared()
+        for label, _, _ in RUNS:
+            os.unlink(os.path.join(self.w, "output", label, "rc.mt0"))
+        res = SC.evaluate(self.w)
+        self.assertEqual(fails(res), per_run(("files", "meas.trise", "meas.vfinal", "meas.vfail")) | {"corners.table"})
+        r = next(x for x in res if x.id == "files.rnom_27C")
+        det = "\n".join(r.details)
+        self.assertIn("rc.mt0 missing: the deck has 1 .TRAN statement(s) and .MEASURE TRAN lines", det)
+        self.assertIn("measures of statement 1 (.TRAN 10n 10u) are not available", det)
+        self.assertIn("%s: 3 row(s), columns cval trise vfinal vfail temper alter#"
+                      % os.path.join("output", "rnom_27C", "rc__p2.mt0"), det)
+        self.assertIn("%s: 1 row(s), columns f3db gdc temper alter#" % os.path.join("output", "rnom_27C", "rc.ma0"),
+                      det)
+        self.assertIn("measure names echoed in %s: trise x1, vfail x1" % os.path.join("output", "rnom_27C", "rc.lis"),
+                      det)
+        out = os.environ.get("SELFCHECK_MT0_REPORT_COPY")      # for the hand-over notes (scratch only)
+        if out:
+            with open(out, "w") as fh:
+                fh.write("\n".join(SC.format_report(res)) + "\n")
+
+    def test_two_decks_per_run(self):
+        """The main case writes two decks per run (rc.sp and rc__p2.sp for the swept .TRAN): 8 jobs for the 4 runs."""
+        parts = SC.prepare(self.w, "true", 1)
+        main = parts[0]
+        self.assertEqual(main.problems, [])
+        self.assertEqual(len(main.decks), 8)
+        for label, _, _ in RUNS:
+            d = os.path.join(self.w, "output", label)
+            self.assertEqual([p for r, p in main.decks if r.label == label],
+                             [os.path.join(d, "rc.sp"), os.path.join(d, "rc__p2.sp")])
+            with open(os.path.join(d, "rc__p2.sp")) as fh:
+                code = [l for l in fh.read().splitlines() if l.startswith(".")]
+            self.assertEqual([l for l in code if l.split()[0] in (".TRAN", ".AC", ".DC", ".OP", ".NOISE")],
+                             [".TRAN 10n 10u SWEEP cval POI 3 0.5n 1n 2n"])
+        with mock.patch("hspicetool.runner.JobRunner.run_all", lambda self, jobs, cb=None: [None] * len(jobs)):
+            got = SC.simulate(parts)
+        self.assertEqual(sorted(got, key=str)[:2], [("main", "r2k_125C"), ("main", "r2k_125C", 2)])
+        self.assertEqual(len(got), 8)
+
+    def test_part2_mt0_missing(self):
+        """Part 2's .mt0 removed in every run: only the checks that read it fail (files, sweep.meas)."""
+        self.prepared()
+        for label, _, _ in RUNS:
+            os.unlink(os.path.join(self.w, "output", label, "rc__p2.mt0"))
+        res = SC.evaluate(self.w)
+        self.assertEqual(fails(res), per_run(("files", "sweep.meas")))
+        r = next(x for x in res if x.id == "sweep.meas.rnom_27C")
+        self.assertEqual(r.details, ["file missing: %s" % os.path.join("output", "rnom_27C", "rc__p2.mt0")])
+        r = next(x for x in res if x.id == "files.rnom_27C")
+        self.assertEqual(r.got, "missing rc__p2.mt0")
+        self.assertIn("rc__p2.mt0 missing: the deck has 1 .TRAN statement(s)", "\n".join(r.details))
+        out = os.environ.get("SELFCHECK_P2MT0_REPORT_COPY")    # for the hand-over notes (scratch only)
+        if out:
+            with open(out, "w") as fh:
+                fh.write("\n".join(SC.format_report(res)) + "\n")
+
+    def test_part2_lis_error(self):
+        self.prepared(lis_error=("rnom_125C", 2))
+        res = SC.evaluate(self.w)
+        self.assertEqual(fails(res), {"run.rnom_125C"})
+        r = next(x for x in res if x.id == "run.rnom_125C")
+        self.assertIn("rc__p2.lis", " ".join(r.details))
+        self.assertIn("rc.lis ok: 1 x job concluded", r.got)
+
+    def test_unreadable_block_printed_once(self):
+        self.prepared()
+        for label, _, _ in RUNS:                               # a .sw0 whose table fits no layout
+            with open(os.path.join(self.w, "output", label, "rc.sw0"), "w") as fh:
+                fh.write("* bad\n 1 1\nVOLTS v(in v(out\n$&%#\n0.1000000E+000.5000000E+000.0000000E+00"
+                         "0.2000000E+000.0000000E+000.9000000E+00\n0.0000000E+000.1000000E+31\n")
+        res = SC.evaluate(self.w)
+        rel = os.path.join("output", "rnom_27C", "rc.sw0")
+        head = "%s could not be read by the tool:" % rel
+        holders = [r.id for r in res if head in r.details]
+        self.assertEqual(holders, ["struct.dc_x"])
+        for cid in ("dc.vout.rnom_27C", "dc.ivin.rnom_27C"):
+            r = next(x for x in res if x.id == cid)
+            self.assertEqual(r.details, ["%s could not be read by the tool: see struct.dc_x above" % rel])
+        text = "\n".join(SC.format_report(res))
+        self.assertEqual(text.count("no layout fits"), 4)          # one block per file (4 runs)
+
+    def test_coarse_transient_details(self):
+        """tran.wave on a trapezoidal transient with 0.3 us steps (the first server run had 34 points in 10 us):
+        fails for tau = 1 us, and the details give the number of points and the largest step."""
+        self.prepared(tran_step=0.3e-6)
+        res = SC.evaluate(self.w)
+        self.assertEqual(set(x for x in fails(res) if x.startswith("tran.wave")), per_run(("tran.wave",), ("rnom_27C",
+                                                                                                         "rnom_125C")))
+        r = next(x for x in res if x.id == "tran.wave.rnom_27C")
+        det = " ".join(r.details)
+        self.assertIn("time points in the table: 35; largest time step 300 ns", det)
+        self.assertIn("DELMAX=10n", det)
+
+    def test_delmax_on_option_line(self):
+        parts = SC.prepare(self.w, "true", 1, mc=True)
+        for p in parts:
+            for run, path in p.decks:
+                with open(path) as fh:
+                    opt = [ln for ln in fh.read().splitlines() if ln.upper().startswith(".OPTION")]
+                self.assertEqual(len(opt), 1, path)
+                self.assertIn("DELMAX=10n", opt[0].split(), path)
 
     def test_mc_and_rf_failures(self):
         self.prepared(mc=True, rf=True)

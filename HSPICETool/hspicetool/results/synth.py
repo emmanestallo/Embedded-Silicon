@@ -8,7 +8,9 @@ write_post     ASCII waveform file in the layout GMIDTool/gmid_char.py::read_sw0
                outer-sweep names last; numbers as fixed fields `0.1234567E-03` / `-.1234567E-03`, 3-digit
                exponents without `E` (`0.1234567-101`), packed without separator (or with `sep`); each
                table starts with its sweep value(s) and ends with 0.1000000E+31 (1e30); complex signals
-               take two columns (real, imaginary).
+               take two columns (real, imaginary). With record=N the header is instead one character
+               stream cut into N-character lines, so a name can straddle a line break (the tool's model
+               of the first server run's .ac0 header, not a copy of a real header).
 write_measure  measure file (.mt#/.ms#/.ma#): `$DATA1` line, `.TITLE` line, names and rows in 16-character
                fields, 4 per line, rows wrapped; `failed` for a failed measure; several sections allowed.
 write_lis      listing with the pieces the lis scanner looks for (status: concluded, error, warning,
@@ -60,31 +62,70 @@ def _atomic_write(path, text, mode="w"):
     os.replace(tmp, path)
 
 
+def _record_header(title, codes, toks, record, straddle):
+    """Header lines as one character stream (title, integer codes, names, terminator separated by one
+    blank) cut into lines of `record` characters; the last line holds the rest. straddle = (token, k):
+    blanks are added before that token so that a line break falls after its first k characters."""
+    words = ["*"] + title.split() + (["1"] * len(toks) if codes else []) + list(toks) + ["$&%#"]
+    if straddle is not None:
+        tok, k = straddle if isinstance(straddle, (tuple, list)) else (straddle, len(straddle) - 2)
+        if tok not in words:
+            raise ValueError("write_post: straddle token %r is not in the header" % (tok,))
+        if not 0 < int(k) < len(tok):
+            raise ValueError("write_post: straddle position %r is not inside %r" % (k, tok))
+        k = int(k)
+    stream = ""
+    for w in words:
+        if stream:
+            stream += " "
+        if straddle is not None and w == tok:
+            while (len(stream) + k) % record:
+                stream += " "
+            tok = None                                       # only its first occurrence
+        stream += w
+    return [stream[i:i + record] for i in range(0, len(stream), record)]
+
+
 def write_post(path, xname, names, tables, sweep_names=(), digits=7, per_line=6, sep="",
-               title="HSPICETool synthetic data", codes=True):
+               title="HSPICETool synthetic data", codes=True, record=None, straddle=None):
     """Write an ASCII post file.
 
     names       signal names in file order (as stored, e.g. 'v(out' or 'onoise')
     tables      list of (sweep, x, columns): sweep = tuple of len(sweep_names) values (or ()), x array,
                 columns {name: array}; a complex array is written as two columns (real, imaginary)
     per_line    numbers per line; sep the text between numbers on a line ('' = packed)
-    codes       write a line of integer tokens before the names (ignored by the readers)
+    codes       write integer tokens before the names (ignored by the readers)
+    record      None: free-form header (title lines, a line of codes, names wrapped at whole names, `$&%#`
+                on its own line). An int (e.g. 80): the header is written as one character stream -- title,
+                codes, names and the terminator separated by single blanks -- cut into lines of `record`
+                characters, so a name (or the terminator) can be cut by a line break, as the first server
+                run showed for `inoise(mag` (postfile O3). The real layout of the header before the names
+                (count fields, title, date) and the real record length are NOT known; this stream is only
+                the tool's model of a header cut into fixed-length lines, not a copy of a real one.
+    straddle    with record: a header token (a name, or '$&%#') that must be cut by a line break, either
+                the token (cut before its last 2 characters, 'inoise(m' + 'ag') or (token, k) to cut it
+                after k characters. Blanks are added before the token to place the cut.
     Returns the number of tables written.
     """
     names = list(names)
     sweep_names = list(sweep_names)
-    out = ["* %s" % title, "* written by hspicetool.results.synth"]
-    if codes:
-        out.append(" ".join(["%8d" % 1] * (1 + len(names))))
     toks = [xname] + names + sweep_names
-    line = ""
-    for t in toks:
-        if line and len(line) + 1 + len(t) > 72:
-            out.append(line)
-            line = ""
-        line = (line + " " + t) if line else t
-    out.append(line)
-    out.append("$&%#")
+    if record is not None:
+        out = _record_header(title, codes, toks, int(record), straddle)
+    else:
+        if straddle is not None:
+            raise ValueError("write_post: straddle needs record")
+        out = ["* %s" % title, "* written by hspicetool.results.synth"]
+        if codes:
+            out.append(" ".join(["%8d" % 1] * (1 + len(names))))
+        line = ""
+        for t in toks:
+            if line and len(line) + 1 + len(t) > 72:
+                out.append(line)
+                line = ""
+            line = (line + " " + t) if line else t
+        out.append(line)
+        out.append("$&%#")
     sentinel = "0.1" + "0" * (digits - 1) + "E+31"
     for sweep, x, cols in tables:
         sweep = tuple(sweep) if sweep is not None else ()

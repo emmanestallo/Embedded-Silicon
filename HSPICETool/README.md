@@ -1,6 +1,6 @@
 # HSPICETool
 
-HSPICETool sets up, runs and views Synopsys HSPICE simulations of a schematic-only netlist. The engineer exports the schematic as an HSPICE netlist (elements, subcircuits and parameters, no analyses) and describes everything else in a setup window: analyses, model files and corners, design variables, Monte Carlo, probes and measures with spec limits, options. HSPICETool writes one complete deck per corner and temperature, runs the decks in parallel, judges every run from its listing and opens the results in its own waveform viewer. The netlist file itself is never changed.
+HSPICETool sets up, runs and views Synopsys HSPICE simulations of a schematic-only netlist. The engineer exports the schematic as an HSPICE netlist (elements, subcircuits and parameters, no analyses) and describes everything else in a setup window: analyses, model files and corners, design variables, Monte Carlo, probes and measures with spec limits, options. HSPICETool writes one complete deck per corner and temperature (one deck per repetition when the setup repeats an analysis type), runs the decks in parallel, judges every run from its listing and opens the results in its own waveform viewer. The netlist file itself is never changed.
 
 **Workflow**
 
@@ -89,11 +89,22 @@ The problems badge in the top right corner must read **No problems** before **Ru
 
 **Setup file.** Everything entered in the setup window is stored in `<netlist file>.hspicetool.json` beside the netlist (for example `my_amp.sp.hspicetool.json`), saved 500 ms after each change by an atomic rename. Paths below the setup file's directory are stored relative to it. `--setup <file>` selects another setup file, in the GUI and on the command line. An unreadable setup file is copied to `<file>.broken` before the first save.
 
-**Output layout.** Each run writes into `<netlist dir>/output/<run label>/`. Before a run, only the files `<stem>.*` of that directory are deleted; `<stem>` is the netlist file name without extension, with characters other than letters, digits, `_`, `+` and `-` replaced by `_`.
+**Output layout.** Each run writes into `<netlist dir>/output/<run label>/`. Before a run, only the files `<stem>.*` and `<stem>__p<k>.*` of that directory are deleted (also those of deck parts the setup no longer has); `<stem>` is the netlist file name without extension, with characters other than letters, digits, `_`, `+` and `-` replaced by `_`. A netlist whose own stem ends in `__p<number>` is refused (a deck problem), because that name belongs to the deck parts.
+
+**Repeated analyses: one deck per repetition.** The first run on the installed HSPICE (2020 or newer) wrote no `.mt0` for the first of two `.TRAN` statements of one deck, only the `.mt1` of the second. A setup that repeats an analysis type is therefore written as several decks per run, each run as a simulator job of its own, so that every job holds at most one statement of a type and its results are numbered 0:
+
+- The enabled analyses without a requirement (OP, DC, AC, TRAN, TF, PZ, SENS, DCMATCH, STATEYE, HB, HBOSC, HBLSP, SN, SNOSC, ENV, ENVOSC) are grouped by type in list order. Deck part 1, `<stem>.sp`, holds the first analysis of every type; part k, `<stem>__p<k>.sp`, holds the k-th analysis of every type that has one.
+- Analyses that need another one (NOISE, ACMATCH, LSTB, DISTO, FFT, FOUR, TRANNOISE, the HB/SN follow-ups, PHASENOISE, ACPHASENOISE, ENVFFT) and the `.LIN` entries (LIN, LINNF: they reuse the first `.AC` entry or write their own `.AC`) stay in part 1, so they run with the first analysis of their host type only; the deck notes say so.
+- Every part holds the same title (with `deck k of n` and its types added), `.TEMP`, model files, `.PARAM`, netlist body, extra lines and `.OPTION` line; its own analyses; and the `.PROBE` and `.MEASURE` lines whose keyword an analysis of the part provides (part 1 holds all of them). A `.MEASURE TRAN` line is therefore in every part that holds a `.TRAN`, as HSPICE applies it to every `.TRAN` of one deck.
+- Monte Carlo chunks apply to every part. A setup without a repeated type gives exactly the one deck of earlier versions.
+- Since every part runs in its own simulation, two OP, TF, HB, SN, … entries are no longer the "only one per simulation, only the last one is used" problem; it stays for the entries kept in part 1 (two NOISE, ACMATCH, HBAC, HBXF, SNAC).
+
+The viewer loads all parts of a run into one dataset (a part k ≥ 2 only when its deck `<stem>__p<k>.sp` exists). A file number of part k counts on from the same kind in the parts before it, so the names are those of the one-deck layout: two `.TRAN` give the tables `tran` and `tran#1`, and the measures of part 2's `.mt0` the names an `.mt1` had (`trise#1` when part 1's `.mt0` has `trise` too).
 
 | File | Content |
 |---|---|
-| `<stem>.sp` | the deck of the run |
+| `<stem>.sp` | the deck of the run (part 1) |
+| `<stem>__p<k>.sp` and `<stem>__p<k>.*` | deck part k ≥ 2 and its results, listing and console log, with the same suffixes as below |
 | `<stem>.lis` | the HSPICE listing (judged for the run status) |
 | `<stem>.console.log` | standard output and standard error of the simulator |
 | `<stem>.tr#`, `.sw#`, `.ac#` | transient, DC and AC/noise waveforms (ASCII, read by the viewer) |
@@ -258,16 +269,16 @@ The design variables are written as `.PARAM name=value` in the parameters block,
 
 | Order | Block | Content |
 |---|---|---|
-| 1 | header | `* <title> \| HSPICETool <run>`, generation time, netlist path, corner and temperature (and Monte Carlo samples) |
+| 1 | header | `* <title> \| HSPICETool <run>` (with `\| deck k of n (<types>)` when the run has several decks), generation time, netlist path, corner and temperature (and Monte Carlo samples) |
 | 2 | temperature | `.TEMP <t>` |
 | 3 | model files | `.LIB` / `.INCLUDE` lines of the corner |
 | 4 | parameters | `.PARAM` per design variable and corner parameter, corner value wins |
 | 5 | netlist | the rewritten netlist body |
 | 6 | extra lines | as typed on the Options tab |
 | 7 | options | `.OPTION POST=2 POST_VERSION=2001 …` and the verbatim option lines (last, so the tool's options win) |
-| 8 | analyses | the enabled analyses in list order |
-| 9 | probes | `.PROBE` lines |
-| 10 | measures | `.MEASURE` lines |
+| 8 | analyses | the enabled analyses of this deck part in list order |
+| 9 | probes | `.PROBE` lines (part k ≥ 2: those its analyses provide) |
+| 10 | measures | `.MEASURE` lines (part k ≥ 2: those its analyses provide) |
 | 11 | end | `.END` |
 
 ### gm/Id
@@ -280,19 +291,19 @@ The gm/Id tab is a front-end for GMIDTool's characterization of a gm/Id testbenc
 
 | Control | Action |
 |---|---|
-| **Run** (Ctrl+R) | write the decks of all runs and start them, at most *parallel jobs* at a time; disabled while the badge reports problems |
+| **Run** (Ctrl+R) | write the decks of all runs and start them (one job per deck), at most *parallel jobs* at a time; disabled while the badge reports problems |
 | **Stop** (Ctrl+.) | stop every running simulation (SIGTERM to its process group, SIGKILL 5 s later) and drop the queued ones |
 | Closing the window | while simulations or gm/Id jobs run, asks *Stop and close* or *Keep waiting*; *Stop and close* sends SIGTERM to every process group, waits at most 5 s under the message *Stopping simulations…*, sends SIGKILL to what is left, then closes |
-| **Deck…** (Ctrl+D) | show the deck of any run exactly as written (without the time line), with its rewrite report |
+| **Deck…** (Ctrl+D) | show the deck of any run exactly as written (without the time line), with its rewrite report; a run with several decks shows them one after another, each under a `* ==== deck k of n: <file> ====` header |
 | **Waveforms** (Ctrl+W) | open the viewer on `output/` |
 | **Output folder** | open `output/` in the file manager |
 | *Open waveforms when the run finishes* | open or reload the viewer after the last run (remembered per user) |
 | Problems badge | **No problems** or the number of problems over all runs; click for the list, double-click a problem to go to its tab |
-| Run table | one row per run: status, elapsed time, errors, warnings, first error; double-click opens the listing; the context menu opens the listing, the folder, the deck or reruns one run |
+| Run table | one row per simulator job: status, elapsed time, errors, warnings, first error; a run with several decks has one row per deck (`<run>` for part 1, `<run> [TRAN #2]` for part 2); double-click opens the row's listing; the context menu opens the listing, the folder, the deck or reruns the whole run |
 | Log | simulator output and every event of the window; **Clear** empties it |
 | Ctrl+S | save the setup now (it is saved automatically 500 ms after each change) |
 
-**Run status rule.** A run is `ok` only when the simulator exits with code 0, the listing `<stem>.lis` exists, it contains `job concluded` and it contains no `**error**` line. Otherwise the run is `failed`, and the first error line (or the missing listing) is shown. Other states: `queued`, `running`, `cancelled`, `not started`. Warnings (`**warning**` lines) are counted but do not fail a run.
+**Run status rule.** A run is `ok` only when the simulator exits with code 0, the listing `<stem>.lis` exists, it contains `job concluded` and it contains no `**error**` line. Otherwise the run is `failed`, and the first error line (or the missing listing) is shown. Other states: `queued`, `running`, `cancelled`, `not started`. Warnings (`**warning**` lines) are counted but do not fail a run. A run of several decks passes only when every one of its jobs is `ok`; the summary then reads `PASS: n/n runs ok (m jobs)` or `FAIL: k of n runs failed (j of m jobs failed)`. The corner summary on the Models & Corners tab gives the job count when it differs from the run count.
 
 The window geometry and the open-on-finish check box are stored per user in `QSettings('EmbeddedSilicon', 'HSPICETool')`, as is the theme.
 
@@ -523,8 +534,8 @@ python3 hspice.py --version | --help
 | Option | Meaning |
 |---|---|
 | `netlist` | the schematic netlist (`.sp`) |
-| `--deck` | write the decks of all runs; print each path, then `note:` and `problem:` lines and `PASS: n deck(s) written` or `FAIL: k problem(s) in n deck(s)` |
-| `--run` | write the decks and run them; one line per finished run, then `PASS: n/n runs ok` or `FAIL: k of n runs failed`; nothing starts when a deck has a problem |
+| `--deck` | write the decks of all runs; print each path (every deck part), then `note:` and `problem:` lines and `PASS: n deck(s) written` or `FAIL: k problem(s) in n deck(s)` (with `for r run(s)` added when a run has several decks) |
+| `--run` | write the decks and run them, one job per deck; one line per finished job (`<run>` or `<run> [TRAN #2]`), then `PASS: n/n runs ok` or `FAIL: k of n runs failed` (with the job count added when a run has several decks; a run passes only when all its jobs pass); nothing starts when a deck has a problem |
 | `-j`, `--jobs N` | parallel simulator jobs for `--run` (default: the setup's parallel jobs) and `--selfcheck` (default 1); each job takes a licence |
 | `--setup FILE` | setup file instead of `<netlist>.hspicetool.json` (GUI, `--deck`, `--run`) |
 | `--view FILE_OR_DIR …` | open the viewer on waveform, measure or Touchstone files, run directories or an `output/` directory |
@@ -602,11 +613,12 @@ The checks, for every run where applicable (τ = R·C, fc = 1/(2π·R·C), H the
 | Id | Check | Tolerance |
 |---|---|---|
 | `deck.*` | decks of the main, mc, hb, lin and nf setups written without problems | — |
-| `run.<run>` | run status `ok`: `job concluded`, no error | — |
-| `files.<run>` | `.sw0 .ac0 .tr0 .tr1 .ma0 .mt0 .mt1 .lis` present | — |
-| `struct.tran_x`, `struct.dc_x` | independent variable `time` (inference A1) and `vin` | — |
-| `struct.swept` | swept `.tr1`: 3 tables, each led by its `cval` value (R5) | — |
+| `run.<run>` | run status `ok` in both listings `rc.lis` and `rc__p2.lis`: `job concluded`, no error | — |
+| `files.<run>` | `rc.sw0 rc.ac0 rc.tr0 rc.ma0 rc.mt0 rc.lis` (deck 1) and `rc__p2.tr0 rc__p2.mt0 rc__p2.lis` (deck 2) present | — |
+| `struct.tran_x`, `struct.dc_x` | independent variable `time` (inference A1); `.sw0`: `volts` (observed) or `vin`, the name found is printed | — |
+| `struct.swept` | swept `rc__p2.tr0`: 3 tables, each led by its `cval` value (R5) | — |
 | `struct.ac_cols` | `v(out)` complex; `vdb(out)`, `vp(out)`, `onoise`, `inoise` one real column each (R6, A3) | — |
+| `struct.noise_names` | `onoise` and `inoise` found by name in `.ac0`; the line also shows whether the header lines have a fixed length and which names were joined across a line break (`inoise(m+ag`) | — |
 | `struct.inferred`, `struct.time_repeat` | no "layout inferred" warning; no repeated time value | — |
 | `dc.vout`, `dc.ivin` | v(out) = v(in); i(vin) = 0 | 1 µV; 1 nA |
 | `ac.mag`, `ac.phase` | \|v(out)\| = 1/√(1+(f/fc)²); phase = −atan(f/fc) | rel 1e-3; 0.1° |
@@ -615,12 +627,12 @@ The checks, for every run where applicable (τ = R·C, fc = 1/(2π·R·C), H the
 | `noise.onoise`, `noise.inoise` | onoise(1 kHz) = √(4kTR)·\|H\|; inoise = √(4kTR) | rel 1 % |
 | `noise.rms` | `rmsnoise(onoise, 1k, 100meg)` = √(4kTR·fc·(atan(f2/fc) − atan(f1/fc))) | rel 1 % |
 | `noise.temp` | onoise ratio 125 °C / 27 °C = √(T2/T1) | rel 0.5 % |
-| `tran.wave` | exact response to the 1 ns ramp: 1 − (τ/tr)·(e^(tr/τ) − 1)·e^(−t/τ) | 2 mV |
+| `tran.wave` | exact response to the 1 ns ramp: 1 − (τ/tr)·(e^(tr/τ) − 1)·e^(−t/τ); on FAIL the number of time points and the largest time step are printed | 2 mV |
 | `tran.risetime` | `risetime(v(out))` = τ·ln((1 − 0.1·v_end)/(1 − 0.9·v_end)) | rel 1 % |
-| `sweep.risetime`, `sweep.meas` | per C member: wavemath rise time and `.mt1` rows = R·C·ln 9 | rel 1 % |
+| `sweep.risetime`, `sweep.meas` | per C member: wavemath rise time of `rc__p2.tr0` and `rc__p2.mt0` rows = R·C·ln 9 | rel 1 % |
 | `meas.trise`, `meas.vfinal` | τ·ln 9; v(out) at 9 µs from the formula of `tran.wave` | rel 1 %; 2 mV |
 | `meas.f3db`, `meas.gdc` | fc·√(10^(3.0103/10) − 1); −10·log10(1+(1 kHz/fc)²) | rel 0.2 %; 1e-3 dB |
-| `meas.vfail`, `meas.temper` | an impossible `WHEN` is reported as failed; `temper` = run temperature | —; 1e-6 |
+| `meas.vfail`, `meas.temper` | an impossible `WHEN` is reported as failed (`rc.mt0`); `temper` = run temperature in `rc.mt0`, `rc__p2.mt0`, `rc.ma0` | —; 1e-6 |
 | `corners.table` | 4 runs × 5 measures in the corner table | — |
 | `mc.*` (`--mc`) | 30 tables and 30 rows; table k belongs to row k; mean trise = R·C·ln 9 | rel 1 %; rel 3 % |
 | `rf.hb.*` (`--rf`) | `.hb0` opens, x = `HERTZ`; \|v(in)\| at 200 kHz = 1 V (peak); \|v(out)\| and phase as `ac.*` | rel 1e-3; 0.1° |
@@ -630,28 +642,44 @@ The checks, for every run where applicable (τ = R·C, fc = 1/(2π·R·C), H the
 | `rf.nf.nfmin` (`--rf`) | nfmin ≤ nf at every point; nfmin = numerical minimum over Zs of 1 + (1/Ga(Zs) − 1)·T/T0 | rel 1 % |
 | `rf.nf.rn_gopt` (`--rf`) | nf = nfmin + 4·rn·\|Γopt\|²/\|1 + Γopt\|², rn = RN/50 (NF at Γs = 0) | rel 1 % |
 
+**Two decks per main run.** The main case has two `.TRAN` (the second swept over `cval`), so each of its 4 runs is written as `rc.sp` (OP, DC, AC, NOISE, the first `.TRAN`) and `rc__p2.sp` (the swept `.TRAN`): 8 simulator jobs, `hspice -i rc.sp -o rc` and `hspice -i rc__p2.sp -o rc__p2` in each run directory; the report header names both commands, and every check names the file it reads. The `--mc` and `--rf` setups repeat no analysis type and keep one deck per run.
+
+The transient cases (main and `--mc`) set `.OPTION DELMAX=10n` (maximum internal time step; HSPICE command reference E-2010.12, *version-dependent*, not checked on the installed version), so that `tran.wave` and the rise-time checks measure the tool and not the integration error of a coarse step. A file that cannot be read is explained once, under the first check that needs it; later checks name that check. When a result file is missing, the `files.<run>` line also lists the reader's warning about missing measure files, the rows and column names of every measure file present and how often each measure name is echoed in the listing (names and counts only).
+
 **What to report back:** the final `SELFCHECK` line and every `FAIL` line with its indented explanation. These lines contain only the generic RC and resistive two-port circuits and their numbers, no PDK data.
+
+**First server run (2026-12-12, HSPICE 2020 or newer, main case only; `--mc` and `--rf` not run).** 64 of 98 checks failed. Observed: (1) `.tr0` has the independent variable `TIME`, and the swept `.tr1` holds 3 tables, each led by its sweep value; both were read correctly. (2) `.sw0` names its independent variable `VOLTS`, not the swept source `vin` (`VOLTS v(in v(out i(vin`, 11 rows × 4 columns); the reader insisted on `vin`, fell back to inference and refused the file ("several layouts fit"). (3) In `.ac0` a header line break falls inside the name `inoise(mag` (`... onoise(mag inoise(m ag`); the reader took `ag` as one more signal and every AC and noise value was read from the wrong column. (4) `tran.wave` failed on accuracy only for τ = 1 µs (752.99 mV against 749.76 mV at 1.39 µs, 34 time points in 10 µs): the trapezoidal error of the simulator's own step, not a reader error. (5) `.mt0`, the measure file of the first (unswept) `.TRAN`, is missing in all four runs; `.mt1` and `.ma0` were read correctly. Why `.mt0` is missing is not known. Changed after that run: the first name of the header is the x column whatever it is called (`VOLTS`, unit V), with a ranking when several sweep counts fit; header names cut by a line break are joined; `struct.dc_x` accepts `volts`; the new `struct.noise_names`; `.OPTION DELMAX=10n`; the diagnostics for a missing measure file. Still unobserved: the AC column widths and the noise values read with the joined header, the `.mt0` of the first `.TRAN`, whether DELMAX is honoured, the Monte Carlo and RF parts. Changed after that, on the engineer's decision: a repeated analysis type is written into a deck of its own and run as a job of its own (see *Repeated analyses* under [The netlist](#the-netlist)), so the swept `.TRAN` of the self-check now runs as `rc__p2.sp` and its results are `rc__p2.tr0` and `rc__p2.mt0`; whether every deck then writes its `.mt0` is still to be observed on the server.
 
 With the fake simulator of the tests the self-check runs end to end and ends in FAIL, because the stub writes listings but no waveform or measure files. The command runs in each run directory, so the stub is given with its absolute path (quoted, for paths with blanks):
 
 ```bash
 python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --workdir /tmp/selfcheck_fake
-# ... SELFCHECK FAIL: 93 of 98 checks failed, 2 skipped -- look at (paths inside the work directory): ...
+# ... SELFCHECK FAIL: 94 of 99 checks failed, 2 skipped -- look at (paths inside the work directory): ...
 python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --workdir /tmp/selfcheck_fake --mc --rf
-# ... SELFCHECK FAIL: 108 of 121 checks failed -- look at (paths inside the work directory): ...
+# ... SELFCHECK FAIL: 109 of 122 checks failed -- look at (paths inside the work directory): ...
 ```
 
 ## Verification status and limitations
 
-**Tested on synthetic data only; never run against HSPICE.** All 339 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. No statement in this guide about HSPICE behaviour has been observed on a real HSPICE run; the [server self-check](#server-self-check) is the first such check.
+**Tested on synthetic data; one self-check run against HSPICE.** All 365 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the first [server self-check](#server-self-check) run (2026-12-12, HSPICE 2020 or newer, main case only):
+
+| Observed | Consequence |
+|---|---|
+| `.tr0`: independent variable `TIME`; swept `.tr1`: one table per sweep value, led by its value | A1 and R5 confirmed |
+| `.sw0` of `.DC vin`: independent variable `VOLTS` | the reader takes the first header name as x whatever its name (B1), unit V; the deck's sweep variable is kept with the table |
+| `.ac0`: a header line break inside `inoise(mag` | header names cut by a line break are joined (H1–H3 below) |
+| `tran.wave` off by 3.2 mV with 34 time points in 10 µs (τ = 1 µs) | `.OPTION DELMAX=10n` in the self-check (version-dependent) |
+| no `.mt0` for the first `.TRAN` (cause unknown) | warning and self-check diagnostics; then a repeated analysis type goes into a deck and a job of its own (`<stem>__p2.sp`), so every job holds one `.TRAN` (not yet observed on the server) |
+
+Still unobserved: the AC column widths and noise values read with the joined header, the record length of the header lines, the `.mt0` of the first `.TRAN`, whether DELMAX is honoured, the `--mc` and `--rf` parts, and every other statement in this guide about HSPICE behaviour.
 
 | Area | Test modules | Tests |
 |---|---|---|
-| Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 81 |
-| Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 41 |
-| Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect` | 69 |
+| Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 87 |
+| Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 50 |
+| Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect` | 79 |
 | Calculator | `test_wavemath` | 53 |
-| Setup window and theme | `test_gui_setup`, `test_theme` | 27 |
+| Setup window and theme | `test_gui_setup`, `test_theme` | 28 |
 | Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 63 |
 | gm/Id link | `test_gmidlink` | 5 |
 
@@ -659,17 +687,19 @@ python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --w
 
 | Id | Inference |
 |---|---|
-| A1 | the transient independent variable is named `time` |
+| A1 | the transient independent variable is named `time` (observed on the first server run) |
 | A2 | the signal names start after the last integer-looking token of the header |
 | A3 | typed and scalar quantities (`vdb(`, `vp(`, `vm(` …, `par(`, `nf`, `phnoise`, `jitter`, harmonic index columns `n<k>`/`f<k>`) take one column in frequency-domain files |
 | A4 | the outer-sweep names are the last header tokens; a `sweep` token before them is a keyword |
-| A5 | units come from the signal names only |
+| A5 | units come from the signal names only (`volts` gives V); the x unit of a `.DC` table whose x name is not the deck's sweep variable comes from that variable in the deck |
 | A6 | fixed-width conversion is used when all numbers of a chunk have the same length, otherwise a tokenizer |
 | A7 | a nested DC sweep written as one flat table is split into equal monotonic segments (outer values not in the file) |
 | A8 | every HSPICE RF waveform file has the `.tr#` layout, with plain `v(`, `i(`, `p(` complex in frequency-domain files; HB and envelope spectra need not be sorted in frequency |
 | A9 | `.LIN noisecalc=1` outputs probed with `.PROBE AC` are written to the `.ac#` file: NFMIN, NF, RN, G_AS, G_MAX … one real column (NF and NFMIN as power ratios), GAMMA_OPT, ZOPT, YOPT and plain S/Y/Z parameters complex, typed forms such as `s21(db)` one column |
 
-When the deck gives no layout hint or the hint does not fit, the layout is inferred from the data and a "layout inferred" warning names the choice. A swept `.ac#` with one frequency point per member (the bias sweep of the noise-figure entry) can be read only with the hint from its deck, inside its run directory: opened alone, several sweep counts fit and the reader refuses the file.
+**Header names and layout choice** (`hspicetool/results/postfile.py`, H1–H4 and B1–B3). The header is split into tokens in two ways: on every blank and line break as before, and with a line break removed where it cuts a name (non-blank characters on both sides). A header whose lines (all but the last) have one length is treated as fixed-length lines and is tried joined first; any other header is tried split first. The first way for which a layout fits is used; a warning names the tokens when it is not the first one tried. A terminator `$&%#` cut by a line break is accepted. The x column is the first name after the integer codes, with the sweep count from the deck; when several sweep counts fit, a strictly monotonic x wins, then (one table only) 0 sweep values. The real layout of the header before the names is not known.
+
+When nothing fits there, the layout is inferred from the data and a "layout inferred" warning names the choice. A swept `.ac#` with one frequency point per member (the bias sweep of the noise-figure entry) can be read only with the hint from its deck, inside its run directory: opened alone, several sweep counts fit and the reader refuses the file.
 
 **Two-port noise figure (`LINNF`).** The deck lines, the reader rules (A9), the dB10 display and the self-check case are tested on synthetic data only. Until the `--rf` self-check (`rf.nf.*`) has passed on the server, it is not confirmed that HSPICE writes NF and NFMIN as ratios referred to T0 = 290 K, nor how it names and lays out these columns.
 

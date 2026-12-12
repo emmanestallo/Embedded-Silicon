@@ -7,6 +7,8 @@ Usage like HSPICE:  fake_hspice.py -i <deck>.sp -o <root> [-mt N] [other args ig
 Behaviour is set by comment lines in the deck:
   * FAKE: sleep <s>        sleep s seconds before finishing
   * FAKE: fail             write a .lis with an **error** line (exit code 0)
+  * FAKE: fail-deck <name> as fail, but only for the deck file named <name> (e.g. amp__p2.sp: one part
+                           of a run whose decks share the extra lines)
   * FAKE: exit <n>         exit with code n (a normal .lis is still written)
   * FAKE: exit <n> no-lis  exit with code n and write no .lis
   * FAKE: no-lis           write no .lis (exit 0)
@@ -91,6 +93,8 @@ def main(argv):
             sleep = float(d[1])
         elif k == "fail":
             fail = True
+        elif k == "fail-deck":
+            fail = fail or (len(d) > 1 and os.path.basename(deck) == d[1])
         elif k == "exit":
             exit_code = int(d[1])
             if "no-lis" in d[2:]:

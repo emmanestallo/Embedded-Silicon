@@ -20,7 +20,7 @@ __all__ = [
     "emit", "validate", "unchecked_report", "analysis_keywords", "PROBE_TEMPLATES",
     "MEASURE_TEMPLATES", "SOURCE_TEMPLATES", "SOURCE_TEMPLATES_NOTE", "rf_notes", "RF_ENGINE", "PROBE_KEYWORDS", "MEASURE_KEYWORDS", "keyword_providers",
     "sweep_tokens", "format_freqsweep", "monte_is_plain", "SWEEP_TYPES", "notes", "number_problem",
-    "mode_excluded_fields", "LIN_KEYS",
+    "mode_excluded_fields", "LIN_KEYS", "splits_repeats",
 ]
 
 SWEEP_TYPES = ("LIN", "DEC", "OCT", "POI", "STEP")
@@ -1189,6 +1189,12 @@ def _enabled(ctx):
 LIN_KEYS = ("LIN", "LINNF")                       # registry entries that write the one .LIN of a deck
 
 
+def splits_repeats(d):
+    """True when repeated entries of the AnalysisDef d go into separate decks (deck.analysis_parts): an analysis
+    without a requirement, other than the .LIN entries (they stay with the first .AC in the first deck)."""
+    return not d.requires and d.key not in LIN_KEYS
+
+
 def _types(ctx):
     """Enabled analysis types; an enabled .LIN (LIN or LINNF) without an AC entry writes its own .AC, which counts."""
     t = {str(getattr(e, "type", "")).upper() for e in _enabled(ctx)}
@@ -1447,7 +1453,7 @@ def validate(entry, ctx=None):
     for group in d.requires:
         if not types.intersection(group):
             probs.append("%s needs an enabled %s analysis" % (d.statement, " or ".join("." + g for g in group)))
-    if d.single and getattr(entry, "enabled", True):
+    if d.single and not splits_repeats(d) and getattr(entry, "enabled", True):    # split ones: one per deck
         same = [e for e in en if str(getattr(e, "type", "")).upper() == d.key]
         if len(same) > 1:
             probs.append("only one %s per simulation: only the last one is used (%d are enabled)"

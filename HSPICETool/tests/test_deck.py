@@ -184,7 +184,7 @@ class Golden(unittest.TestCase):
                      "ampx.tr0") + rf:
             with open(os.path.join(rd, name), "w") as fh:
                 fh.write("old")
-        p = D.write_run(self.s, self.nl, run)
+        p, = D.write_run(self.s, self.nl, run)                  # one deck: no repeated analysis type
         self.assertEqual(str(p), os.path.join(self.d, "output", run.label, "amp.sp"))
         self.assertEqual(sorted(os.listdir(rd)), ["amp", "amp.keepdir", "amp.sp", "ampx.tr0", "notes.txt"])
         with open(p) as fh:
@@ -403,6 +403,167 @@ class Problems(unittest.TestCase):
             self.assertTrue(all(len(l) <= 1000 for l in lines))
             i = next(i for i, l in enumerate(lines) if l.startswith(".PROBE DC"))
             self.assertTrue(lines[i + 1].startswith("+ "))
+
+
+def block(lines, name):
+    """Code lines of one `* ---- <name> ----` block of a deck."""
+    i = next(k for k, l in enumerate(lines) if l.startswith("* ---- %s" % name))
+    out = []
+    for l in lines[i + 1:]:
+        if l.startswith("* ---- ") or l == ".END":
+            break
+        out.append(l)
+    return out
+
+
+class Parts(unittest.TestCase):
+    """A repeated primary analysis type goes into a deck of its own (deck parts)."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="hsp tool ")
+        self.d = self._td.name
+        self.nl_path = make_tree(self.d)
+        self.nl = N.scan(self.nl_path)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def two_tran(self):
+        s = S.Setup.new(self.nl_path)
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "20n"})
+        s.add_analysis("AC", {"fsweep": "DEC 10 1k 10G"})
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "20n"}, Sweep("param", var="wn", type="POI", values="1u 2u"))
+        s.probes = [S.Probe("TRAN", "v(out)"), S.Probe("AC", "vdb(out2)")]
+        s.measures = [S.Measure("tdel", "TRAN", "TRIG v(in) VAL=0.4 RISE=1 TARG v(out2) VAL=0.4 RISE=1"),
+                      S.Measure("gain", "AC", "FIND vdb(out2) AT=1k")]
+        return s
+
+    def test_two_tran_two_parts(self):
+        s = self.two_tran()
+        run = D.expand_runs(s)[0]
+        res = D.build_deck(s, self.nl, run, timestamp=False)
+        self.assertEqual(res.problems, [])
+        self.assertEqual([(p.index, p.stem, p.types) for p in res.parts],
+                         [(1, "amp", ("TRAN", "AC")), (2, "amp__p2", ("TRAN",))])
+        self.assertEqual(res.text, res.parts[0].text)
+        one, two = (p.text.splitlines() for p in res.parts)
+        self.assertEqual(one[0], "* Two-stage amplifier test bench | HSPICETool nominal_27C | deck 1 of 2 (TRAN AC)")
+        self.assertEqual(two[0], "* Two-stage amplifier test bench | HSPICETool nominal_27C | deck 2 of 2 (TRAN)")
+        # the same head (temperature, models, parameters, netlist, extra lines, options) in both parts
+        ia, ib = one.index("* ---- analyses ----"), two.index("* ---- analyses ----")
+        self.assertEqual(one[1:ia], two[1:ib])
+        self.assertIn(".OPTION POST=2 POST_VERSION=2001", one[1:ia])
+        self.assertEqual(block(one, "analyses"), [".TRAN 1p 20n", ".AC DEC 10 1k 10G"])
+        self.assertEqual(block(two, "analyses"), [".TRAN 1p 20n SWEEP wn POI 2 1u 2u"])
+        self.assertEqual(block(one, "probes"), [".PROBE TRAN v(out)", ".PROBE AC vdb(out2)"])
+        self.assertEqual(block(two, "probes"), [".PROBE TRAN v(out)"])
+        tdel = ".MEASURE TRAN tdel TRIG v(in) VAL=0.4 RISE=1 TARG v(out2) VAL=0.4 RISE=1"
+        self.assertEqual(block(one, "measures"), [tdel, ".MEASURE AC gain FIND vdb(out2) AT=1k"])
+        self.assertEqual(block(two, "measures"), [tdel])           # a .MEASURE TRAN goes with every .TRAN
+        self.assertEqual([l for l in one + two if l == ".END"], [".END", ".END"])
+        self.assertTrue(any("each run is written as 2 decks" in n and "TRAN x2" in n for n in res.notes), res.notes)
+        self.assertFalse(any("depend on another" in n for n in res.notes))     # nothing depends on a .TRAN here
+        self.assertEqual([D.job_label(run.label, p) for p in res.parts], ["nominal_27C", "nominal_27C [TRAN #2]"])
+        prev = D.deck_preview(res)
+        self.assertTrue(prev.startswith("* ==== deck 1 of 2: amp.sp (TRAN AC) ====\n" + res.parts[0].text))
+        self.assertIn("* ==== deck 2 of 2: amp__p2.sp (TRAN) ====\n" + res.parts[1].text, prev)
+        # one .TRAN disabled: one part, no part note, the title of earlier versions
+        s.analyses[2].enabled = False
+        res1 = D.build_deck(s, self.nl, run, timestamp=False)
+        self.assertEqual(len(res1.parts), 1)
+        self.assertEqual(res1.text.splitlines()[0], "* Two-stage amplifier test bench | HSPICETool nominal_27C")
+        self.assertEqual(D.deck_preview(res1), res1.text)
+        self.assertFalse(any("decks" in n for n in res1.notes))
+        self.assertEqual(D.analysis_parts(s), [[s.analyses[0], s.analyses[1]]])
+
+    def test_three_tran_two_ac_one_noise(self):
+        s = S.Setup.new(self.nl_path)
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "1n"})
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "2n"})
+        s.add_analysis("AC", {"fsweep": "DEC 10 1k 10G"})
+        s.add_analysis("NOISE", {"output": "v(out2)", "input": "vin"})
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "3n"})
+        s.add_analysis("AC", {"fsweep": "LIN 10 1k 10k"})
+        s.probes = [S.Probe("NOISE", "onoise"), S.Probe("AC", "vdb(out2)")]
+        res = D.build_deck(s, self.nl, D.expand_runs(s)[0], timestamp=False)
+        self.assertEqual(res.problems, [])
+        self.assertEqual([p.types for p in res.parts], [("TRAN", "AC", "NOISE"), ("TRAN", "AC"), ("TRAN",)])
+        self.assertEqual([p.stem for p in res.parts], ["amp", "amp__p2", "amp__p3"])
+        an = [block(p.text.splitlines(), "analyses") for p in res.parts]
+        self.assertEqual(an, [[".TRAN 1p 1n", ".AC DEC 10 1k 10G", ".NOISE v(out2) vin"],
+                              [".TRAN 1p 2n", ".AC LIN 10 1k 10k"], [".TRAN 1p 3n"]])
+        pr = [block(p.text.splitlines(), "probes") for p in res.parts]
+        self.assertEqual(pr, [[".PROBE NOISE onoise", ".PROBE AC vdb(out2)"], [".PROBE AC vdb(out2)"], []])
+        notes = "\n".join(res.notes)
+        self.assertIn("TRAN x3, AC x2", notes)
+        self.assertIn("each run is written as 3 decks", notes)
+        self.assertIn("run with the first analysis of their host type only: NOISE (with the first AC)", notes)
+        self.assertEqual(D.job_label("tt_27C", res.parts[1]), "tt_27C [TRAN #2, AC #2]")
+        self.assertEqual(D.job_label("tt_27C", res.parts[2]), "tt_27C [TRAN #3]")
+
+    def test_split_single_and_lin(self):
+        """Two .OP (one per simulation) are split, so no 'only the last one' problem; .LIN stays in part 1."""
+        s = S.Setup.new(self.nl_path)
+        s.add_analysis("OP")
+        s.add_analysis("OP")
+        s.add_analysis("AC", {"fsweep": "DEC 10 1k 10G"})
+        s.add_analysis("LIN", {})
+        s.add_analysis("AC", {"fsweep": "LIN 10 1k 10k"})
+        res = D.build_deck(s, self.nl, D.expand_runs(s)[0], timestamp=False)
+        self.assertFalse(any("only the last" in p for p in res.problems), res.problems)
+        self.assertEqual([p.types for p in res.parts], [("OP", "AC", "LIN"), ("OP", "AC")])
+        self.assertIn(".LIN", block(res.parts[0].text.splitlines(), "analyses"))
+        self.assertIn("LIN (with the first AC)", "\n".join(res.notes))
+
+    def test_monte_carlo_chunks_per_part(self):
+        s = S.Setup.new(self.nl_path)
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "1n"}, Sweep("monte", count="10"))
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "2n"}, Sweep("monte", count="10"))
+        s.monte.split_jobs = 2
+        runs = D.expand_runs(s)
+        self.assertEqual([r.label for r in runs], ["nominal_27C__mc1-5", "nominal_27C__mc6-10"])
+        for run, first in zip(runs, (1, 6)):
+            res = D.build_deck(s, self.nl, run, timestamp=False)
+            self.assertEqual(res.problems, [])
+            self.assertEqual(len(res.parts), 2)
+            for p, stop in zip(res.parts, ("1n", "2n")):
+                self.assertEqual(block(p.text.splitlines(), "analyses"),
+                                 [".TRAN 1p %s SWEEP MONTE=5 firstrun=%d" % (stop, first)])
+                self.assertIn("Monte Carlo samples %d-%d" % (first, first + 4), p.text)
+
+    def test_write_removes_stale_parts(self):
+        s = self.two_tran()
+        run = D.expand_runs(s)[0]
+        rd = D.run_dir(self.nl_path, run.label)
+        os.makedirs(os.path.join(rd, "amp__p3.keepdir"))
+        old = ("amp.tr0", "amp.mt1", "amp__p2.tr0", "amp__p2.lis", "amp__p3.sp", "amp__p3.mt0", "amp__p12.tr0",
+               "amp__p2", "amp__px.tr0", "amp__p.tr0", "ampx__p2.tr0", "notes.txt")
+        for name in old:
+            with open(os.path.join(rd, name), "w") as fh:
+                fh.write("old")
+        paths = D.write_run(s, self.nl, run, timestamp=False)
+        self.assertEqual([str(p) for p in paths], [os.path.join(rd, "amp.sp"), os.path.join(rd, "amp__p2.sp")])
+        self.assertEqual(sorted(os.listdir(rd)), ["amp.sp", "amp__p.tr0", "amp__p2", "amp__p2.sp", "amp__p3.keepdir",
+                                                  "amp__px.tr0", "ampx__p2.tr0", "notes.txt"])
+        res = D.build_deck(s, self.nl, run, timestamp=False)
+        for p, part in zip(paths, res.parts):
+            with open(str(p)) as fh:
+                self.assertEqual(fh.read(), part.text)
+        # the setup no longer repeats .TRAN: the stale part 2 deck goes too
+        s.analyses[2].enabled = False
+        self.assertEqual([os.path.basename(str(p)) for p in D.write_run(s, self.nl, run)], ["amp.sp"])
+        self.assertNotIn("amp__p2.sp", os.listdir(rd))
+
+    def test_netlist_stem_refused(self):
+        for name, bad in (("amp__p2.sp", True), ("amp__p17.sp", True), ("amp__p.sp", False), ("amp_p2.sp", False),
+                          ("amp__p2x.sp", False)):
+            p = os.path.join(self.d, name)
+            with open(p, "w") as fh:
+                fh.write("t\nr1 a 0 1\n.end\n")
+            s = S.Setup.new(p)
+            s.add_analysis("OP")
+            probs = D.build_deck(s, N.scan(p), D.expand_runs(s)[0], timestamp=False).problems
+            self.assertEqual(any("ends in __p<number>" in x for x in probs), bad, (name, probs))
 
 
 if __name__ == "__main__":

@@ -271,7 +271,7 @@ class StaleResults(RunnerBase):
             fh.write("stale")
         with open(os.path.join(rd, "notes.txt"), "w") as fh:
             fh.write("keep me")
-        path = D.write_run(s, nl, run)
+        path, = D.write_run(s, nl, run)                         # one deck: no repeated analysis type
         self.assertFalse(os.path.exists(os.path.join(rd, "amp.tr0")))
         res = R.JobRunner(1).run_all([R.hspice_job(s.simulator, path, run.label)])
         self.assertEqual(res[0].status, "ok")
