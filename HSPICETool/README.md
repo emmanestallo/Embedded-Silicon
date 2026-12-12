@@ -772,7 +772,7 @@ The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a
 
 ## Verification status and limitations
 
-**Tested on synthetic data; six self-check runs against HSPICE.** All 436 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
+**Tested on synthetic data; six self-check runs against HSPICE.** All 439 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
 
 | Observed | Consequence |
 |---|---|
@@ -805,6 +805,7 @@ Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for el
 | Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 72 |
 | gm/Id link | `test_gmidlink` | 5 |
 | Self-check schematics | `test_schematics` | 7 |
+| Reference check | `test_check_refs` | 3 |
 
 **Waveform reader.** Only ASCII post files are read (`.OPTION POST=2`, the default of the tool). The reader is built on the file layout handled by `read_sw0` in `GMIDTool/gmid_char.py`, which is in use on real HSPICE output (header terminated by `$&%#`, numbers with 2- or 3-digit exponents and touching fields, tables ended by a value above 1e29, outer sweep values at the start of each table, complex AC signals in two columns). The following are the reader's own inferences, to be confirmed on a real run:
 
@@ -876,6 +877,7 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 | Runs stay `queued` or HSPICE waits for a licence | lower *Parallel jobs* (Options tab) or `-j`; each simulator job takes a licence, and a Monte Carlo split multiplies the runs |
 | gm/Id tab: GMIDTool not found | set the location on the tab or `export GMIDTOOL_HOME=<GMIDTool directory>`; the directory must contain `gmid_char.py` |
 | Viewer shows no measures | the measure files `<stem>.mt#/.ms#/.ma#` are missing: check that the `.MEASURE` lines are enabled and that the run is `ok` |
+| HSPICE stops with "definition … is used but contains an unresolved instance definition" or "missing model, subckt, or definition" | HSPICE does not name the missing definition. `python3 check_refs.py <netlist.sp>` lists every subcircuit and model name the netlist uses without defining it; with `--lib <model file> …` it also looks for each name in those files and reports the `.LIB` section it stands in (compare it with the corner's section). Names inside encrypted blocks cannot be seen. Common causes: a device kind whose section is not selected, device names of another netlist dialect, a lower-level cell that was not netlisted |
 | The window refuses my netlist: it is a generated deck | the file is a deck written by HSPICETool (`output/<run>/<stem>.sp`); open the netlist the message names, which is the netlist the deck was generated from |
 | The window shows no analyses, probes or plots of the last session | the window starts with an empty setup: **Setup > Load Saved Setup** (Ctrl+L) or `--restore` loads the saved setup; in the viewer, **File > Restore Saved Plots** shows its plots |
 
