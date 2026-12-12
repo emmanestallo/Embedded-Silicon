@@ -21,14 +21,8 @@ These rules apply to the orchestrator, the worker and the reviewers.
 - **Nothing leaves the machine:** no design data, project details or tool output in web searches or on public hosts. The one external destination is the company's Google Drive through the Slides connector, and only for content the engineer supplies or approves for that deck.
 
 ## Guardrail
-- **The rules above are enforced by hooks.** `.claude/settings.json` runs `.claude/hooks/guard.py` before every shell command, file access, web access and connector call of the orchestrator, the worker and the reviewers, and on every prompt. Its lists are in `.claude/hooks/guard_config.json`.
-- **Refused:** starting or looking for an EDA tool or licence utility; opening, listing or searching protected files (by extension, folder name, listed path or installation variable); a recursive search over a tree that holds protected files; force-push and history rewrite.
-- **Confirmed by the engineer:** commit, push and remote access; network commands; web search and fetch; connectors other than Google Slides; paths outside the repository; changes to the guard's own files and to the settings.
-- **Stopped at the prompt:** a message that looks like pasted tool output. The engineer resends it with the prefix `#allow ` when the text is not protected.
-- **A refusal is final.** Do not rephrase a refused call, wrap it in a script, or change the guard, its configuration or the settings to get it through. Tell the engineer what was refused and why; only the engineer changes the lists.
-- **The guard is not a sandbox.** It checks the text of a call, not what a script does once it runs, and the scratch directory is exempt from the extension rule. The rules above apply whether or not the guard catches a violation.
-- **Synthetic test data** with a protected extension lives in a folder named `synthetic` or in the scratch directory; elsewhere the guard refuses it.
-- **After every change to the guard,** the engineer runs `python3 .claude/hooks/test_guard.py`; it prints `OK` when every case passes.
+- **No guard hook on this machine.** This machine holds only publicly available files, so the guard hook is not installed here. The rules above apply in full without it.
+- **The setup with the guard** (the hook entries in `settings.json`, `hooks/guard.py`, its configuration and its test) is kept in `claudeSetup_EJ_hooks/` for the server flow.
 
 ## Skills — load before starting
 - Transistor-level circuit analysis, sizing and review (amplifiers, comparators, oscillators, data converters, biasing): load the `analog-circuit-analysis` skill first.
