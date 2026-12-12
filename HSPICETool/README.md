@@ -58,7 +58,7 @@ PyQt5 is the tested binding. When `PYQTGRAPH_QT_LIB` is not set and PyQt5 is ins
 
 ## Quick start
 
-1. **Open the netlist:** `python3 hspice.py my_amp.sp`. The window title shows the netlist; the status bar shows the setup file `my_amp.sp.hspicetool.json` (written on the first change).
+1. **Open the netlist:** `python3 hspice.py my_amp.sp`. The window title shows the netlist. The window starts with an empty setup. When a saved setup `my_amp.sp.hspicetool.json` exists, the status bar and the log name it with its modification date; **Setup > Load Saved Setup** (Ctrl+L) loads it, and `python3 hspice.py my_amp.sp --restore` loads it at start.
 2. **Models & Corners:** add the model library with **Add model file…**, give its default section, then add corners with **Add typical set…** or **Add** and type the temperatures (for example `-40 27 125`).
 3. **Analyses:** choose **Add ▾**, pick an analysis, fill the fields marked `*`. The statement preview shows the line that goes into the deck.
 4. **Outputs:** add probes (`v(out)`) and measures; give spec limits where the Measures view should mark pass and fail.
@@ -89,6 +89,21 @@ The problems badge in the top right corner must read **No problems** before **Ru
 
 **Setup file.** Everything entered in the setup window is stored in `<netlist file>.hspicetool.json` beside the netlist (for example `my_amp.sp.hspicetool.json`), saved 500 ms after each change by an atomic rename. Paths below the setup file's directory are stored relative to it. `--setup <file>` selects another setup file, in the GUI and on the command line. An unreadable setup file is copied to `<file>.broken` before the first save.
 
+**Start state of the setup window.** The window starts with an empty setup, so that no probe, analysis value or plot of an earlier session is taken for the current one. The saved setup file is loaded only on request:
+
+| Request | Effect |
+|---|---|
+| `--restore` | loads `<netlist file>.hspicetool.json` at start |
+| `--setup <file>` | loads that file at start |
+| **Setup > Load Saved Setup** (Ctrl+L) | loads the setup as it was on disk when the window started; asks first when the window holds a setup that is not empty; disabled when there is nothing to load |
+
+- **No write without an edit:** a session that starts empty and is never edited leaves the setup file unchanged.
+- **Backup before the first write:** a session that did not load the setup file copies it to `<setup file>.bak` before its first save, and says so in the log. One backup is kept; the next such session replaces it.
+- **Load Saved Setup after the first write:** it loads the `.bak` of this session and copies it back over the setup file. The window is then in the state of a `--restore` start.
+- **Batch modes:** `--deck` and `--run` always load the setup file.
+
+**Generated decks are refused as netlists.** A deck written by HSPICETool (`output/<run>/<stem>.sp`, `<stem>__p<k>.sp`, a Monte Carlo chunk or a deck of a deck) starts with the header `* <title> | HSPICETool <run>`, `* generated <time>`, `* netlist: <path>`, `* corner …`. The setup window, `--deck` and `--run` refuse such a file with exit code 2 and write nothing; the message names the run and the netlist the deck was generated from. Wrapping a deck again would nest its results under `output/<run>/output/<run>/` and give two result sets the same run name.
+
 **Output layout.** Each run writes into `<netlist dir>/output/<run label>/`. Before a run, only the files `<stem>.*` and `<stem>__p<k>.*` of that directory are deleted (also those of deck parts the setup no longer has); `<stem>` is the netlist file name without extension, with characters other than letters, digits, `_`, `+` and `-` replaced by `_`. A netlist whose own stem ends in `__p<number>` is refused (a deck problem), because that name belongs to the deck parts.
 
 **Repeated analyses: one deck per repetition.** The first run on the installed HSPICE (2020 or newer) wrote no `.mt0` for the first of two `.TRAN` statements of one deck, only the `.mt1` of the second. A setup that repeats an analysis type is therefore written as several decks per run, each run as a simulator job of its own, so that every job holds at most one statement of a type and its results are numbered 0:
@@ -117,7 +132,7 @@ The gm/Id tab writes into `output/gmid/<run label>/` (see [GMIDTool link](#gmidt
 
 ## Setup window
 
-The window has a header (netlist name and path, **Rescan**, theme switch, problems badge), seven tabs and the run bar with the run table and the log below them. The setup is the single source of truth: every edit is saved, and the decks of all runs are rebuilt in the background to update the problems badge.
+The window has a menu bar (**Setup > Load Saved Setup**), a header (netlist name and path, **Rescan**, theme switch, problems badge), seven tabs and the run bar with the run table and the log below them. The setup is the single source of truth: every edit is saved, and the decks of all runs are rebuilt in the background to update the problems badge.
 
 ### Analyses
 
@@ -309,13 +324,14 @@ The gm/Id tab is a front-end for GMIDTool's characterization of a gm/Id testbenc
 | **Stop** (Ctrl+.) | stop every running simulation (SIGTERM to its process group, SIGKILL 5 s later) and drop the queued ones |
 | Closing the window | while simulations or gm/Id jobs run, asks *Stop and close* or *Keep waiting*; *Stop and close* sends SIGTERM to every process group, waits at most 5 s under the message *Stopping simulations…*, sends SIGKILL to what is left, then closes |
 | **Deck…** (Ctrl+D) | show the deck of any run exactly as written (without the time line), with its rewrite report; a run with several decks shows them one after another, each under a `* ==== deck k of n: <file> ====` header |
-| **Waveforms** (Ctrl+W) | open the viewer on `output/` |
+| **Waveforms** (Ctrl+W) | open the viewer on `output/`; when a run has finished since the viewer last read the results, or the viewer was closed in between, the results are read again |
 | **Output folder** | open `output/` in the file manager |
 | *Open waveforms when the run finishes* | open or reload the viewer after the last run (remembered per user) |
 | Problems badge | **No problems** or the number of problems over all runs; click for the list, double-click a problem to go to its tab |
 | Run table | one row per simulator job: status, elapsed time, errors, warnings, first error; a run with several decks has one row per deck (`<run>` for part 1, `<run> [TRAN #2]` for part 2); double-click opens the row's listing; the context menu opens the listing, the folder, the deck or reruns the whole run |
 | Log | simulator output and every event of the window; **Clear** empties it |
 | Ctrl+S | save the setup now (it is saved automatically 500 ms after each change) |
+| **Setup > Load Saved Setup** (Ctrl+L) | replace the setup in the window by the saved setup (see [Start state of the setup window](#the-netlist)) |
 
 **Run status rule.** A run is `ok` only when the simulator exits with code 0, the listing `<stem>.lis` exists, it contains `job concluded` and it contains no `**error**` line. Otherwise the run is `failed`, and the first error line (or the missing listing) is shown. Other states: `queued`, `running`, `cancelled`, `not started`. Warnings (`**warning**` lines) are counted but do not fail a run. A run of several decks passes only when every one of its jobs is `ok`; the summary then reads `PASS: n/n runs ok (m jobs)` or `FAIL: k of n runs failed (j of m jobs failed)`. The corner summary on the Models & Corners tab gives the job count when it differs from the run count.
 
@@ -323,7 +339,9 @@ The window geometry and the open-on-finish check box are stored per user in `QSe
 
 ## Waveform viewer
 
-The viewer opens from the setup window (**Waveforms**) or alone with `python3 hspice.py --view <files or directories>`. Opened from the setup window, its state (graphs, traces, cursors, measurements, panels) is stored in the setup file and restored the next time.
+The viewer opens from the setup window (**Waveforms**) or alone with `python3 hspice.py --view <files or directories>`. It opens with the results tree and no graph, trace, cursor or measurement.
+
+**Plots within a session and saved plots.** Within a session the plots stay through **Reload** and re-simulation. Opened from the setup window, the viewer state (graphs, traces, cursors, measurements, panels) is stored in the setup file from the first plot of the session on; opening the viewer alone changes nothing in the file. **File > Restore Saved Plots** shows the plots stored in the setup when the setup window loaded it (`--restore`, `--setup` or **Load Saved Setup**), with the spec limits of the current setup. The action is disabled when that setup holds no plots, after an empty start until **Load Saved Setup**, and in the standalone viewer.
 
 **Results browser.** The tree lists each run, its analyses, the signals grouped by instance path, a *Measures* node with the measure results and a *Files* node with the text files. The filter field takes text or wildcards (also instance paths such as `x1.x2.`); the toggles **V**, **I** and **…** show or hide voltages, currents and other signals. Double-click plots a signal; drag signals onto a strip, or below the last strip for a new one. The context menu offers *Plot in New Strip*, *Plot in Active Strip*, *Plot for All Runs*, *Plot Family Members…*, *Use as X*, *Bode*, *Smith Chart*, *Polar*, *Spectrum…*, *Eye Diagram…*, and for swept measures *Histogram* and *Values vs Sample Index*.
 
@@ -504,7 +522,7 @@ with f0 the carrier (taken from the run when it is stored there) and power-law i
 
 **Reload and auto-reload.** **Reload** (F5) reads every source again and redraws the same plots; traces stay bound to run, analysis and signal. **Auto-reload** reloads every 2 s while result files change, for watching a running simulation. Large files load in a background thread with a progress indicator and **Cancel**.
 
-**Sessions and export.** *Save Session…* / *Load Session…* store the viewer state as JSON. *Export CSV…* writes the visible traces (optionally clipped to the x window); *Save PNG…* (2× resolution), *Save SVG…* and *Copy Image* export the current graph. Listings open in a text tab with line numbers, find (Ctrl+F) and jumps to the next error or warning.
+**Sessions and export.** *Save Session…* / *Load Session…* store the viewer state as JSON; *Restore Saved Plots* applies the plots of the loaded setup. *Export CSV…* writes the visible traces (optionally clipped to the x window); *Save PNG…* (2× resolution), *Save SVG…* and *Copy Image* export the current graph. Listings open in a text tab with line numbers, find (Ctrl+F) and jumps to the next error or warning.
 
 **Mouse and keyboard reference**
 
@@ -536,7 +554,8 @@ with f0 the carrier (taken from the run when it is stored there) and power-law i
 ## Command line
 
 ```text
-python3 hspice.py <netlist.sp> [--setup FILE] [--theme dark|light]      open the setup window
+python3 hspice.py <netlist.sp> [--restore] [--setup FILE] [--theme dark|light]
+                                                                        open the setup window
 python3 hspice.py <netlist.sp> --deck [--setup FILE]                    write the decks, print paths and problems
 python3 hspice.py <netlist.sp> --run [-j N] [--setup FILE]              write the decks and run them without the GUI
 python3 hspice.py --view FILE_OR_DIR [...] [--theme dark|light]         open only the waveform viewer
@@ -551,14 +570,15 @@ python3 hspice.py --version | --help
 | `--deck` | write the decks of all runs; print each path (every deck part), then `note:` and `problem:` lines and `PASS: n deck(s) written` or `FAIL: k problem(s) in n deck(s)` (with `for r run(s)` added when a run has several decks) |
 | `--run` | write the decks and run them, one job per deck; one line per finished job (`<run>` or `<run> [TRAN #2]`), then `PASS: n/n runs ok` or `FAIL: k of n runs failed` (with the job count added when a run has several decks; a run passes only when all its jobs pass); nothing starts when a deck has a problem |
 | `-j`, `--jobs N` | parallel simulator jobs for `--run` (default: the setup's parallel jobs) and `--selfcheck` (default 1); each job takes a licence |
-| `--setup FILE` | setup file instead of `<netlist>.hspicetool.json` (GUI, `--deck`, `--run`) |
+| `--setup FILE` | setup file instead of `<netlist>.hspicetool.json` (GUI, `--deck`, `--run`); the setup window loads it at start |
+| `--restore` | setup window only: load the saved setup file at start (without it the window starts with an empty setup); refused with `--deck` and `--run`, which always load the setup file |
 | `--view FILE_OR_DIR …` | open the viewer on waveform, measure or Touchstone files, run directories or an `output/` directory |
 | `--theme dark\|light` | colour theme of the GUI (default: the last one used) |
 | `--unchecked` | print the analyses, options and templates whose syntax is not confirmed by the reference |
 | `--selfcheck` and its options | see [Server self-check](#server-self-check) |
 | `--version` | print the version |
 
-**Exit codes:** 0 success, 1 problems in the decks or failed runs (self-check: FAIL), 2 usage error, netlist not found or a missing component.
+**Exit codes:** 0 success, 1 problems in the decks or failed runs (self-check: FAIL), 2 usage error, netlist not found, a missing component, or a netlist that is a deck written by HSPICETool (setup window, `--deck` and `--run`; nothing is written).
 
 Without a setup file, `--deck` and `--run` print `note: no setup file …; using defaults`.
 
@@ -752,7 +772,7 @@ The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a
 
 ## Verification status and limitations
 
-**Tested on synthetic data; six self-check runs against HSPICE.** All 423 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
+**Tested on synthetic data; six self-check runs against HSPICE.** All 436 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
 
 | Observed | Consequence |
 |---|---|
@@ -777,11 +797,11 @@ Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for el
 
 | Area | Test modules | Tests |
 |---|---|---|
-| Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 87 |
-| Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 71 |
+| Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 90 |
+| Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 73 |
 | Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect`, `test_linparams` | 100 |
 | Calculator | `test_wavemath` | 53 |
-| Setup window and theme | `test_gui_setup`, `test_theme` | 28 |
+| Setup window and theme | `test_gui_setup`, `test_theme` | 36 |
 | Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 72 |
 | gm/Id link | `test_gmidlink` | 5 |
 | Self-check schematics | `test_schematics` | 7 |
@@ -856,6 +876,8 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 | Runs stay `queued` or HSPICE waits for a licence | lower *Parallel jobs* (Options tab) or `-j`; each simulator job takes a licence, and a Monte Carlo split multiplies the runs |
 | gm/Id tab: GMIDTool not found | set the location on the tab or `export GMIDTOOL_HOME=<GMIDTool directory>`; the directory must contain `gmid_char.py` |
 | Viewer shows no measures | the measure files `<stem>.mt#/.ms#/.ma#` are missing: check that the `.MEASURE` lines are enabled and that the run is `ok` |
+| The window refuses my netlist: it is a generated deck | the file is a deck written by HSPICETool (`output/<run>/<stem>.sp`); open the netlist the message names, which is the netlist the deck was generated from |
+| The window shows no analyses, probes or plots of the last session | the window starts with an empty setup: **Setup > Load Saved Setup** (Ctrl+L) or `--restore` loads the saved setup; in the viewer, **File > Restore Saved Plots** shows its plots |
 
 ## Files and development
 

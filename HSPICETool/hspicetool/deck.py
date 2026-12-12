@@ -33,6 +33,15 @@ the tool's options win: the last .OPTION wins [sa p.48]), analyses, .PROBE, .MEA
 Netlist-body and user lines are written as given; only generated lines are wrapped. The same
 setup gives byte-identical decks except for the one `* generated <time>` line (timestamp=False
 drops it).
+
+Generated decks are not netlists. Every deck starts with the header
+    * <title> | HSPICETool <run label>[ | deck k of n (<types>)]
+    * generated <ISO time>                  (absent with timestamp=False)
+    * netlist: <absolute path of the netlist>
+    * corner <name>, temperature <t> C[, Monte Carlo samples a-b]
+generated_deck_info(path) recognises this header (the same constants build the header and detect it) and
+returns DeckOrigin(path, label, source, netlist); the setup window and the command line refuse such a file
+as a netlist (wrapping a deck again nests its results under output/<run>/output/<run>/).
 """
 import datetime
 import os
@@ -48,10 +57,23 @@ from .setup import Corner, atomic_write_text
 __all__ = ["RunSpec", "DeckResult", "DeckPart", "expand_runs", "monte_plan", "build_deck", "write_run", "run_dir",
            "deck_stem", "output_root", "temp_label", "safe_name", "owned_option_keys", "param_lines",
            "model_lines", "merged_params", "param_order_notes", "analysis_parts", "part_stem", "job_label",
-           "deck_preview", "PART_SUFFIX"]
+           "deck_preview", "PART_SUFFIX", "DeckOrigin", "generated_deck_info", "generated_deck_source",
+           "generated_deck_message"]
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PART_SUFFIX = re.compile(r"__p(\d+)$")          # <stem>__p<k>: the deck of part k >= 2 of a run
+
+# deck header (build_deck writes it, generated_deck_info recognises it)
+TITLE_TAG = " | HSPICETool "                    # title line: * <title> | HSPICETool <run label>
+GENERATED_PREFIX = "* generated "
+NETLIST_PREFIX = "* netlist: "
+CORNER_PREFIX = "* corner "
+HEAD_BYTES = 16384                              # generated_deck_info reads at most this much of a file
+PART_TITLE = "%s | deck %d of %d (%s)"           # title line of part k of n: <title line> | deck k of n (<types>)
+# ' | HSPICETool <label>' (labels are filesystem-safe), followed by the end of the line, the part suffix or the tag of
+# a deck written from this deck
+_LABEL_TAG = re.compile(re.escape(TITLE_TAG) + r"([A-Za-z0-9_+-]+)(?=$| \| deck \d+ of \d+ \(|%s)"
+                        % re.escape(TITLE_TAG))
 
 
 @dataclass
@@ -469,12 +491,12 @@ def build_deck(setup, netlist, run, timestamp=True):
         problems.append("the netlist file name %s ends in __p<number>, which names the extra decks of a run "
                         "(<stem>__p2.sp ...): rename the netlist" % os.path.basename(netlist.path))
     title = (netlist.title or "").strip().lstrip("*").strip() or os.path.basename(netlist.path)
-    title_line = "* %s | HSPICETool %s" % (title, run.label)
+    title_line = "* %s%s%s" % (title, TITLE_TAG, run.label)
     out.append((title_line, False))
     if timestamp:
-        out.append(("* generated %s" % datetime.datetime.now().replace(microsecond=0).isoformat(), False))
-    out.append(("* netlist: %s" % netlist.path, False))
-    out.append(("* corner %s, temperature %s C%s" % (run.corner_name, fmt_temp(run.temp),
+        out.append(("%s%s" % (GENERATED_PREFIX, datetime.datetime.now().replace(microsecond=0).isoformat()), False))
+    out.append(("%s%s" % (NETLIST_PREFIX, netlist.path), False))
+    out.append(("%s%s, temperature %s C%s" % (CORNER_PREFIX, run.corner_name, fmt_temp(run.temp),
                 (", Monte Carlo samples %d-%d" % (run.monte_chunk[0], sum(run.monte_chunk) - 1))
                 if run.monte_chunk else ""), False))
 
@@ -598,7 +620,7 @@ def build_deck(setup, netlist, run, timestamp=True):
         ptypes = _part_types(groups_of[k])
         lines = list(out)
         if n > 1:
-            lines[0] = ("%s | deck %d of %d (%s)" % (title_line, k + 1, n, " ".join(ptypes) or "-"), False)
+            lines[0] = (PART_TITLE % (title_line, k + 1, n, " ".join(ptypes) or "-"), False)
         _block(lines, "analyses")
         lines += body_of[k]
         # part 1 keeps every line (as the single deck did); part k only the lines its analyses provide
@@ -672,3 +694,70 @@ def write_run(setup, netlist, run, out_root=None, deck=None, timestamp=True):
         atomic_write_text(path, p.text)
         paths.append(Path(path))
     return paths
+
+
+# ======================================================================== generated decks are not netlists
+@dataclass
+class DeckOrigin:
+    path: str                          # the deck file
+    label: str                         # run label of the deck (the last ' | HSPICETool <label>' of the title)
+    source: str                        # the netlist named in the deck header
+    netlist: str                       # the original netlist: source, followed through decks of decks
+
+
+def _read_header(path):
+    """(run label, source) when the head of the file is a deck header written by build_deck, else None. Reads at
+    most HEAD_BYTES. Needs all of: line 1 a comment carrying ' | HSPICETool <label>', an optional '* generated '
+    line, then '* netlist: <path>' and '* corner ' lines; a netlist with ordinary comment lines has not all four."""
+    try:
+        with open(str(path), "rb") as fh:
+            head = fh.read(HEAD_BYTES)
+    except OSError:
+        return None
+    lines = [ln.rstrip("\r") for ln in head.decode("utf-8", errors="replace").split("\n")[:5]]
+    if not lines or not lines[0].startswith("*"):
+        return None
+    labels = _LABEL_TAG.findall(lines[0].rstrip())
+    if not labels:
+        return None
+    i = 2 if len(lines) > 1 and lines[1].startswith(GENERATED_PREFIX) else 1
+    if len(lines) < i + 2 or not lines[i].startswith(NETLIST_PREFIX) or not lines[i + 1].startswith(CORNER_PREFIX):
+        return None
+    source = lines[i][len(NETLIST_PREFIX):].strip()
+    if not source:
+        return None
+    return labels[-1], source
+
+
+def generated_deck_info(path):
+    """DeckOrigin when `path` is a deck written by HSPICETool (any part <stem>__p<k>.sp, a Monte Carlo chunk, a deck
+    of a deck), else None. `netlist` follows the chain of decks of decks to the first file that is not a deck (or
+    that cannot be read); a cycle stops the walk. O(depth x HEAD_BYTES)."""
+    head = _read_header(path)
+    if head is None:
+        return None
+    label, source = head
+    seen = {os.path.abspath(str(path))}
+    netlist = source
+    while os.path.abspath(netlist) not in seen:
+        seen.add(os.path.abspath(netlist))
+        up = _read_header(netlist)
+        if up is None:
+            break
+        netlist = up[1]
+    return DeckOrigin(str(path), label, source, netlist)
+
+
+def generated_deck_source(path):
+    """The netlist named in the header when `path` is a deck written by HSPICETool, else None."""
+    info = generated_deck_info(path)
+    return info.source if info is not None else None
+
+
+def generated_deck_message(info):
+    """The refusal text for a DeckOrigin: what the file is, its run label and the netlist to open instead."""
+    msg = "%s is a deck written by HSPICETool for run %s, not a netlist. It was generated from %s" % (
+        info.path, info.label, info.source)
+    if info.netlist != info.source:
+        return msg + ", itself a deck written by HSPICETool; open the original netlist %s instead." % info.netlist
+    return msg + "; open that netlist instead."

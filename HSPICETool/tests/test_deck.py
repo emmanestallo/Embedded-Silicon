@@ -566,5 +566,106 @@ class Parts(unittest.TestCase):
             self.assertEqual(any("ends in __p<number>" in x for x in probs), bad, (name, probs))
 
 
+EXAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "examples", "rc_check")
+
+
+class GeneratedDecks(unittest.TestCase):
+    """A deck written by HSPICETool is recognised (and refused as a netlist elsewhere); a netlist is not."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="hsp tool ")
+        self.d = self._td.name
+        self.nl_path = make_tree(self.d)
+        self.nl = N.scan(self.nl_path)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def write(self, name, text, newline="\n"):
+        p = os.path.join(self.d, name)
+        with open(p, "w", newline=newline) as fh:
+            fh.write(text)
+        return p
+
+    def test_every_written_deck_is_detected(self):
+        """Two decks per run (a repeated .TRAN) times a Monte Carlo split over two corners: every file write_run
+        writes names its run label and the netlist; with and without the time line."""
+        s = S.Setup.new(self.nl_path)
+        lib = s.add_model(os.path.join(self.d, "models", "zz.lib"), "lib", "tt")
+        s.corners = [S.Corner("tt", True, {}, [27.0]), S.Corner("ss", True, {lib.id: "ss"}, [-40.0])]
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "1n"}, Sweep("monte", count="10"))
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "2n"}, Sweep("monte", count="10"))
+        s.monte.split_jobs = 2
+        runs = D.expand_runs(s)
+        self.assertEqual(len(runs), 4)
+        seen = []
+        for stamp in (True, False):
+            for run in runs:
+                paths = D.write_run(s, self.nl, run, timestamp=stamp)
+                self.assertEqual(len(paths), 2)
+                for p in paths:
+                    info = D.generated_deck_info(str(p))
+                    self.assertIsNotNone(info, str(p))
+                    self.assertEqual((info.label, info.source, info.netlist), (run.label, self.nl_path, self.nl_path))
+                    self.assertEqual(D.generated_deck_source(str(p)), self.nl_path)
+                    seen.append(os.path.basename(str(p)))
+        self.assertEqual(sorted(set(seen)), ["amp.sp", "amp__p2.sp"])
+        msg = D.generated_deck_message(D.generated_deck_info(str(paths[1])))
+        self.assertIn("is a deck written by HSPICETool for run %s, not a netlist" % runs[-1].label, msg)
+        self.assertIn("generated from %s; open that netlist instead" % self.nl_path, msg)
+        # CRLF line ends (a deck copied through another system) are recognised too
+        with open(str(paths[0])) as fh:
+            crlf = self.write("copied.sp", fh.read(), newline="\r\n")
+        self.assertEqual(D.generated_deck_source(crlf), self.nl_path)
+
+    def test_deck_of_a_deck(self):
+        s = S.Setup.new(self.nl_path)
+        s.add_analysis("OP")
+        run = D.expand_runs(s)[0]
+        first = str(D.write_run(s, self.nl, run)[0])
+        inner = N.scan(first)                                        # the mistake: the deck opened as a netlist
+        s2 = S.Setup.new(first)
+        s2.add_analysis("OP")
+        second = str(D.write_run(s2, inner, D.expand_runs(s2)[0])[0])
+        self.assertEqual(second, os.path.join(self.d, "output", "nominal_27C", "output", "nominal_27C", "amp.sp"))
+        with open(second) as fh:
+            self.assertEqual(fh.readline().count(D.TITLE_TAG), 2)
+        info = D.generated_deck_info(second)
+        self.assertEqual((info.label, info.source, info.netlist), ("nominal_27C", first, self.nl_path))
+        msg = D.generated_deck_message(info)
+        self.assertIn("generated from %s, itself a deck written by HSPICETool; open the original netlist %s instead"
+                      % (first, self.nl_path), msg)
+        # a cycle (two decks naming each other) ends the walk
+        a = self.write("a.sp", "* t | HSPICETool r1\n* netlist: %s\n* corner c, temperature 27 C\n"
+                       % os.path.join(self.d, "b.sp"))
+        self.write("b.sp", "* t | HSPICETool r2\n* netlist: %s\n* corner c, temperature 27 C\n" % a)
+        self.assertEqual(D.generated_deck_info(a).netlist, a)
+
+    def test_netlists_are_not_decks(self):
+        examples = sorted(f for f in os.listdir(EXAMPLES) if f.endswith(".sp"))
+        self.assertGreaterEqual(len(examples), 5)
+        for f in examples:
+            self.assertIsNone(D.generated_deck_info(os.path.join(EXAMPLES, f)), f)
+        self.assertIsNone(D.generated_deck_info(self.nl_path))
+        nl = os.path.join(self.d, "output", "nominal_27C", "amp.sp")
+        cases = {
+            "comments.sp": ("* amplifier | HSPICETool notes for the team\n* netlist: amp.sp\n"
+                            "* corner tt, temperature 27 C\nr1 a 0 1\n"),
+            "no_title_tag.sp": "* amplifier\n* generated today\n* netlist: %s\n* corner tt, temperature 27 C\n" % nl,
+            "no_corner.sp": "* amp | HSPICETool tt_27C\n* netlist: %s\n* ---- temperature ----\n" % nl,
+            "no_netlist.sp": "* amp | HSPICETool tt_27C\n* generated x\n* corner tt, temperature 27 C\n",
+            "late_header.sp": "amp\n* amp | HSPICETool tt_27C\n* netlist: %s\n* corner tt, temperature 27 C\n" % nl,
+            "title_not_comment.sp": "amp | HSPICETool tt_27C\n* netlist: %s\n* corner tt, temperature 27 C\n" % nl,
+            "empty_source.sp": "* amp | HSPICETool tt_27C\n* netlist: \n* corner tt, temperature 27 C\n",
+            "empty.sp": "",
+            "binary.sp": "\x00\xff\xfe* | HSPICETool x\n",
+        }
+        for name, text in sorted(cases.items()):
+            # "comments.sp" carries the title tag, but its label is followed by more words, like ordinary prose
+            self.assertIsNone(D.generated_deck_info(self.write(name, text)), name)
+        self.assertIsNone(D.generated_deck_info(os.path.join(self.d, "missing.sp")))
+        self.assertIsNone(D.generated_deck_info(self.d))                           # a directory
+
+
 if __name__ == "__main__":
     unittest.main()

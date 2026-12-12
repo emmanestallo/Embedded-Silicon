@@ -181,11 +181,59 @@ class Cli(unittest.TestCase):
             self.skipTest("hspicetool.gui.app not importable: %s" % e)
         calls = []
         custom = os.path.join(self.d, "other setup.json")
-        with mock.patch.object(gui_app, "main", lambda *a: calls.append(a) or 0):
+        with mock.patch.object(gui_app, "main", lambda *a, **k: calls.append((a, k)) or 0):
             self.assertEqual(cli.main([self.nl, "--setup", custom]), 0)
             self.assertEqual(cli.main([self.nl, "--theme", "light"]), 0)
-        self.assertEqual(calls[0], (os.path.abspath(self.nl), None, os.path.abspath(custom)))
-        self.assertEqual(calls[1], (os.path.abspath(self.nl), "light", None))
+            self.assertEqual(cli.main([self.nl, "--restore"]), 0)
+            self.assertEqual(cli.main([self.nl, "--restore", "--setup", custom]), 0)
+        nl = os.path.abspath(self.nl)
+        self.assertEqual(calls[0], ((nl, None, os.path.abspath(custom)), {"restore": False}))
+        self.assertEqual(calls[1], ((nl, "light", None), {"restore": False}))
+        self.assertEqual(calls[2], ((nl, None, None), {"restore": True}))
+        self.assertEqual(calls[3], ((nl, None, os.path.abspath(custom)), {"restore": True}))
+        self.assertEqual(len(calls), 4)
+
+    def test_restore_is_for_the_window_only(self):
+        for mode in ("--deck", "--run"):
+            rc, out, err = run_cli([self.nl, mode, "--restore"], self.cwd)
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("--restore applies to the setup window only", err)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "output")))
+
+    def test_generated_deck_refused(self):
+        """A deck written by HSPICETool given as the netlist: exit code 2, the message names the run and the netlist,
+        nothing is written (GUI start, --deck, --run); the GUI entry point is never reached."""
+        from unittest import mock
+        from hspicetool import cli, deck
+        from hspicetool.netlist import scan
+        run = deck.expand_runs(self.s)[0]
+        dk = str(deck.write_run(self.s, scan(self.nl), run)[0])
+        self.assertEqual(deck.generated_deck_source(dk), os.path.abspath(self.nl))
+
+        def tree():
+            out = []
+            for root, dirs, files in os.walk(self.d):
+                out += [os.path.join(root, f) for f in files] + [os.path.join(root, x) for x in dirs]
+            return sorted(out)
+        before = tree()
+        want = ("error: %s is a deck written by HSPICETool for run %s, not a netlist. It was generated from %s; open "
+                "that netlist instead." % (dk, run.label, os.path.abspath(self.nl)))
+        for args in ([dk], [dk, "--deck"], [dk, "--run"], [dk, "--restore"], [dk, "--setup", self.nl + ".x.json"]):
+            rc, out, err = run_cli(args, self.cwd)
+            self.assertEqual(rc, 2, (args, out, err))
+            self.assertEqual(err.strip(), want, args)
+            self.assertEqual(out, "", args)
+            self.assertEqual(tree(), before, args)
+        try:
+            import hspicetool.gui.app as gui_app
+        except ImportError as e:
+            self.skipTest("hspicetool.gui.app not importable: %s" % e)
+        import io
+        calls, err = [], io.StringIO()
+        with mock.patch.object(gui_app, "main", lambda *a, **k: calls.append(a) or 0), mock.patch("sys.stderr", err):
+            self.assertEqual(cli.main([dk]), 2)
+        self.assertEqual(calls, [])
+        self.assertEqual(err.getvalue().strip(), want)
 
     def test_view_reaches_viewer(self):
         """--view <paths> calls the viewer's main(argv) with absolute paths (and --theme=<name>)."""

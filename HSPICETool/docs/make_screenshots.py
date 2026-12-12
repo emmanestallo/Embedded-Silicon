@@ -234,7 +234,7 @@ def shoot_setup(sh, d):
     from hspicetool.gui.mainwindow import MainWindow
     app = sh.app
     nl = demo_setup(d)
-    w = MainWindow(nl)
+    w = MainWindow(nl, restore=True)                     # the demo setup saved by demo_setup
     w.resize(*SETUP_SIZE)
     w.show()
     if not w.wait_idle(60):
@@ -280,7 +280,7 @@ def shoot_setup(sh, d):
     sh.pump()
 
     if sh.wanted("setup_gmid"):
-        g = MainWindow(gmid_setup(d))
+        g = MainWindow(gmid_setup(d), restore=True)
         g.resize(*SETUP_SIZE)
         g.show()
         g.wait_idle(60)

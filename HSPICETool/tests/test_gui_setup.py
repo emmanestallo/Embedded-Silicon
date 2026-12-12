@@ -166,9 +166,12 @@ class GuiBase(unittest.TestCase):
         APP.processEvents()
         self._td.cleanup()
 
-    def open(self, setup_path=None):
+    def open(self, setup_path=None, restore=False):
+        """The setup window as `hspice.py <netlist>` opens it (empty setup); restore=True as with --restore (the saved
+        setup file loaded), which the tests about a saved setup use."""
         from hspicetool.gui.mainwindow import MainWindow
-        w = MainWindow(self.nl, setup_path=setup_path) if setup_path else MainWindow(self.nl)
+        kw = {"restore": True} if restore else {}
+        w = MainWindow(self.nl, setup_path=setup_path, **kw) if setup_path else MainWindow(self.nl, **kw)
         self.wins.append(w)
         w.show()
         self.assertTrue(w.wait_idle(), "background work did not finish")
@@ -230,7 +233,7 @@ class Persistence(GuiBase):
         s = self.full_setup()
         s.save(self.setup_path)
         expected = s.to_json(os.path.dirname(self.setup_path))
-        w = self.open()
+        w = self.open(restore=True)
         # every tab shows the setup
         self.assertEqual(w.main_tab.list.count(), 3)
         self.assertEqual(w.rf_tab.list.count(), 2)
@@ -261,7 +264,7 @@ class Persistence(GuiBase):
         self.assertEqual(w.setup.corners[0].temps, [27.0, 85.0, 105.0])
         w.close()
         expected["corners"][0]["temps"] = [27.0, 85.0, 105.0]
-        w2 = self.open()
+        w2 = self.open(restore=True)
         self.assertEqual(w2.setup.to_json(os.path.dirname(self.setup_path)), expected)
         self.assertEqual(w2.corners_tab.corners.item(0, w2.corners_tab._col_temps()).text(), "27 85 105")
         self.assertEqual(w2.rf_tab.list.count(), 2)
@@ -283,6 +286,163 @@ class Persistence(GuiBase):
         self.assertEqual([p.value_text for p in S.Setup.load(custom).params], ["0.9"])
         self.assertFalse(os.path.exists(self.setup_path))           # the default file is not touched
         self.free(w)
+
+
+def read_bytes(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+class StartState(GuiBase):
+    """The window starts with an empty setup; the saved one is loaded only on request (--restore, --setup FILE, Setup >
+    Load Saved Setup), and protected by <setup file>.bak before the first write of a session that did not load it."""
+
+    def saved(self):
+        s = self.full_setup()
+        s.save(self.setup_path)
+        return s, read_bytes(self.setup_path)
+
+    def assert_empty_window(self, w):
+        self.assertEqual((w.setup.analyses, w.setup.probes, w.setup.measures, w.setup.corners), ([], [], [], []))
+        self.assertEqual((w.main_tab.list.count(), w.rf_tab.list.count(), w.outputs_tab.probes.rowCount(),
+                          w.corners_tab.corners.rowCount()), (0, 0, 0, 0))
+        self.assertTrue(w.setup_is_empty())
+
+    def test_default_start_is_empty_and_writes_nothing(self):
+        _, before = self.saved()
+        w = self.open()
+        self.assert_empty_window(w)
+        log = w.panel.log.toPlainText()
+        self.assertIn("the saved setup %s (modified " % self.setup_path, log)
+        self.assertIn("Load Saved Setup (Ctrl+L)", log)
+        self.assertIn("--restore", log)
+        self.assertIn("Saved setup my amp.sp.hspicetool.json (modified ", w.statusBar().currentMessage())
+        self.assertTrue(w.a_load_saved.isEnabled())
+        self.assertEqual(w.a_load_saved.shortcut().toString(), "Ctrl+L")
+        self.assertIn(w.a_load_saved, w.menuBar().actions()[0].menu().actions())
+        self.free(w)                                                # open and close without an edit
+        self.assertEqual(read_bytes(self.setup_path), before)
+        self.assertFalse(os.path.exists(self.setup_path + ".bak"))
+        w = self.open(restore=True)                                 # --restore: loaded, as before
+        self.assertEqual([e.type for e in w.setup.analyses], ["TRAN", "AC", "NOISE", "HB", "HBNOISE"])
+        self.assertEqual(w.main_tab.list.count(), 3)
+        self.assertNotIn("not loaded", w.panel.log.toPlainText())
+        self.free(w)
+        self.assertEqual(read_bytes(self.setup_path), before)
+
+    def test_first_edit_backs_up_the_saved_setup(self):
+        _, before = self.saved()
+        bak = self.setup_path + ".bak"
+        w = self.open()
+        w.main_tab.add("TRAN")
+        self.assertTrue(w.wait_idle())
+        self.assertEqual(read_bytes(bak), before)
+        self.assertEqual([e.type for e in S.Setup.load(self.setup_path).analyses], ["TRAN"])
+        self.assertIn("it was copied to %s before the first save" % bak, w.panel.log.toPlainText())
+        w.main_tab.add("AC")                                        # one backup per session: the first write only
+        self.assertTrue(w.wait_idle())
+        self.assertEqual(read_bytes(bak), before)
+        self.free(w)
+        second = read_bytes(self.setup_path)
+        w = self.open()                                             # the next session replaces the backup
+        w.main_tab.add("OP")
+        self.assertTrue(w.wait_idle())
+        self.assertEqual(read_bytes(bak), second)
+        self.assertEqual([e.type for e in S.Setup.load(self.setup_path).analyses], ["OP"])
+        self.free(w)
+        w = self.open(restore=True)                                 # a session that loaded the file makes no backup
+        w.main_tab.add("DC")
+        self.assertTrue(w.wait_idle())
+        self.assertEqual(read_bytes(bak), second)
+        self.assertEqual([e.type for e in S.Setup.load(self.setup_path).analyses], ["OP", "DC"])
+
+    def test_load_saved_setup(self):
+        s, before = self.saved()
+        base = os.path.dirname(self.setup_path)
+        want = s.to_json(base)
+        asks = []
+        # before the first write: the setup file; an empty window is replaced without a question
+        w = self.open()
+        w.ask = lambda *a: asks.append(a) or "load"
+        self.assertEqual(w.saved_setup_source(), self.setup_path)
+        self.assertTrue(w.load_saved_setup())
+        self.assertEqual(asks, [])
+        self.assertEqual(w.setup.to_json(base), want)
+        self.assertEqual((w.main_tab.list.count(), w.rf_tab.list.count(), w.corners_tab.corners.rowCount(),
+                          w.outputs_tab.probes.rowCount()), (3, 2, 3, 3))
+        self.assertTrue(w.wait_idle())
+        self.assertEqual(w.problems(), [], w.problems())
+        self.assertEqual(read_bytes(self.setup_path), before)       # loading writes nothing
+        self.assertIn("loaded the saved setup %s" % self.setup_path, w.panel.log.toPlainText())
+        w.variables_tab.add_param("vx", "1")                        # now as --restore: an edit, no backup
+        self.assertTrue(w.wait_idle())
+        self.assertFalse(os.path.exists(self.setup_path + ".bak"))
+        self.assertIsNone(w.saved_setup_source())                   # loaded and overwritten: nothing left to load
+        self.assertFalse(w.a_load_saved.isEnabled())
+        self.assertFalse(w.load_saved_setup())
+        self.assertIn("Nothing to load", w.statusBar().currentMessage())
+        self.assertEqual(asks, [])
+        self.free(w)
+        # after the first write: the .bak; a non-empty window asks first
+        s.save(self.setup_path)
+        w = self.open()
+        w.main_tab.add("AC")
+        self.assertTrue(w.wait_idle())
+        bak = self.setup_path + ".bak"
+        self.assertEqual(read_bytes(bak), before)
+        self.assertEqual(w.saved_setup_source(), bak)
+        self.assertTrue(w.a_load_saved.isEnabled())
+        w.ask = lambda *a: asks.append(a) or "cancel"
+        self.assertFalse(w.load_saved_setup())
+        self.assertEqual(len(asks), 1)
+        self.assertEqual([e.type for e in w.setup.analyses], ["AC"])
+        w.ask = lambda *a: asks.append(a) or "load"
+        self.a_load_saved_trigger(w)
+        self.assertEqual(len(asks), 2)
+        self.assertIn(bak, asks[-1][1])
+        self.assertEqual(w.setup.to_json(base), want)
+        self.assertEqual(read_bytes(self.setup_path), before)       # the setup file holds the saved setup again
+        self.assertIn("restored from %s" % bak, w.panel.log.toPlainText())
+        self.assertEqual(w.saved_setup_source(), self.setup_path)   # as a --restore start
+        self.free(w)
+        self.assertEqual(read_bytes(self.setup_path), before)
+
+    def a_load_saved_trigger(self, w):
+        w.a_load_saved.trigger()
+        self.assertTrue(w.wait_idle())
+
+    def test_nothing_to_load(self):
+        w = self.open()
+        self.assertIsNone(w.saved_setup_source())
+        self.assertFalse(w.a_load_saved.isEnabled())
+        w.ask = lambda *a: self.fail("no question when there is nothing to load")
+        self.assertFalse(w.load_saved_setup())
+        self.assertIn("Nothing to load", w.statusBar().currentMessage())
+        w.main_tab.add("OP")                                       # the session's own file is not a saved setup
+        self.assertTrue(w.wait_idle())
+        self.assertTrue(os.path.exists(self.setup_path))
+        self.assertFalse(os.path.exists(self.setup_path + ".bak"))
+        self.assertIsNone(w.saved_setup_source())
+        self.assertFalse(w.a_load_saved.isEnabled())
+
+    def test_generated_deck_refused(self):
+        """MainWindow on a deck written by HSPICETool: NetlistError naming the run and the netlist, nothing written."""
+        from hspicetool.gui.mainwindow import MainWindow
+        from hspicetool.netlist import NetlistError, scan
+        s = S.Setup.new(self.nl)
+        s.add_analysis("OP")
+        run = deck.expand_runs(s)[0]
+        dk = str(deck.write_run(s, scan(self.nl), run)[0])
+        before = sorted(os.listdir(os.path.dirname(dk)))
+        for kw in ({}, {"restore": True}, {"setup_path": os.path.join(self.d, "x.json")}):
+            with self.assertRaises(NetlistError) as cm:
+                MainWindow(dk, **kw)
+            msg = str(cm.exception)
+            self.assertIn("%s is a deck written by HSPICETool for run nominal_27C, not a netlist" % dk, msg)
+            self.assertIn("generated from %s; open that netlist instead" % self.nl, msg)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(dk))), before)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "x.json")))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(dk), "output")))
 
 
 class Analyses(GuiBase):
@@ -394,7 +554,7 @@ class Corners(GuiBase):
         s.corners = [S.Corner("tt", True, {}, [27.0]), S.Corner("ss", True, {m1.id: "ss"}, [-40.0, 125.0])]
         s.add_analysis("TRAN", {}, Sweep("monte", count="9"))
         s.save(self.setup_path)
-        w = self.open()
+        w = self.open(restore=True)
         ct = w.corners_tab
         self.assertEqual(ct.corners.columnCount(), 5)
         m2 = ct.add_model_path(self.lib2, "lib", "res_typ")
@@ -494,7 +654,7 @@ class Deck(GuiBase):
     def test_deck_dialog_text_is_build_deck(self):
         s = self.full_setup()
         s.save(self.setup_path)
-        w = self.open()
+        w = self.open(restore=True)
         runs = deck.expand_runs(w.setup)
         dlg = w.show_deck(select=runs[4].label)
         self.assertEqual(dlg.sel.currentText(), runs[4].label)
@@ -521,7 +681,7 @@ class Running(GuiBase):
     def test_six_runs_two_parallel(self):
         corners = [S.Corner(n, True, {}, [27.0, 85.0]) for n in ("tt", "ss", "ff")]
         self._setup("* FAKE: sleep 0.4\n", corners, parallel=2)
-        w = self.open()
+        w = self.open(restore=True)
         self.assertTrue(w.panel.run_btn.isEnabled(), w.problems())
         seen = set()
         self.assertTrue(w.run())
@@ -543,7 +703,7 @@ class Running(GuiBase):
         s = self._setup("* FAKE: fail-deck my_amp__p2.sp\n", [])
         s.add_analysis("TRAN", {"tstep": "1n", "tstop": "10n"})
         s.save(self.setup_path)
-        w = self.open()
+        w = self.open(restore=True)
         self.assertIn("2 simulator jobs (2 decks per run", w.corners_tab.summary.text())
         dlg = w.show_deck()
         self.assertIn("* ==== deck 2 of 2: my_amp__p2.sp (TRAN) ====", dlg.deck_text())
@@ -559,7 +719,7 @@ class Running(GuiBase):
 
     def test_failed_run_and_stop(self):
         self._setup("* FAKE: fail\n", [])
-        w = self.open()
+        w = self.open(restore=True)
         self.assertTrue(w.run())
         self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
         self.assertEqual(w.last_summary, "FAIL: 1 of 1 runs failed")
@@ -589,7 +749,7 @@ class Running(GuiBase):
         modal message, then SIGKILL, all before the window has closed; the simulator process is gone."""
         trace = os.path.join(self.d, "trace.txt")
         self._setup("* FAKE: ignore-term\n* FAKE: sleep 30\n", [])
-        w = self.open()
+        w = self.open(restore=True)
         old = os.environ.get("FAKE_HSPICE_TRACE")
         os.environ["FAKE_HSPICE_TRACE"] = trace                    # the stub writes 'start <pid> <time>'
         try:
@@ -653,7 +813,7 @@ class Viewer(GuiBase):
         s.measures = [S.Measure("trise", "TRAN", "TRIG v(out) VAL=0.1 RISE=1 TARG v(out) VAL=0.9 RISE=1", True,
                                 "", "5u", "s")]
         s.save(self.setup_path)
-        w = self.open()
+        w = self.open(restore=True)
         w.panel.open_after.setChecked(True)
         self.assertTrue(w.run())
         self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
@@ -669,8 +829,143 @@ class Viewer(GuiBase):
         self.assertIs(w.open_lis("nominal_27C"), v)                # the listing opens in the viewer's text tab
         v.stateChanged.emit()
         self.assertTrue(w.wait_idle())
+        self.assertEqual(w.setup.viewer, {}, "opening the viewer (no plot yet) is not an edit")
+        self.assertTrue(v.plot_signals([{"dataset": "nominal_27C", "analysis": "tran", "name": "v(out)"}], "new"))
+        v.stateChanged.emit()
+        self.assertTrue(w.wait_idle())
         self.assertEqual(w.setup.viewer, v.state())
         self.assertEqual(S.Setup.load(self.setup_path).viewer, v.state())
+        v.close()
+
+    def test_waveforms_button_reloads_after_a_rerun(self):
+        """With 'open when the run finishes' off, the Waveforms button must re-read the results of a rerun
+        (a viewer opened before the rerun showed the old result files)."""
+        try:
+            from hspicetool.gui.viewer import WaveViewer  # noqa: F401
+        except Exception as e:
+            self.skipTest("viewer package not importable yet: %s" % e)
+        s = S.Setup.new(self.nl)
+        s.add_analysis("TRAN", {"tstep": "1n", "tstop": "5n"})
+        s.simulator.command = FAKE_CMD
+        s.extra_lines = "* FAKE: demo\n"
+        s.save(self.setup_path)
+        w = self.open(restore=True)
+        w.panel.open_after.setChecked(False)
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
+        v = w.open_waveforms()                                     # first opening: loads, no reload needed
+        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        calls = []
+        real = v.reload
+        v.reload = lambda: (calls.append(1), real())[1]
+        w.open_waveforms()
+        self.assertEqual(calls, [], "no run since the viewer loaded: the button only raises the window")
+        w.last_summary = None
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
+        self.assertEqual(calls, [], "'open when the run finishes' is off")
+        w.open_waveforms()
+        self.assertEqual(calls, [1], "the Waveforms button after a rerun must reload")
+        w.open_waveforms()
+        self.assertEqual(calls, [1])
+        self.assertTrue(w.wait_idle())
+        v.close()
+
+    def test_viewer_opens_without_plots_and_restores_saved_plots(self):
+        """The viewer of a window whose loaded setup carries plots opens with none; File > Restore Saved Plots brings
+        them back; opening the viewer alone does not overwrite them in the file. Without a saved state (an empty start,
+        the standalone viewer) the action is disabled; Load Saved Setup enables it."""
+        try:
+            from hspicetool.gui.viewer import WaveViewer
+        except Exception as e:
+            self.skipTest("viewer package not importable yet: %s" % e)
+        s = S.Setup.new(self.nl)
+        s.add_analysis("TRAN", {"tstep": "1n", "tstop": "5n"})
+        s.simulator.command = FAKE_CMD
+        s.extra_lines = "* FAKE: demo\n"
+        s.save(self.setup_path)
+        w = self.open(restore=True)
+        w.panel.open_after.setChecked(False)
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
+        v = w.open_waveforms()
+        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        self.assertFalse(v.a_restore_saved.isEnabled())            # the loaded setup had no plots
+        v.plot_signals([{"dataset": "nominal_27C", "analysis": "tran", "name": "v(out)"}], "new")
+        v.stateChanged.emit()
+        self.assertTrue(w.wait_idle())
+        saved = S.Setup.load(self.setup_path).viewer
+        self.assertEqual(len(saved["graphs"]), 1)
+        self.free(w)
+        # a new session with --restore: the setup carries the plots, the viewer opens without them
+        w = self.open(restore=True)
+        v = w.open_waveforms()
+        self.assertTrue(spin(lambda: "nominal_27C" in v.ctx.labels(), 10))
+        self.assertEqual((v.session.graphs, v.session.measurements, len(v.views)), ([], [], 0))
+        self.assertEqual(v.state()["cursors"], {})
+        self.assertTrue(v.a_restore_saved.isEnabled())
+        v.stateChanged.emit()                                       # the empty viewer state is not stored
+        self.assertTrue(w.wait_idle())
+        self.assertEqual(S.Setup.load(self.setup_path).viewer, saved)
+        self.assertTrue(v.restore_saved_plots())
+        self.assertEqual(len(v.session.graphs), 1)
+        self.assertEqual([(t.dataset, t.source) for t in v.session.all_traces()], [("nominal_27C", "v(out)")])
+        self.assertTrue(w.wait_idle())
+        v.reload()                                                  # plots survive a reload within the session
+        self.assertEqual(len(v.session.graphs), 1)
+        self.free(w)
+        # an empty start: nothing to restore until Load Saved Setup
+        w = self.open()
+        v = w.open_waveforms()
+        self.assertFalse(v.a_restore_saved.isEnabled())
+        self.assertFalse(v.restore_saved_plots())
+        self.assertEqual(v.session.graphs, [])
+        w.ask = lambda *a: "load"
+        self.assertTrue(w.load_saved_setup())
+        self.assertTrue(v.a_restore_saved.isEnabled())
+        self.assertEqual(v.session.graphs, [])                     # loading the setup does not plot by itself
+        v.a_restore_saved.trigger()
+        self.assertEqual(len(v.session.graphs), 1)
+        self.free(w)
+        sv = WaveViewer()                                           # the standalone viewer (--view)
+        self.assertFalse(sv.a_restore_saved.isEnabled())
+        self.assertEqual(sv.session.graphs, [])
+        sv.close()
+        sv.deleteLater()
+
+
+    def test_viewer_reads_results_again_after_close_and_reopen(self):
+        """The setup window keeps the viewer object. A viewer closed and shown again with the Waveforms button
+        must leave its closing state: it used to ignore Reload, F5 and the reload after a rerun from then on."""
+        try:
+            from hspicetool.gui.viewer import WaveViewer  # noqa: F401
+        except Exception as e:
+            self.skipTest("viewer package not importable yet: %s" % e)
+        s = S.Setup.new(self.nl)
+        s.add_analysis("TRAN", {"tstep": "1n", "tstop": "5n"})
+        s.simulator.command = FAKE_CMD
+        s.extra_lines = "* FAKE: demo\n"
+        s.save(self.setup_path)
+        w = self.open(restore=True)
+        w.panel.open_after.setChecked(False)
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
+        v = w.open_waveforms()
+        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        self.assertTrue(spin(lambda: "nominal_27C" in v.ctx.labels(), 30))
+        v.close()
+        self.assertFalse(v.isVisible())
+        loads = []
+        real = v._loaded
+        v._loaded = lambda results, reload=False: (loads.append(reload), real(results, reload))[1]
+        self.assertIs(w.open_waveforms(), v)                       # no run in between: only shown again
+        self.assertTrue(v.isVisible())
+        self.assertFalse(v._closing, "the reopened viewer is still in its closing state")
+        self.assertTrue(spin(lambda: loads, 30), "the reopened viewer did not read the results again")
+        n = len(loads)
+        v.reload()                                                 # Reload / F5 work again
+        self.assertTrue(spin(lambda: len(loads) > n, 30), "Reload is ignored after close and reopen")
+        self.assertTrue(w.wait_idle())
         v.close()
 
 
@@ -752,7 +1047,7 @@ class Misc(GuiBase):
         s.corners = [S.Corner("tt", True, {}, [27.0])]
         s.gmid = {"gmidtool_path": tool}
         s.save(self.setup_path)
-        w = self.open()
+        w = self.open(restore=True)
         g = w.gmid_tab
         g.suggest()
         g.tool.setText(tool)

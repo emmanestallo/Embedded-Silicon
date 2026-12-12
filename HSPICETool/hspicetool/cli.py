@@ -1,7 +1,7 @@
 """
 cli.py -- command line of HSPICETool (argparse); the GUI is imported only when it is opened.
 
-  hspice.py <netlist.sp>                 open the GUI
+  hspice.py <netlist.sp> [--restore]     open the GUI (with an empty setup; --restore loads the saved one)
   hspice.py <netlist.sp> --deck          write the decks of all runs, print paths and problems
   hspice.py <netlist.sp> --run [-j N]    write the decks and run them without the GUI (a run whose setup
                                          repeats an analysis type has one deck and one job per part; the
@@ -11,8 +11,10 @@ cli.py -- command line of HSPICETool (argparse); the GUI is imported only when i
   hspice.py --selfcheck [--hspice "<command>"] [--workdir DIR] [-j N] [--mc] [--rf] [--pn] [--keep]
                                          run the generic RC check on the installed HSPICE and compare
                                          what the tool reads back with closed-form answers (PASS/FAIL)
-Options: --setup <file.json> (default <netlist>.hspicetool.json), --theme dark|light, --version
-Exit codes: 0 success, 1 problems or failed runs, 2 usage error or missing component.
+Options: --setup <file.json> (default <netlist>.hspicetool.json; loaded at start), --restore (setup window: load
+the saved setup file at start; without it the window starts with an empty setup), --theme dark|light, --version
+Exit codes: 0 success, 1 problems or failed runs, 2 usage error, missing component or a netlist that is a deck
+written by HSPICETool (deck.generated_deck_info; refused in every mode, nothing is written).
 Output into a pipe whose reader has gone (`... | head -3`) is discarded from then on without a traceback; the
 command itself goes on: --run waits for its simulations and keeps its own exit code (see _PipeGuard).
 """
@@ -46,6 +48,9 @@ def build_parser():
                    help="parallel simulator jobs for --run (default: the setup's parallel_jobs); "
                         "each job takes a licence")
     p.add_argument("--setup", metavar="FILE", help="setup file (default <netlist>.hspicetool.json)")
+    p.add_argument("--restore", action="store_true",
+                   help="setup window: load the saved setup file at start (without it the window starts empty; "
+                        "Setup > Load Saved Setup loads it later)")
     p.add_argument("--theme", choices=("dark", "light"), help="GUI colour theme (default: the last one used)")
     p.add_argument("--version", action="version", version="HSPICETool %s" % __version__)
     sc = p.add_argument_group("selfcheck options")
@@ -289,6 +294,15 @@ def _main(argv):
     if not os.path.isfile(args.netlist):
         print("error: netlist not found: %s" % os.path.abspath(args.netlist), file=sys.stderr)
         return 2
+    from .deck import generated_deck_info, generated_deck_message
+    origin = generated_deck_info(os.path.abspath(args.netlist))
+    if origin is not None:                     # before anything is read or written, in every mode
+        print("error: %s" % generated_deck_message(origin), file=sys.stderr)
+        return 2
+    if args.restore and (args.deck or args.run):
+        print("hspice.py: error: --restore applies to the setup window only (--deck and --run always load the "
+              "setup file)", file=sys.stderr)
+        return 2
     if args.deck:
         return _cmd_deck(args)
     if args.run:
@@ -298,4 +312,4 @@ def _main(argv):
     except ImportError as e:
         return _missing_gui("hspicetool.gui.app", e)
     setup_path = os.path.abspath(args.setup) if args.setup else None
-    return gui_main(os.path.abspath(args.netlist), args.theme, setup_path) or 0
+    return gui_main(os.path.abspath(args.netlist), args.theme, setup_path, restore=args.restore) or 0

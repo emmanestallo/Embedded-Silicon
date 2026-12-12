@@ -15,7 +15,7 @@ import json
 
 __all__ = ["Trace", "Strip", "Graph", "Session", "COMPLEX_MODES", "MODE_LABELS", "GRAPH_KINDS", "slot_dash",
            "analysis_base", "STEM_KINDS", "TIME_KINDS", "NOISE_KINDS", "LOGX_KINDS", "PN_KINDS", "EXTRA_TITLES",
-           "MAX_FAMILY_TRACES", "ZOOM_STEPS", "graph_title", "STATE_VERSION"]
+           "MAX_FAMILY_TRACES", "ZOOM_STEPS", "graph_title", "STATE_VERSION", "state_has_plots"]
 
 STATE_VERSION = 1
 COMPLEX_MODES = ("db20", "mag", "phase", "real", "imag", "gd", "dbm", "db10", "ratio")
@@ -270,6 +270,18 @@ class Graph(object):
 
 
 # ============================================================================ session
+def state_has_plots(d):
+    """True when a viewer state (Session.state()) holds a graph, a measurement or a placed cursor; panels, specs,
+    run colours and the calculator history alone do not count."""
+    if not isinstance(d, dict):
+        return False
+    if d.get("graphs") or d.get("measurements"):
+        return True
+    cur = d.get("cursors")
+    return isinstance(cur, dict) and any(isinstance(v, dict) and any(x is not None for x in v.values())
+                                         for v in cur.values())
+
+
 class Session(object):
     """Everything the viewer shows, without data: graphs, cursors, measurements, panels, run colours."""
 

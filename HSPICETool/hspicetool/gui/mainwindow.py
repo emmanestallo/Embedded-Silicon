@@ -13,6 +13,19 @@ widgets.Tasks; simulator processes through runner.JobRunner, whose event queue a
 
 Per-user preferences (not part of the setup file) live in QSettings('EmbeddedSilicon', 'HSPICETool'):
 the window geometry and the "Open waveforms when the run finishes" check box.
+
+Start state. The window starts with an empty setup (Setup.new): a saved setup file is only reported (log and
+status line). It is loaded at start with restore=True (`hspice.py --restore`) or an explicit setup_path
+(`--setup FILE`), and later with Setup > Load Saved Setup (Ctrl+L). A session that did not load the file writes
+nothing until the first edit, and copies the file to <setup file>.bak before that first write. Load Saved
+Setup loads the setup as it was on disk when the window started: the setup file while this session has not
+written it, afterwards the .bak this session made (copied back over the setup file); then the window is in the
+state of a --restore start. The waveform viewer opens without plots; the viewer state of the loaded setup is
+kept (self._saved_viewer) for the viewer's File > Restore Saved Plots. Opening the viewer is not an edit: its
+state is stored in setup.viewer once it holds a plot in this session.
+
+A netlist that is a deck written by HSPICETool (deck.generated_deck_info) is refused with NetlistError before
+anything is read or written.
 """
 import copy
 import os
@@ -27,7 +40,7 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from .. import analyses as an
 from .. import deck
 from .. import runner as runner_mod
-from ..netlist import scan
+from ..netlist import NetlistError, scan
 from ..setup import Setup, SetupError, default_setup_path
 from . import theme
 from .analysis_tab import AnalysisTab
@@ -38,6 +51,7 @@ from .outputs_tab import OutputsTab
 from .pickers import NetlistBrowser
 from .runpanel import DeckDialog, ProblemsDialog, RunPanel, TextDialog
 from .variables_tab import VariablesTab
+from .viewer.model import state_has_plots          # Qt-free; the viewer window itself is imported on first use
 from .widgets import ElidedLabel, Tasks, exec_, flag, scroll_page, shortcut, tool_button
 
 Qt = QtCore.Qt
@@ -54,6 +68,8 @@ TAB_TITLES = ("Analyses", "RF Analyses", "Models && Corners", "Variables", "Outp
 SETTINGS_ORG, SETTINGS_APP = "EmbeddedSilicon", "HSPICETool"
 KEY_GEOMETRY = "setup_window/geometry"
 KEY_OPEN_AFTER = "setup_window/open_waveforms_after_run"
+BACKUP_SUFFIX = ".bak"                     # <setup file>.bak: the saved setup before this session's first write
+LOAD_SAVED_KEY = "Ctrl+L"
 
 EXTRA_QSS = """
 QLabel#warn {{ color: {warning}; }}
@@ -123,9 +139,15 @@ def _write_decks(setup, netlist, labels=None):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, netlist_path, parent=None, setup_path=None):
+    def __init__(self, netlist_path, parent=None, setup_path=None, restore=False):
+        """restore=True or an explicit setup_path: load the setup file at start; otherwise start empty.
+        Raises NetlistError when netlist_path is a deck written by HSPICETool (nothing is read or written)."""
+        path = os.path.abspath(str(netlist_path))
+        origin = deck.generated_deck_info(path)
+        if origin is not None:
+            raise NetlistError(deck.generated_deck_message(origin))
         super(MainWindow, self).__init__(parent)
-        self.netlist_path = os.path.abspath(str(netlist_path))
+        self.netlist_path = path
         self.setup_path = (os.path.abspath(str(setup_path)) if setup_path
                            else default_setup_path(self.netlist_path))
         self.netlist = None
@@ -134,6 +156,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._loading = True
         self._dirty = False
         self._broken_setup = None
+        self._loaded = False               # the setup in the window came from the setup file
+        self._backup_pending = False       # copy the setup file to .bak before the first write of this session
+        self._backup_made = False          # this session made the .bak (Load Saved Setup reads it once written)
+        self._written = False              # this session has written the setup file
+        self._saved_viewer = {}            # viewer state of the loaded setup (Restore Saved Plots)
+        self._viewer_touched = False       # the viewer held a plot in this session: its state is stored
+        self._pending_msgs = []
+        self._start_msg = None             # (status line, log line) about the setup file at start
         self._check_gen = 0
         self._check = None                 # result of check_decks for the current setup
         self._checking = False
@@ -146,6 +176,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_event = 0.0
         self._viewer = None
         self._viewer_output = False
+        self._viewer_stale = False         # a run finished after the viewer last read the results
         self._problems_dialog = None
         self.dialogs = []                  # non-modal dialogs kept alive
         self.ask = self._ask_dialog        # replaceable (tests): ask(title, text, choices) -> choice key
@@ -155,7 +186,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(860, 700)
         self.setMinimumSize(700, 520)
 
-        self.setup = self._load_setup()
+        self.setup = self._load_setup(bool(restore) or bool(setup_path))
         self._build()
         self._restore_preferences()
         self._loading = False
@@ -192,9 +223,24 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rescan()
 
     # ================================================================ construction
-    def _load_setup(self):
+    def _load_setup(self, restore):
+        """The setup shown at start: the setup file when restore (as before), else a new empty setup."""
+        exists = os.path.isfile(self.setup_path)
+        if not restore:
+            s = Setup.new(self.netlist_path)
+            if exists:
+                self._backup_pending = True
+                when = _mtime_text(self.setup_path)
+                self._start_msg = (
+                    "Empty setup. Saved setup %s (modified %s) not loaded: Setup > Load Saved Setup (%s)."
+                    % (os.path.basename(self.setup_path), when, LOAD_SAVED_KEY),
+                    "the window starts with an empty setup; the saved setup %s (modified %s) is not loaded: "
+                    "Setup > Load Saved Setup (%s) loads it, or start with --restore; it is copied to %s before the "
+                    "first save" % (self.setup_path, when, LOAD_SAVED_KEY, self._bak_path()))
+            return s
         try:
             s = Setup.load_or_new(self.netlist_path, self.setup_path)
+            self._loaded = exists
         except SetupError as e:
             self._broken_setup = self.setup_path
             self._pending_msgs = ["%s; a new setup is used, the broken file is copied aside before the first "
@@ -203,7 +249,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if s.netlist and os.path.abspath(s.netlist) != self.netlist_path:
             s.warnings.append("the setup was made for %s; using %s" % (s.netlist, self.netlist_path))
         s.netlist = self.netlist_path
+        self._saved_viewer = copy.deepcopy(s.viewer) if self._loaded else {}
         return s
+
+    def _bak_path(self):
+        return self.setup_path + BACKUP_SUFFIX
 
     def _build(self):
         central = QtWidgets.QWidget()
@@ -271,10 +321,24 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().messageChanged.connect(lambda m: flag(self.statusBar(), "error", False) if not m else None)
         self.state_label = QtWidgets.QLabel("ready")
         self.statusBar().addPermanentWidget(self.state_label)
-        self.status("Setup: %s" % (self.setup_path if os.path.exists(self.setup_path) else
-                                   "new (saved on the first change to %s)" % os.path.basename(self.setup_path)))
-        for m in getattr(self, "_pending_msgs", []):
+        if self._start_msg is not None:
+            self.status(self._start_msg[0])
+            self.log(self._start_msg[1])
+        else:
+            self.status("Setup: %s" % (self.setup_path if self._loaded else
+                                       "new (saved on the first change to %s)" % os.path.basename(self.setup_path)))
+        for m in self._pending_msgs:
             self.report_error(m)
+
+        menu = self.menuBar().addMenu("&Setup")
+        act_cls = getattr(QtGui, "QAction", None) or QtWidgets.QAction
+        self.a_load_saved = act_cls("Load Saved Setup", self)
+        self.a_load_saved.setShortcut(QtGui.QKeySequence(LOAD_SAVED_KEY))
+        self.a_load_saved.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.a_load_saved.triggered.connect(lambda _c=False: self.load_saved_setup())
+        menu.addAction(self.a_load_saved)
+        self.addAction(self.a_load_saved)
+        self._update_load_action()
 
         shortcut("Ctrl+R", self, lambda: self.run())
         shortcut("Ctrl+.", self, self.stop)
@@ -433,11 +497,100 @@ class MainWindow(QtWidgets.QMainWindow):
                 shutil.copy2(self._broken_setup, dst)
                 self.log("the unreadable setup file was copied to %s" % dst)
             self._broken_setup = None
+            if self._backup_pending and os.path.isfile(self.setup_path):
+                _copy_atomic(self.setup_path, self._bak_path())
+                self._backup_made = True
+                self.log("the saved setup was not loaded in this session; it was copied to %s before the first save"
+                         % self._bak_path())
+            self._backup_pending = False
             self.setup.save(self.setup_path)
         except Exception as e:
             self.report_error("cannot save the setup %s" % self.setup_path, e)
             return False
         self._dirty = False
+        if not self._written:
+            self._written = True
+            self._update_load_action()
+        return True
+
+    # ================================================================ Load Saved Setup
+    def saved_setup_source(self):
+        """The file that holds the setup as it was on disk when the window started: the setup file while this
+        session has not written it, afterwards the .bak this session made; None when there is none."""
+        if not self._written:
+            return self.setup_path if os.path.isfile(self.setup_path) else None
+        bak = self._bak_path()
+        return bak if self._backup_made and os.path.isfile(bak) else None
+
+    def _update_load_action(self):
+        src = self.saved_setup_source()
+        self.a_load_saved.setEnabled(src is not None)
+        tip = ("Replace the setup in the window by the saved setup %s (modified %s)" % (src, _mtime_text(src))
+               if src is not None else "No saved setup to load: %s did not exist when the window started, or this "
+               "session loaded it and has saved its edits since" % self.setup_path)
+        self.a_load_saved.setToolTip(tip)
+        self.a_load_saved.setStatusTip(tip)
+
+    def setup_is_empty(self):
+        """True when the setup equals a new one (a viewer state without plots counts as empty)."""
+        base = os.path.dirname(self.setup_path)
+        cur = self.setup.to_json(base)
+        if not state_has_plots(cur.get("viewer")):
+            cur["viewer"] = {}
+        return cur == Setup.new(self.netlist_path).to_json(base)
+
+    def load_saved_setup(self):
+        """Setup > Load Saved Setup: replace the setup by the one saved on disk at the window start (see
+        saved_setup_source); asks first when the current setup is not empty. Returns True when loaded."""
+        src = self.saved_setup_source()
+        self._update_load_action()
+        if src is None:
+            self.status("Nothing to load: there was no saved setup %s when the window started, or this session "
+                        "loaded it and has saved its edits since." % os.path.basename(self.setup_path))
+            return False
+        if not self.setup_is_empty():
+            ans = self.ask("Load Saved Setup",
+                           "Replace the current setup by the saved setup %s (modified %s)? The current settings "
+                           "are lost." % (src, _mtime_text(src)),
+                           [("load", "Load Saved Setup"), ("cancel", "Cancel")])
+            if ans != "load":
+                self.status("The saved setup was not loaded.")
+                return False
+        try:
+            s = Setup.load(src)
+        except SetupError as e:
+            self.report_error("cannot load the saved setup", e)
+            return False
+        if src != self.setup_path:                 # the .bak: the setup file again holds the saved setup
+            try:
+                _copy_atomic(src, self.setup_path)
+            except OSError as e:
+                self.report_error("cannot restore %s from %s" % (self.setup_path, src), e)
+                return False
+            self.log("the setup file %s was restored from %s" % (self.setup_path, src))
+        if s.netlist and os.path.abspath(s.netlist) != self.netlist_path:
+            s.warnings.append("the setup was made for %s; using %s" % (s.netlist, self.netlist_path))
+        s.netlist = self.netlist_path
+        self._save_timer.stop()                    # an edit still waiting for its autosave is dropped
+        self._dirty = False
+        self._loading = True
+        try:
+            self.setup = s
+            self._notify("all")
+        finally:
+            self._loading = False
+        # from here on exactly the state of a window started with --restore
+        self._loaded, self._written, self._backup_pending, self._broken_setup = True, False, False, None
+        self._saved_viewer = copy.deepcopy(s.viewer)
+        self._viewer_touched = False
+        v = self.viewer(create=False)
+        if v is not None:
+            v.set_saved_state(self._saved_viewer)
+        for w in s.warnings:
+            self.log("setup: %s" % w)
+        self.log("loaded the saved setup %s" % self.setup_path)
+        self.status("Setup: %s (saved setup loaded)" % self.setup_path)
+        self._update_load_action()
         return True
 
     def flush_save(self):
@@ -716,6 +869,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.panel.summary.setText(line)
         self._update_run_state()
         self._update_state_label()
+        self._viewer_stale = True
         if self.panel.open_after.isChecked():
             self.open_waveforms(after_run=True)
 
@@ -826,6 +980,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             v = WaveViewer(parent=None)
             v.stateChanged.connect(self._viewer_state)
+            v.set_saved_state(self._saved_viewer)       # File > Restore Saved Plots
         except Exception as e:
             import traceback
             self.report_error("the waveform viewer cannot be opened", e, traceback.format_exc())
@@ -844,12 +999,11 @@ class MainWindow(QtWidgets.QMainWindow):
             return None
         try:
             if not self._viewer_output:
-                v.set_output(out, deck.deck_stem(self.netlist_path))
+                v.set_output(out, deck.deck_stem(self.netlist_path))     # no plots: Restore Saved Plots brings them
                 self._viewer_output = True
-                if self.setup.viewer:
-                    v.restore_state(self.setup.viewer)
-            elif after_run:
-                v.reload()
+            elif after_run or self._viewer_stale:
+                v.reload()                 # also for the Waveforms button after a rerun: never show the old results
+            self._viewer_stale = False
             v.set_specs(self.outputs_tab.specs())
             v.show()
             v.raise_()
@@ -869,6 +1023,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.report_error("cannot read the viewer state", e)
             return
         if isinstance(st, dict) and st != self.setup.viewer:
+            if not self._viewer_touched:
+                if not state_has_plots(st):
+                    return                 # opening the viewer is not an edit (and keeps the saved plots on disk)
+                self._viewer_touched = True
             self.setup.viewer = st
             self.changed("viewer")
 
@@ -981,6 +1139,27 @@ class MainWindow(QtWidgets.QMainWindow):
                     return True
             time.sleep(0.01)
         return False
+
+
+def _mtime_text(path):
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path)))
+    except (OSError, TypeError, ValueError):
+        return "unknown"
+
+
+def _copy_atomic(src, dst):
+    """Copy src to dst (bytes and times) through a temporary file in dst's directory and an atomic rename."""
+    tmp = "%s.%d.tmp" % (dst, os.getpid())
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _alive(w):

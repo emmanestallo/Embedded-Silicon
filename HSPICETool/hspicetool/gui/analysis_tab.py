@@ -280,7 +280,8 @@ class AnalysisTab(QtWidgets.QWidget):
 
     def on_setup_changed(self, what):
         if what in ("netlist", "extra", "analyses", "params", "all"):
-            if what == "all":
+            if what == "all":                    # a new setup (Load Saved Setup): no undo into it
+                self._deleted = None
                 self.load()
                 return
             self.refresh_items()

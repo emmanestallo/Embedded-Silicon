@@ -5,7 +5,13 @@ trace table, measurements), status bar with the busy indicator, shortcuts, sessi
 Public API (used by the setup window and `hspice.py --view`):
     v = WaveViewer(); v.open_paths([...]); v.set_output(dir, stem); v.reload(); d = v.state();
     v.restore_state(d); v.set_specs({name: (lo, hi, unit)}); v.stateChanged (debounced)
+    v.set_saved_state(d or None); v.restore_saved_plots()
+
+The viewer starts without plots. The setup window hands it the viewer state of the setup it loaded
+(set_saved_state); File > Restore Saved Plots applies that state. Without one (the standalone viewer,
+`hspice.py --view`) the action is disabled.
 """
+import copy
 import json
 import math
 import os
@@ -24,7 +30,7 @@ from . import style
 from .browser import Browser, COMPLEX_KINDS
 from .loading import Source, TaskRunner, files_signature, BIG_FILE
 from .model import (Session, Trace, MAX_FAMILY_TRACES, MODE_LABELS, analysis_base, graph_title, STEM_KINDS,
-                    NOISE_KINDS, LOGX_KINDS, PN_KINDS, EXTRA_TITLES)
+                    NOISE_KINDS, LOGX_KINDS, PN_KINDS, EXTRA_TITLES, state_has_plots)
 from .plotarea import GraphView, MIME, eng
 from .special import (SpectrumGraphView, EyeGraphView, SmithView, PolarView, HistogramView, MeasuresView, TextView)
 from .style import E
@@ -71,6 +77,7 @@ class WaveViewer(QtWidgets.QMainWindow):
         self._closing = False
         self._last_measure = None
         self.warnings = []
+        self._saved_state = None            # viewer state of the loaded setup (Restore Saved Plots), or None
         self.runner = TaskRunner(self)
         self.runner.busy.connect(self._busy)
         self._build()
@@ -147,8 +154,12 @@ class WaveViewer(QtWidgets.QMainWindow):
         d.setObjectName("dock_" + key)
         d.setWidget(widget)
         self.addDockWidget(area, d)
-        d.visibilityChanged.connect(lambda vis, k=key, me=self: me._panel_changed_safe(k, vis))
+        d._panel_key = key
+        self._watch_panel(d)
         return d
+
+    def _watch_panel(self, d):
+        d.visibilityChanged.connect(lambda vis, k=d._panel_key, me=self: me._panel_changed_safe(k, vis))
 
     def _panel_changed_safe(self, key, vis):
         try:
@@ -270,6 +281,8 @@ class WaveViewer(QtWidgets.QMainWindow):
         f.addSeparator()
         self._act(f, "Save Session…", self.save_session, "Ctrl+S")
         self._act(f, "Load Session…", self.load_session)
+        self.a_restore_saved = self._act(f, "Restore Saved Plots", self.restore_saved_plots)
+        self._update_restore_action()
         f.addSeparator()
         self._act(f, "Close Window", self.close, "Ctrl+W")
 
@@ -422,6 +435,35 @@ class WaveViewer(QtWidgets.QMainWindow):
         self.refresh_measurements()
         self.measures_view.refresh()
         self._changed()
+
+    def set_saved_state(self, d):
+        """The viewer state of the loaded setup (a Session.state() dict), offered by File > Restore Saved Plots; the
+        action is enabled only when the state holds plots (model.state_has_plots). None or {}: nothing to restore."""
+        self._saved_state = copy.deepcopy(d) if state_has_plots(d) else None
+        self._update_restore_action()
+
+    def _update_restore_action(self):
+        a = getattr(self, "a_restore_saved", None)
+        if a is None:
+            return
+        a.setEnabled(self._saved_state is not None)
+        tip = ("Show the graphs, traces, cursors and measurements stored in the setup file when the setup was loaded "
+               "(they replace the current plots)" if self._saved_state is not None else
+               "No saved plots: the setup window has not loaded a setup with plots (Load Saved Setup), or the viewer "
+               "runs alone")
+        a.setToolTip(tip)
+        a.setStatusTip(tip)
+
+    def restore_saved_plots(self):
+        """Apply the saved viewer state (set_saved_state), keeping the current spec limits; False when there is none."""
+        if self._saved_state is None:
+            self.status("No saved plots to restore.")
+            return False
+        d = copy.deepcopy(self._saved_state)
+        d["specs"] = copy.deepcopy(self.session.specs)       # the limits of the current setup, not the stored ones
+        self.restore_state(d)
+        self.status("Saved plots restored: %d graph(s)." % len(self.session.graphs))
+        return True
 
     def set_specs(self, specs):
         """Spec limits {measure: (lo, hi, unit)} (lo/hi None for an open side)."""
@@ -2048,6 +2090,17 @@ class WaveViewer(QtWidgets.QMainWindow):
     # ================================================================== closing
     def showEvent(self, ev):
         super(WaveViewer, self).showEvent(ev)
+        if self._closing:
+            # shown again after Close Window: the setup window keeps this object and shows it with its Waveforms
+            # button. Without this the window stayed in its closing state and ignored Reload, F5, auto-reload
+            # and every state change. The results may have changed while it was closed: read them again.
+            self._closing = False
+            for d in (self.dock_browser, self.dock_runs, self.dock_table, self.dock_meas):
+                self._watch_panel(d)
+            if self.a_auto.isChecked():
+                self.set_auto_reload(True)
+            if self.sources:
+                self.reload()
         if not getattr(self, "_shown_once", False):          # dock sizes apply only once the window is laid out
             self._shown_once = True
             self.resizeDocks([self.dock_table, self.dock_meas], [250, 250], E.Vertical)
