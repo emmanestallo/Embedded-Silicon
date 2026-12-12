@@ -752,7 +752,7 @@ The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a
 
 ## Verification status and limitations
 
-**Tested on synthetic data; four self-check runs against HSPICE.** All 416 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (three runs: main case and `--rf`, twice; `--pn`), as the engineer reported them:
+**Tested on synthetic data; six self-check runs against HSPICE.** All 423 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
 
 | Observed | Consequence |
 |---|---|
@@ -784,6 +784,7 @@ Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for el
 | Setup window and theme | `test_gui_setup`, `test_theme` | 28 |
 | Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 72 |
 | gm/Id link | `test_gmidlink` | 5 |
+| Self-check schematics | `test_schematics` | 7 |
 
 **Waveform reader.** Only ASCII post files are read (`.OPTION POST=2`, the default of the tool). The reader is built on the file layout handled by `read_sw0` in `GMIDTool/gmid_char.py`, which is in use on real HSPICE output (header terminated by `$&%#`, numbers with 2- or 3-digit exponents and touching fields, tables ended by a value above 1e29, outer sweep values at the start of each table, complex AC signals in two columns). The following are the reader's own inferences, to be confirmed on a real run:
 
