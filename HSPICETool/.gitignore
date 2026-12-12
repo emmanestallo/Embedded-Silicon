@@ -1,0 +1,40 @@
+# HSPICETool -- files that must never be committed.
+# Simulation results, listings, decks and the netlists they come from are derived from the PDK
+# (models, corners, device parameters) or from design data: they stay on the engineer's machine.
+# Only the generic, PDK-free examples under examples/ are part of the repository.
+
+# Python by-products
+__pycache__/
+*.pyc
+
+# run directories written by the tool and by the selfcheck
+output/
+hspicetool_selfcheck/
+
+# setups of the engineer's netlists (paths, corners, model sections); the selfcheck example is generated
+# from code (hspicetool/selfcheck.py make_setup) and kept
+*.hspicetool.json
+!examples/rc_check/*.hspicetool.json
+
+# HSPICE results: listing, waveforms, measures, operating points, RF outputs, .PRINT tables
+*.lis
+*.tr[0-9]*
+*.ac[0-9]*
+*.sw[0-9]*
+*.mt[0-9]*
+*.ma[0-9]*
+*.ms[0-9]*
+*.st[0-9]*
+*.ic[0-9]*
+*.pa[0-9]*
+*.hb[0-9]*
+*.pn[0-9]*
+*.print*
+
+# gm/Id lookup tables built from the PDK models
+luts/
+*.npz
+
+# user netlists and decks; the PDK-free examples are kept
+*.sp
+!examples/**/*.sp

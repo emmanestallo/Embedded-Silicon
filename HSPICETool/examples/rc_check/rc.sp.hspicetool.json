@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "netlist": "rc.sp",
+  "simulator": {
+    "command": "hspice",
+    "extra_args": "",
+    "threads": 0,
+    "parallel_jobs": 1
+  },
+  "temp_nominal": 27.0,
+  "models": [],
+  "corners": [
+    {
+      "name": "rnom",
+      "enabled": true,
+      "sections": {},
+      "temps": [
+        27.0,
+        125.0
+      ],
+      "params": {}
+    },
+    {
+      "name": "r2k",
+      "enabled": true,
+      "sections": {},
+      "temps": [
+        27.0,
+        125.0
+      ],
+      "params": {
+        "rval": "2k"
+      }
+    }
+  ],
+  "params": [],
+  "options": {
+    "post": 2,
+    "post_version": 2001,
+    "probe": true,
+    "values": {},
+    "raw_lines": []
+  },
+  "analyses": [
+    {
+      "id": "a1",
+      "type": "OP",
+      "enabled": true,
+      "values": {},
+      "sweep": null
+    },
+    {
+      "id": "a2",
+      "type": "DC",
+      "enabled": true,
+      "values": {
+        "type1": "STEP",
+        "type2": "STEP",
+        "var1": "vin",
+        "start1": "0",
+        "stop1": "1",
+        "step1": "0.1"
+      },
+      "sweep": null
+    },
+    {
+      "id": "a3",
+      "type": "AC",
+      "enabled": true,
+      "values": {
+        "fsweep": "DEC 20 1k 100MEG"
+      },
+      "sweep": null
+    },
+    {
+      "id": "a4",
+      "type": "NOISE",
+      "enabled": true,
+      "values": {
+        "output": "v(out)",
+        "input": "vin"
+      },
+      "sweep": null
+    },
+    {
+      "id": "a5",
+      "type": "TRAN",
+      "enabled": true,
+      "values": {
+        "tstep": "10n",
+        "tstop": "10u"
+      },
+      "sweep": null
+    },
+    {
+      "id": "a6",
+      "type": "TRAN",
+      "enabled": true,
+      "values": {
+        "tstep": "10n",
+        "tstop": "10u"
+      },
+      "sweep": {
+        "kind": "param",
+        "var": "cval",
+        "type": "POI",
+        "start": "",
+        "stop": "",
+        "step": "",
+        "values": "0.5n 1n 2n",
+        "data": "",
+        "count": "",
+        "firstrun": "",
+        "list": ""
+      }
+    }
+  ],
+  "monte": {
+    "seed": "",
+    "sampling": "",
+    "values": {},
+    "split_jobs": 1
+  },
+  "probes": [
+    {
+      "analysis_keyword": "TRAN",
+      "expr": "v(in)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "TRAN",
+      "expr": "v(out)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "TRAN",
+      "expr": "i(vin)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "DC",
+      "expr": "v(in)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "DC",
+      "expr": "v(out)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "DC",
+      "expr": "i(vin)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "AC",
+      "expr": "v(out)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "AC",
+      "expr": "vdb(out)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "AC",
+      "expr": "vp(out)",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "NOISE",
+      "expr": "onoise",
+      "enabled": true
+    },
+    {
+      "analysis_keyword": "NOISE",
+      "expr": "inoise",
+      "enabled": true
+    }
+  ],
+  "measures": [
+    {
+      "name": "trise",
+      "analysis_keyword": "TRAN",
+      "body_text": "TRIG v(out) VAL=0.1 RISE=1 TARG v(out) VAL=0.9 RISE=1",
+      "enabled": true,
+      "spec_min": "",
+      "spec_max": "",
+      "unit": ""
+    },
+    {
+      "name": "vfinal",
+      "analysis_keyword": "TRAN",
+      "body_text": "FIND v(out) AT=9u",
+      "enabled": true,
+      "spec_min": "",
+      "spec_max": "",
+      "unit": ""
+    },
+    {
+      "name": "vfail",
+      "analysis_keyword": "TRAN",
+      "body_text": "WHEN v(out)=2",
+      "enabled": true,
+      "spec_min": "",
+      "spec_max": "",
+      "unit": ""
+    },
+    {
+      "name": "f3db",
+      "analysis_keyword": "AC",
+      "body_text": "WHEN vdb(out)=-3.0103",
+      "enabled": true,
+      "spec_min": "",
+      "spec_max": "",
+      "unit": ""
+    },
+    {
+      "name": "gdc",
+      "analysis_keyword": "AC",
+      "body_text": "FIND vdb(out) AT=1k",
+      "enabled": true,
+      "spec_min": "",
+      "spec_max": "",
+      "unit": ""
+    }
+  ],
+  "extra_lines": "",
+  "strip_netlist_controls": true,
+  "gmid": {},
+  "viewer": {}
+}

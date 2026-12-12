@@ -1,0 +1,513 @@
+"""
+deck.py -- expand a Setup into runs and write one complete HSPICE deck per run (no Qt).
+
+expand_runs(setup)                  -> [RunSpec]: enabled corner x temperature (x Monte chunk)
+build_deck(setup, netlist, run)     -> DeckResult(text, report, problems, notes)
+write_run(setup, netlist, run)      -> path of <netlist dir>/output/<label>/<stem>.sp
+
+Deck layout (each block under a `* ---- <block> ----` comment): title line, .TEMP, model files,
+.PARAM (one definition per name, corner wins; before the body so netlist expressions can use
+them), the rewritten netlist body, extra lines, .OPTION (after everything the user supplies, so
+the tool's options win: the last .OPTION wins [sa p.48]), analyses, .PROBE, .MEASURE, .END.
+Netlist-body and user lines are written as given; only generated lines are wrapped. The same
+setup gives byte-identical decks except for the one `* generated <time>` line (timestamp=False
+drops it).
+"""
+import datetime
+import os
+import re
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import analyses as an
+from .netlist import rewrite_body, wrap_line, MAX_LINE, OWNED_OPTION_KEYS
+from .setup import Corner, atomic_write_text
+
+__all__ = ["RunSpec", "DeckResult", "expand_runs", "monte_plan", "build_deck", "write_run", "run_dir",
+           "deck_stem", "output_root", "temp_label", "safe_name", "owned_option_keys", "param_lines",
+           "model_lines", "merged_params", "param_order_notes"]
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+@dataclass
+class RunSpec:
+    label: str
+    corner_name: str
+    temp: float
+    model_lines: list
+    params: dict                       # the corner's parameters (name -> value text)
+    monte_chunk: tuple = None          # (firstrun, count) or None
+    problems: list = field(default_factory=list)
+
+
+@dataclass
+class DeckResult:
+    text: str
+    report: list                       # netlist.Change entries of the body rewrite
+    problems: list                     # blocking: the deck is not expected to run as intended
+    notes: list = field(default_factory=list)   # non-blocking remarks
+
+
+# ======================================================================== names
+def safe_name(text, fallback="run"):
+    s = re.sub(r"[^A-Za-z0-9_+-]", "_", str(text).strip())
+    return s or fallback
+
+
+def temp_label(t):
+    """27 -> '27', -40 -> 'm40', 27.5 -> '27p5', -0.25 -> 'm0p25'."""
+    t = float(t)
+    s = ("%d" % abs(t)) if t == int(t) else ("%g" % abs(t)).replace(".", "p")
+    return ("m" if t < 0 else "") + safe_name(s, "0")
+
+
+def fmt_temp(t):
+    t = float(t)
+    return "%d" % t if t == int(t) else "%g" % t
+
+
+def deck_stem(netlist_path):
+    return safe_name(Path(str(netlist_path)).stem, "deck")
+
+
+def output_root(netlist_path):
+    return os.path.join(os.path.dirname(os.path.abspath(str(netlist_path))), "output")
+
+
+def run_dir(netlist_path, label, out_root=None):
+    return os.path.join(out_root or output_root(netlist_path), label)
+
+
+# ======================================================================== runs
+def model_lines(setup, corner):
+    """(.LIB/.INCLUDE lines, problems) of the enabled model files for one corner."""
+    lines, probs = [], []
+    secs = corner.sections if corner is not None else {}
+    for m in setup.models:
+        if not m.enabled:
+            continue
+        sec = (secs.get(m.id, "") or "").strip()
+        if sec == "-":
+            continue
+        section = sec or (m.section or "").strip()
+        path = os.path.abspath(m.path) if m.path else ""
+        if not path:
+            probs.append("model file %s has no path" % m.id)
+            continue
+        if "'" in path:
+            probs.append("model file path contains a single quote, which cannot be written in "
+                         ".LIB/.INCLUDE: %s" % path)
+            continue
+        if m.kind == "lib":
+            if not section:
+                probs.append("model library %s needs a section (set a default section or one in corner %s)"
+                             % (path, corner.name if corner is not None else "nominal"))
+                continue
+            lines.append(".LIB '%s' %s" % (path, section))
+        else:
+            if sec:
+                probs.append("corner %s names section %r for %s, which is an .INCLUDE file (no sections)"
+                             % (corner.name, sec, path))
+            lines.append(".INCLUDE '%s'" % path)
+    for mid, sec in secs.items():
+        m = setup.model(mid)
+        if m is None:
+            probs.append("corner %s names a section for model id %r, which does not exist" % (corner.name, mid))
+        elif not m.enabled and (sec or "").strip() not in ("", "-"):
+            probs.append("corner %s names section %r for the disabled model file %s"
+                         % (corner.name, sec, m.path))
+    return lines, probs
+
+
+def _monte_sweeps(setup):
+    out = []
+    for e in setup.analyses:
+        if e.enabled and e.sweep is not None and e.sweep.kind == "monte":
+            out.append((e, e.sweep))
+    return out
+
+
+def monte_plan(setup):
+    """([(first, count), ...] or None, note). Chunks cover samples 1..N exactly once."""
+    k = setup.monte.split_jobs
+    sweeps = _monte_sweeps(setup)
+    if k <= 1 or not sweeps:
+        return None, ""
+    if not all(an.monte_is_plain(s) for _, s in sweeps):
+        return None, ("Monte Carlo not split: split needs plain sample counts (no firstrun, no list) "
+                      "in every Monte Carlo sweep")
+    counts = {int(s.count) for _, s in sweeps}
+    if len(counts) != 1:
+        return None, ("Monte Carlo not split: the Monte Carlo sweeps use different sample counts (%s)"
+                      % ", ".join(str(c) for c in sorted(counts)))
+    n = counts.pop()
+    k = min(k, n)
+    base, extra = divmod(n, k)
+    chunks, first = [], 1
+    for i in range(k):
+        c = base + (1 if i < extra else 0)
+        chunks.append((first, c))
+        first += c
+    return chunks, ""
+
+
+def expand_runs(setup, split_monte=True):
+    """One RunSpec per enabled corner x temperature (no corners: one 'nominal' run)."""
+    corners = [c for c in setup.corners if c.enabled] if setup.corners else [Corner("nominal")]
+    runs, used = [], set()
+    chunks = monte_plan(setup)[0] if split_monte else None
+    for c in corners:
+        temps = list(c.temps) if c.temps else [setup.temp_nominal]
+        lines, probs = model_lines(setup, c)
+        for t in temps:
+            base = "%s_%sC" % (safe_name(c.name, "corner"), temp_label(t))
+            label, n = base, 2
+            while label.lower() in used:
+                label = "%s_%d" % (base, n)
+                n += 1
+            used.add(label.lower())
+            if chunks:
+                for first, cnt in chunks:
+                    lab = "%s__mc%d-%d" % (label, first, first + cnt - 1)
+                    used.add(lab.lower())
+                    runs.append(RunSpec(lab, c.name, float(t), list(lines), OrderedDict(c.params),
+                                        (first, cnt), list(probs)))
+            else:
+                runs.append(RunSpec(label, c.name, float(t), list(lines), OrderedDict(c.params), None,
+                                    list(probs)))
+    return runs
+
+
+# ======================================================================== deck pieces
+def owned_option_keys(setup):
+    keys = list(OWNED_OPTION_KEYS) + [k.lower() for k in setup.options.values]
+    if setup.monte.seed.strip():
+        keys.append("seed")
+    if setup.monte.sampling.strip():
+        keys.append("sampling_method")
+    keys += [k.lower() for k in setup.monte.values]
+    return sorted(set(keys))
+
+
+def _opt(k, v):
+    v = (v or "").strip()
+    return k if v == "" else "%s=%s" % (k, v)
+
+
+def option_tokens(setup):
+    o = setup.options
+    toks = ["POST=%d" % o.post, "POST_VERSION=%d" % o.post_version]
+    if o.probe:
+        toks.append("PROBE=1")
+    toks += [_opt(k, v) for k, v in o.values.items()]
+    if setup.monte.seed.strip():
+        toks.append(_opt("SEED", setup.monte.seed))
+    if setup.monte.sampling.strip():
+        toks.append(_opt("SAMPLING_METHOD", setup.monte.sampling))
+    toks += [_opt(k, v) for k, v in setup.monte.values.items()]
+    return toks
+
+
+def _param_value(text):
+    """(value text for .PARAM, problem or None)."""
+    v = (text or "").strip()
+    if not v:
+        return v, "empty value"
+    if (len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"") or (v[0] == "{" and v[-1] == "}"):
+        return v, None
+    if "µ" in v or "μ" in v:
+        return v, "%r: write u instead of µ for micro" % v
+    if re.match(r"^[+-]?(\d|\.\d)", v):                    # looks like a number: must be a valid one
+        prob = an.number_problem(v)
+        if prob is None:
+            return v, None
+        if re.match(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?[A-Za-z]*$", v):
+            return v, prob                                 # a malformed number, not an expression
+    if _IDENT.match(v) or re.match(r"^\w+\(.*\)$", v):         # parameter name or function call
+        return v, None
+    if "'" in v:
+        return v, "value contains a quote; write it as a quoted expression"
+    return "'%s'" % v, None
+
+
+def merged_params(setup, run, exclude=()):
+    """[(name, value text, origin, replaced global value or None)]: one entry per name.
+
+    Global design variables in their order, the corner's value replacing a global one in place
+    (corner wins), then the corner-only names in the corner's order. Names in `exclude` are left out.
+    """
+    ex = {e.lower() for e in exclude}
+    corner = OrderedDict((k.strip(), v) for k, v in run.params.items() if k.strip())
+    cmap = {k.lower(): (k, v) for k, v in corner.items()}
+    out, seen = [], set()
+    for p in setup.params:
+        k = p.name.strip()
+        if not p.enabled or not k or k.lower() in ex or k.lower() in seen:
+            continue
+        seen.add(k.lower())
+        if k.lower() in cmap:
+            out.append((k, cmap[k.lower()][1], "corner", p.value_text.strip()))
+        else:
+            out.append((k, p.value_text, "global", None))
+    for k, v in corner.items():
+        if k.lower() in ex or k.lower() in seen:
+            continue
+        seen.add(k.lower())
+        out.append((k, v, "corner", None))
+    return out
+
+
+def param_lines(setup, run, exclude=()):
+    """(.PARAM lines, problems, names defined): exactly one definition per name, corner wins."""
+    lines, probs, names = [], [], []
+    seen = set()
+    for p in setup.params:
+        k = p.name.strip()
+        if p.enabled and k:
+            if not _IDENT.match(k):
+                probs.append("parameter name %r is not a valid identifier" % p.name)
+            if k.lower() in seen:
+                probs.append("parameter %s is defined twice in the design variables (the first is used)" % k)
+            seen.add(k.lower())
+    for k in run.params:
+        if k.strip() and not _IDENT.match(k.strip()):
+            probs.append("corner %s: parameter name %r is not a valid identifier" % (run.corner_name, k))
+    for name, value, origin, replaced in merged_params(setup, run, exclude):
+        names.append(name)
+        val, err = _param_value(value)
+        if err:
+            probs.append("%sparameter %s: %s" % ("corner %s: " % run.corner_name if origin == "corner" else "",
+                                                  name, err))
+        if replaced is not None:
+            lines.append("* %s: corner value replaces %s" % (name, replaced))
+        lines.append(".PARAM %s=%s" % (name, val))
+    return lines, probs, names
+
+
+_REF = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(?!\s*\()")
+
+
+def param_order_notes(setup, run, netlist, exclude=()):
+    """Notes for tool parameters whose value uses a name defined only later, in the netlist body."""
+    notes = []
+    defined = set()
+    for name, value, origin, _ in merged_params(setup, run, exclude):
+        text = value.strip()
+        for ref in _REF.findall(text.strip("'\"{}")):
+            r = ref.lower()
+            if r not in defined and r != name.lower() and r in netlist.params:
+                pd = netlist.params[r]
+                notes.append("parameter %s=%s uses %s, which is defined only in the netlist (%s:%d) after the "
+                             "parameters block: HSPICE needs a parameter defined before it is used in another "
+                             "[sa p.49]; add %s to the design variables before %s"
+                             % (name, text, pd.name, os.path.basename(pd.file), pd.line, pd.name, name))
+        defined.add(name.lower())
+    return notes
+
+
+def _block(out, name):
+    out.append(("* ---- %s ----" % name, False))
+
+
+def _extra_problem(line):
+    """Problem text for an extra line that would end or split the deck, else None."""
+    s = line.lstrip()
+    if s.startswith("+") or s.startswith("*"):
+        return None
+    if re.match(r"(?i)^\.end(\s|$)", s):
+        return "extra lines contain .END; remove it (the deck writer adds the only .END, and HSPICE ignores " \
+               "everything after the first one)"
+    if re.match(r"(?i)^\.alter(\s|$)", s):
+        return "extra lines contain .ALTER; use corners instead"
+    return None
+
+
+# ======================================================================== deck
+def build_deck(setup, netlist, run, timestamp=True):
+    """Deck text of one run. Block order: title, .TEMP, model files, .PARAM, netlist body, extra lines,
+    .OPTION (last, so the tool's options win over any in the body or the model files [sa p.48]),
+    analyses, .PROBE, .MEASURE, .END. Netlist-body and user lines are written as given; only
+    lines the tool generates are wrapped."""
+    problems = list(run.problems)
+    notes = []
+    out = []                                  # (line, wrappable)
+    title = (netlist.title or "").strip().lstrip("*").strip() or os.path.basename(netlist.path)
+    out.append(("* %s | HSPICETool %s" % (title, run.label), False))
+    if timestamp:
+        out.append(("* generated %s" % datetime.datetime.now().replace(microsecond=0).isoformat(), False))
+    out.append(("* netlist: %s" % netlist.path, False))
+    out.append(("* corner %s, temperature %s C%s" % (run.corner_name, fmt_temp(run.temp),
+                (", Monte Carlo samples %d-%d" % (run.monte_chunk[0], sum(run.monte_chunk) - 1))
+                if run.monte_chunk else ""), False))
+
+    _block(out, "temperature")
+    out.append((".TEMP %s" % fmt_temp(run.temp), True))
+
+    _block(out, "model files")
+    out += [(l, True) for l in run.model_lines] if run.model_lines else [("* (none)", False)]
+    for m in setup.models:
+        sec = (setup_corner_section(setup, run, m.id))
+        if m.enabled and sec != "-" and m.path:
+            if not os.path.isfile(m.path):
+                problems.append("model file not found: %s" % m.path)
+            if len(os.path.abspath(m.path)) > 256:
+                notes.append("model file path longer than 256 characters (cmdref limit for .LIB/.INCLUDE): %s"
+                             % m.path)
+
+    plines, pprobs, pnames = param_lines(setup, run)
+    problems += pprobs
+    notes += param_order_notes(setup, run, netlist)
+    _block(out, "parameters")
+    out += [(l, not l.startswith("*")) for l in plines] if plines else [("* (none)", False)]
+
+    _block(out, "netlist %s" % os.path.basename(netlist.path))
+    body, report = rewrite_body(netlist, strip=setup.strip_netlist_controls, drop_params=pnames,
+                                base_dir=netlist.dir, option_keys=owned_option_keys(setup))
+    problems += [str(c) for c in report if c.action == "error"]
+    notes += [str(c) for c in report if c.action == "note"]
+    out += [(l, False) for l in body.rstrip("\n").split("\n")] if body else []
+    if not setup.strip_netlist_controls and any(st.keyword in ("." + k for k in ("option", "options", "opt"))
+                                                for st in netlist.statements):
+        notes.append("netlist controls are not stripped: the .OPTION statements of the netlist stay in "
+                     "place, but the tool's .OPTION line comes later and wins for the keys it sets")
+
+    _block(out, "extra lines")
+    extra = [ln.rstrip() for ln in setup.extra_lines.splitlines()]
+    while extra and not extra[-1]:
+        extra.pop()
+    for ln in extra:
+        prob = _extra_problem(ln)
+        if prob:
+            problems.append(prob)
+            out.append(("*HSPICETool* " + ln, False))
+        else:
+            out.append((ln, False))
+
+    _block(out, "options")
+    out.append((".OPTION " + " ".join(option_tokens(setup)), True))
+    for ln in setup.options.raw_lines:
+        if ln.strip():
+            out.append((ln.rstrip(), False))
+
+    _block(out, "analyses")
+    enabled = [e for e in setup.analyses if e.enabled]
+    if not enabled:
+        problems.append("no enabled analysis")
+    ctx = an.Context(setup.analyses, netlist, setup.extra_lines, run.monte_chunk,
+                     tuple(p.name for p in setup.params if p.enabled) + tuple(run.params))
+    for i, e in enumerate(enabled, 1):
+        try:
+            d = an.get(e.type)
+        except KeyError as exc:
+            problems.append(str(exc.args[0]))
+            continue
+        same = [x for x in enabled if x.type.upper() == d.key]
+        tag = d.key + (" #%d" % (same.index(e) + 1) if len(same) > 1 else "")
+        problems += ["%s: %s" % (tag, m) for m in an.validate(e, ctx)]
+        notes += ["%s: %s" % (tag, m) for m in an.notes(e, ctx)]
+        out += [(l, True) for l in an.emit(e, ctx)]
+    types = {e.type.upper() for e in enabled}
+    if types.intersection(an.LIN_KEYS):
+        types.add("AC")                       # .LIN writes its own .AC when there is no AC entry
+
+    _block(out, "probes")
+    groups = OrderedDict()
+    for p in setup.probes:
+        if not p.enabled or not p.expr.strip():
+            continue
+        kw = p.analysis_keyword.strip().upper()
+        groups.setdefault(kw, []).append(" ".join(p.expr.split()))
+    for kw, exprs in groups.items():
+        prov = an.PROBE_KEYWORDS.get(kw)
+        if prov is None:
+            problems.append(".PROBE %s: unknown analysis keyword" % kw)
+        elif not prov & types:
+            problems.append(".PROBE %s: no enabled analysis produces it (needs %s)"
+                            % (kw, " or ".join(sorted(prov))))
+        out.append((".PROBE %s %s" % (kw, " ".join(exprs)), True))
+
+    _block(out, "measures")
+    seen = {}
+    for m in setup.measures:
+        if not m.enabled:
+            continue
+        kw = m.analysis_keyword.strip().upper()
+        name = m.name.strip()
+        if not _IDENT.match(name):
+            problems.append(".MEASURE name %r is not a valid name" % m.name)
+        if name.lower() in seen:
+            problems.append("duplicate .MEASURE name %s (names are case-insensitive)" % name)
+        seen[name.lower()] = True
+        if len(name) > 16:
+            notes.append(".MEASURE %s: name longer than 16 characters (cmdref p.186 gives 16 as the limit)" % name)
+        prov = an.MEASURE_KEYWORDS.get(kw)
+        if prov is None:
+            problems.append(".MEASURE %s: unknown analysis keyword %r" % (name, kw))
+        elif not prov & types:
+            problems.append(".MEASURE %s %s: no enabled analysis for it (needs %s)"
+                            % (kw, name, " or ".join(sorted(prov))))
+        body = " ".join(m.body_text.split())
+        if not body:
+            problems.append(".MEASURE %s: empty body" % name)
+        out.append((".MEASURE %s %s %s" % (kw, name, body), True))
+
+    out.append((".END", False))
+
+    final = []
+    for ln, wrappable in out:
+        if not wrappable:
+            final.append(ln)
+            continue
+        w = wrap_line(ln)
+        if any(len(x) > MAX_LINE for x in w):
+            notes.append("a token longer than %d characters could not be wrapped: %s..." % (MAX_LINE, ln[:60]))
+        final += w
+    note = monte_plan(setup)[1]
+    if note:
+        notes.append(note)
+    notes += an.rf_notes(setup.analyses, [p.expr for p in setup.probes if p.enabled], netlist)
+    return DeckResult("\n".join(final) + "\n", report, problems, notes)
+
+
+def setup_corner_section(setup, run, model_id):
+    for c in setup.corners:
+        if c.name == run.corner_name:
+            return (c.sections.get(model_id, "") or "").strip()
+    return ""
+
+
+# ======================================================================== write
+def _remove_previous(dirpath, stem):
+    """Delete only the files <stem>.<suffix> directly in dirpath. Returns the removed names."""
+    removed = []
+    prefix = stem + "."
+    with os.scandir(dirpath) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    for e in entries:
+        if e.name.startswith(prefix) and len(e.name) > len(prefix) and \
+                (e.is_symlink() or e.is_file(follow_symlinks=False)):
+            os.unlink(e.path)
+            removed.append(e.name)
+    return removed
+
+
+def write_run(setup, netlist, run, out_root=None, deck=None, timestamp=True):
+    """Write the deck of one run to <out_root>/<label>/<stem>.sp (out_root default <netlist dir>/output).
+
+    The previous result files of this run (<stem>.* in that directory, nothing else, not
+    recursive) are removed first. Returns the deck path (pathlib.Path).
+    """
+    if deck is None:
+        deck = build_deck(setup, netlist, run, timestamp=timestamp)
+    label = run.label
+    if not re.match(r"^[A-Za-z0-9_+-]+$", label):
+        raise ValueError("run label %r is not filesystem-safe" % label)
+    d = run_dir(netlist.path, label, out_root)
+    os.makedirs(d, exist_ok=True)
+    stem = deck_stem(netlist.path)
+    _remove_previous(d, stem)
+    path = os.path.join(d, stem + ".sp")
+    atomic_write_text(path, deck.text)
+    return Path(path)
