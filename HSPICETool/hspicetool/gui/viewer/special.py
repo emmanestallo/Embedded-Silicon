@@ -16,6 +16,7 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from ...units import parse_eng
+from ...results.dataset import WaveError
 from . import compute as C
 from . import style
 from .loading import read_text_preview
@@ -239,6 +240,7 @@ class _RfView(QtWidgets.QWidget):
         self.pw.scene().sigMouseMoved.connect(self._moved)
         self.pw.scene().sigMouseClicked.connect(self._clicked)
         self.noise_info = None              # (level_db, F_i, centre, radius) of the drawn noise circles
+        self.noise_problem = None           # why the noise circles cannot be drawn (stored forms), or None
         self.mouse_x = None
         style.subscribe(self.restyle)
         self.render()
@@ -332,8 +334,11 @@ class _RfView(QtWidgets.QWidget):
         self._update_header()
 
     def noise_data(self):
-        """(fmin, rn = Rn/z0, gopt, f, member label) of graph.params['noise'] at its frequency and member, or None.
-        Values are interpolated linearly in frequency within the member (real and imaginary parts of Γopt)."""
+        """(fmin, rn = Rn/z0, gopt, f, member label) of graph.params['noise'] at its frequency and member, or None
+        (then self.noise_problem says why when the stored forms do not give the values). Values from
+        compute.noise_params: either stored form of the .LIN outputs, interpolated linearly in frequency within
+        the member (real and imaginary parts of Γopt)."""
+        self.noise_problem = None
         nz = self.graph.params.get("noise")
         if not nz:
             return None
@@ -346,19 +351,11 @@ class _RfView(QtWidgets.QWidget):
         m = int(nz.get("member", 0))
         if not 0 <= m < tab.n_members():
             return None
-        f = float(nz.get("freq", 0.0))
-        vals = []
-        for role in ("nfmin", "rn", "gamma_opt"):
-            w = tab.wave(names[role], m)
-            y = np.asarray(w.y)
-            if w.x.size == 1:
-                vals.append(y[0])
-            else:
-                v = np.interp(f, w.x, y.real) + (1j * np.interp(f, w.x, y.imag) if np.iscomplexobj(y) else 0.0)
-                vals.append(v)
-        x = tab.x(m)
-        f = float(x[0]) if x.size == 1 else f
-        fmin, rn_ohm, gopt = float(np.real(vals[0])), float(np.real(vals[1])), complex(vals[2])
+        try:
+            fmin, rn_ohm, gopt, f = C.noise_params(tab, m, float(nz.get("freq", 0.0)))
+        except WaveError as e:
+            self.noise_problem = str(e)
+            return None
         return fmin, rn_ohm / self.z0(), gopt, f, tab.member_label(m)
 
     def _noise_circles(self):
@@ -472,6 +469,8 @@ class _RfView(QtWidgets.QWidget):
             f = self.host.session.cursor(self.graph.xkey, which)
             if f is not None:
                 parts.append("%s %s" % (which, eng(f, "Hz", 6)))
+        if getattr(self, "noise_problem", None):
+            parts.append("Noise circles not drawn: %s" % self.noise_problem)
         self.header.setText("   ".join(parts) or "Hover a curve for its readout; cursors A/B of the frequency "
                                                   "graphs show as markers")
 

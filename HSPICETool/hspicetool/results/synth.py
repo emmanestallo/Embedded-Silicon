@@ -10,7 +10,10 @@ write_post     ASCII waveform file in the layout GMIDTool/gmid_char.py::read_sw0
                table starts with its sweep value(s) and ends with 0.1000000E+31 (1e30); complex signals
                take two columns (real, imaginary). With record=N the header is instead one character
                stream cut into N-character lines, so a name can straddle a line break (the tool's model
-               of the first server run's .ac0 header, not a copy of a real header).
+               of the first server run's .ac0 header, not a copy of a real header). With counts=(...) the
+               header starts with six 4-digit fields without separators, followed directly by the title.
+lin_noise_signals  names and columns of the .LIN noisecalc=1 outputs in the guide form or the observed form
+               (see there); write_lin_noise_post writes them as a swept .ac# file.
 write_measure  measure file (.mt#/.ms#/.ma#): `$DATA1` line, `.TITLE` line, names and rows in 16-character
                fields, 4 per line, rows wrapped; `failed` for a failed measure; several sections allowed.
 write_lis      listing with the pieces the lis scanner looks for (status: concluded, error, warning,
@@ -24,7 +27,7 @@ import os
 import numpy as np
 
 __all__ = ["format_value", "write_post", "write_measure", "write_lis", "write_deck", "demo_run", "demo_output",
-           "quantize"]
+           "quantize", "lin_noise_signals", "write_lin_noise_post", "LIN_NOISE_FORMS", "OBSERVED_PHASE_WORD"]
 
 
 def format_value(v, digits=7):
@@ -62,11 +65,30 @@ def _atomic_write(path, text, mode="w"):
     os.replace(tmp, path)
 
 
-def _record_header(title, codes, toks, record, straddle):
+def _code_tokens(codes, toks):
+    """Integer tokens before the names: True -> '1' per name, False/None -> none, a sequence -> as given."""
+    if codes is True:
+        return ["1"] * len(toks)
+    if not codes:
+        return []
+    return ["%d" % int(c) for c in codes]
+
+
+def _counts_text(counts):
+    c = [int(x) for x in counts]
+    if len(c) != 6 or not all(0 <= x <= 9999 for x in c):
+        raise ValueError("write_post: counts must be six integers 0..9999, got %r" % (counts,))
+    return "".join("%04d" % x for x in c)
+
+
+def _record_header(title, codes, toks, record, straddle, counts=None):
     """Header lines as one character stream (title, integer codes, names, terminator separated by one
     blank) cut into lines of `record` characters; the last line holds the rest. straddle = (token, k):
-    blanks are added before that token so that a line break falls after its first k characters."""
-    words = ["*"] + title.split() + (["1"] * len(toks) if codes else []) + list(toks) + ["$&%#"]
+    blanks are added before that token so that a line break falls after its first k characters. counts: the
+    six 4-digit fields written first, followed directly by the title (no '*')."""
+    tw = title.split() or [""]
+    head = ([_counts_text(counts) + tw[0]] + tw[1:]) if counts is not None else (["*"] + title.split())
+    words = head + _code_tokens(codes, toks) + list(toks) + ["$&%#"]
     if straddle is not None:
         tok, k = straddle if isinstance(straddle, (tuple, list)) else (straddle, len(straddle) - 2)
         if tok not in words:
@@ -87,14 +109,15 @@ def _record_header(title, codes, toks, record, straddle):
 
 
 def write_post(path, xname, names, tables, sweep_names=(), digits=7, per_line=6, sep="",
-               title="HSPICETool synthetic data", codes=True, record=None, straddle=None):
+               title="HSPICETool synthetic data", codes=True, record=None, straddle=None, counts=None):
     """Write an ASCII post file.
 
     names       signal names in file order (as stored, e.g. 'v(out' or 'onoise')
     tables      list of (sweep, x, columns): sweep = tuple of len(sweep_names) values (or ()), x array,
                 columns {name: array}; a complex array is written as two columns (real, imaginary)
     per_line    numbers per line; sep the text between numbers on a line ('' = packed)
-    codes       write integer tokens before the names (ignored by the readers)
+    codes       integer tokens before the names (the reader takes the names after the last of them): True one
+                '1' per header name, False none, or a sequence of integers written as given
     record      None: free-form header (title lines, a line of codes, names wrapped at whole names, `$&%#`
                 on its own line). An int (e.g. 80): the header is written as one character stream -- title,
                 codes, names and the terminator separated by single blanks -- cut into lines of `record`
@@ -105,19 +128,25 @@ def write_post(path, xname, names, tables, sweep_names=(), digits=7, per_line=6,
     straddle    with record: a header token (a name, or '$&%#') that must be cut by a line break, either
                 the token (cut before its last 2 characters, 'inoise(m' + 'ag') or (token, k) to cut it
                 after k characters. Blanks are added before the token to place the cut.
+    counts      None, or six integers written as 4-digit fields without separators at the very start of the
+                header, followed directly by the title (the layout the engineer described for the server's .ac0
+                of the nf case, postfile O4/C1: independent, probes, sweeps, 0, 0, post version).
     Returns the number of tables written.
     """
     names = list(names)
     sweep_names = list(sweep_names)
     toks = [xname] + names + sweep_names
     if record is not None:
-        out = _record_header(title, codes, toks, int(record), straddle)
+        out = _record_header(title, codes, toks, int(record), straddle, counts)
     else:
         if straddle is not None:
             raise ValueError("write_post: straddle needs record")
-        out = ["* %s" % title, "* written by hspicetool.results.synth"]
-        if codes:
+        out = [(_counts_text(counts) + title) if counts is not None else "* %s" % title,
+               "* written by hspicetool.results.synth"]
+        if codes is True:
             out.append(" ".join(["%8d" % 1] * (1 + len(names))))
+        elif codes:
+            out.append(" ".join("%8s" % t for t in _code_tokens(codes, toks)))
         line = ""
         for t in toks:
             if line and len(line) + 1 + len(t) > 72:
@@ -152,6 +181,70 @@ def write_post(path, xname, names, tables, sweep_names=(), digits=7, per_line=6,
             out.append(sep.join(fields[i:i + per_line]))
     _atomic_write(path, "\n".join(out) + "\n")
     return len(tables)
+
+
+# ------------------------------------------------------------------------- .LIN noisecalc=1 outputs
+LIN_NOISE_FORMS = ("guide", "observed")
+# The word written after `gamma_op(` for a phase request is NOT observed: this is the tool's assumption (any word
+# starting with 'ph', and p, pd, is read as a phase in degrees by linparams.type_class).
+OBSERVED_PHASE_WORD = "phase"
+
+
+def lin_noise_signals(values, form="observed", phase=True, phase_word=OBSERVED_PHASE_WORD):
+    """(names, columns) of the .LIN noisecalc=1 outputs of the default probes in one of two forms.
+
+    values  {name: array} of the physical data in canonical form: nfmin, nf, g_as power ratios; rn in ohms;
+            gamma_opt, s21, s11, s22 complex; k_stability_factor. The caller computes them (closed forms).
+    form    'guide': the form of the 2008 user guide and of the tool's tests so far -- plain names, nfmin nf g_as
+            as power ratios, gamma_opt complex (two columns), s21(db s11(db s22(db = 20*log10|S|.
+            'observed': the form the engineer's server wrote (postfile O4, HSPICE 2020 or newer): base names cut
+            to 8 characters, a type word after an unclosed parenthesis, one real column each -- nfmin(db nf(db in
+            dB (10*log10), rn(mag in ohms, gamma_op(mag = |Gamma_opt|, g_as(mag a linear ratio, s21(db s11(db
+            s22(db, k_stabil(mag. Observed facts: the names, the cut, the unclosed parenthesis, dB for nf/nfmin,
+            one column per signal. phase=True adds the phase of Gamma_opt in degrees as `gamma_op(<phase_word>`
+            after the magnitude (what `.PROBE AC gamma_opt(m) gamma_opt(p)` is meant to give): the name written
+            for the phase is the tool's ASSUMPTION, not observed.
+    """
+    v = dict((k, np.asarray(a)) for k, a in values.items())
+    db20 = lambda a: 20.0 * np.log10(np.abs(a))
+    if form == "guide":
+        names = ["nfmin", "nf", "rn", "gamma_opt", "g_as", "s21(db", "s11(db", "s22(db", "k_stability_factor"]
+        cols = {"nfmin": v["nfmin"], "nf": v["nf"], "rn": v["rn"], "gamma_opt": v["gamma_opt"].astype(complex),
+                "g_as": v["g_as"], "s21(db": db20(v["s21"]), "s11(db": db20(v["s11"]), "s22(db": db20(v["s22"]),
+                "k_stability_factor": v["k_stability_factor"]}
+        return names, cols
+    if form != "observed":
+        raise ValueError("lin_noise_signals: form must be one of %s" % ", ".join(LIN_NOISE_FORMS))
+    ph = "gamma_op(%s" % phase_word
+    names = ["nfmin(db", "nf(db", "rn(mag", "gamma_op(mag"] + ([ph] if phase else []) + \
+        ["g_as(mag", "s21(db", "s11(db", "s22(db", "k_stabil(mag"]
+    g = v["gamma_opt"].astype(complex)
+    cols = {"nfmin(db": 10.0 * np.log10(v["nfmin"]), "nf(db": 10.0 * np.log10(v["nf"]), "rn(mag": v["rn"],
+            "gamma_op(mag": np.abs(g), ph: np.degrees(np.angle(g)), "g_as(mag": v["g_as"],
+            "s21(db": db20(v["s21"]), "s11(db": db20(v["s11"]), "s22(db": db20(v["s22"]),
+            "k_stabil(mag": v["k_stability_factor"]}
+    return names, dict((n, cols[n]) for n in names)
+
+
+def write_lin_noise_post(path, sweep_name, sweep_values, freqs, members, form="observed", phase=True,
+                         phase_word=OBSERVED_PHASE_WORD, title="HSPICETool synthetic .LIN noisecalc=1 data"):
+    """A swept .ac# of .AC ... SWEEP <sweep_name> with .LIN noisecalc=1: members = [values dict per sweep value]
+    (lin_noise_signals). The observed form also has the header layout described for the server's file (O4):
+    the six count fields (1, signals, 1, 0, 0, 2001) glued to the title, the number of members and one integer
+    type code per column name (HERTZ and the signals, none for the sweep name), header lines of 80 characters,
+    13-character numbers 6 per line. The guide form uses the free-form header of write_post. Returns the names."""
+    freqs = np.asarray(freqs, dtype=float)
+    tables, names = [], None
+    for sv, vals in zip(sweep_values, members):
+        names, cols = lin_noise_signals(vals, form, phase, phase_word)
+        tables.append(((sv,), freqs, cols))
+    if form == "observed":
+        write_post(path, "HERTZ", names, tables, sweep_names=[sweep_name], title=title,
+                   codes=[len(tables)] + [1] * (1 + len(names)), record=80,
+                   counts=(1, len(names), 1, 0, 0, 2001))
+    else:
+        write_post(path, "HERTZ", names, tables, sweep_names=[sweep_name], title=title)
+    return names
 
 
 def _mfield(v, fmt):

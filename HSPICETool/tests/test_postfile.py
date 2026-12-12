@@ -619,6 +619,117 @@ class PostFileTest(unittest.TestCase):
         self.assertEqual(unit_of("nf", "pn"), "dB")
         self.assertEqual(unit_of("nf", "ac"), "")
 
+    # ------------------------------------------------------------------ O4: .LIN outputs as the server wrote them
+    OBSERVED_NAMES = ("HERTZ nfmin(db nf(db rn(mag gamma_op(mag g_as(mag s21(db s11(db s22(db k_stabil(mag "
+                      "rser").split()
+
+    def observed_nf(self, name="nf_lin.ac0", phase=False, **kw):
+        """The nf case's .ac0 in the observed form (postfile O4), values from the self-check's closed forms."""
+        from hspicetool import selfcheck as SC
+        members = []
+        for r in SC.NF_RSER:
+            fmin, zopt = SC.passive_fmin(r, SC.NF_RSHUNT, 300.15)
+            members.append(dict((k, np.array([v])) for k, v in (
+                ("nfmin", fmin), ("nf", float(SC.passive_noise_factor(50.0, r, SC.NF_RSHUNT, 300.15))),
+                ("rn", 20.0 + r), ("gamma_opt", complex((zopt - 50.0) / (zopt + 50.0))),
+                ("g_as", float(SC.passive_available_gain(50.0, r, SC.NF_RSHUNT))), ("s21", 0.5 + 0.1j),
+                ("s11", -0.3 + 0.0j), ("s22", 0.2 - 0.1j), ("k_stability_factor", 2.0 + r / 50.0))))
+        p = self.path(name)
+        if kw:
+            names, tables = None, []
+            for r, m in zip(SC.NF_RSER, members):
+                names, cols = synth.lin_noise_signals(m, "observed", phase)
+                tables.append(((r,), np.array([1e6]), cols))
+            synth.write_post(p, "HERTZ", names, tables, sweep_names=["rser"], **kw)
+        else:
+            synth.write_lin_noise_post(p, "rser", SC.NF_RSER, [1e6], members, phase=phase)
+        return p, members
+
+    def test_observed_lin_noise_ac0(self):
+        """O4: the exact observed header (10 tables of 11 values, every signal one real column) opens with the deck
+        hint (x hertz, 1 sweep value) and without it (then the header count fields decide, C3)."""
+        p, members = self.observed_nf()
+        with open(p) as fh:
+            head = fh.read().split("$&%#")[0]
+        self.assertTrue(head.startswith("000100090001000000002001HSPICETool"))
+        self.assertEqual(set(len(ln) for ln in head.split("\n")[:-1]), {80})
+        for kw in ({"kind": "ac", "xname": "hertz", "n_sweep": 1}, {}):
+            tab = open_post(p, **kw)[0]
+            self.assertEqual([tab.xname] + tab.names + [tab.sweep_name], self.OBSERVED_NAMES)
+            self.assertEqual((tab.n_members(), tab.info["ncols"], tab.info["n_sweep"]), (10, 10, 1))
+            self.assertEqual(tab.info["complex"], [])
+            self.assertEqual(tab.info["n_tables"], 10)
+            self.assertEqual(tab.info["header_counts"]["fields"], [1, 9, 1, 0, 0, 2001])
+            self.assertTrue(tab.info["header_counts"]["matches_names"])
+            for k, m in enumerate(members):
+                self.assertEqual(tab.x(k).size, 1)
+                np.testing.assert_allclose(tab.wave("nf(db", k).y, 10 * np.log10(m["nf"]), rtol=1e-6)
+                np.testing.assert_allclose(tab.wave("gamma_op(mag", k).y, np.abs(m["gamma_opt"]), rtol=1e-6)
+                np.testing.assert_allclose(tab.wave("k_stabil(mag", k).y, m["k_stability_factor"], rtol=1e-6)
+                self.assertFalse(any(tab.wave(n, k).is_complex for n in tab.names))
+            self.assertEqual([round(v, 6) for v in tab.sweep_values], [10.0 * k for k in range(1, 11)])
+            self.assertEqual((tab.units["nf(db"], tab.units["nfmin(db"], tab.units["s21(db"], tab.units["rn(mag"]),
+                             ("dB", "dB", "dB", ""))
+        self.assertEqual(open_post(p, kind="ac", xname="hertz", n_sweep=1)[0].warnings, [])
+        inf = open_post(p)[0].warnings
+        self.assertEqual(len(inf), 1, inf)
+        self.assertIn("the header count fields give 1 sweep value(s)", inf[0])
+
+    def test_typed_column_rule_limits(self):
+        """O4 rule only for known scalar/.LIN bases: v(mag (a node called mag) and a plain gamma_opt stay complex;
+        an unknown type word gives one real column and a warning naming it; a phase gets deg."""
+        f = np.array([1e6, 2e6, 3e6])
+        cols = {"v(mag": (1 + 2j) * f / 1e6, "gamma_opt": (0.1 - 0.2j) * np.ones(3), "gamma_op(xyz": np.ones(3),
+                "gamma_op(phase": 30.0 * np.ones(3), "k_stabil(m)": 2 * np.ones(3)}
+        p = self.path("rules.ac0")
+        synth.write_post(p, "HERTZ", list(cols), [((), f, cols)])
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=0)[0]
+        self.assertEqual(tab.info["complex"], ["v(mag", "gamma_opt"])
+        self.assertEqual(tab.info["ncols"], 1 + 2 + 2 + 1 + 1 + 1)
+        np.testing.assert_allclose(tab.wave("v(mag)").y, cols["v(mag"], rtol=1e-6)
+        np.testing.assert_allclose(tab.wave("gamma_op(xyz").y, 1.0)
+        warn = [w for w in tab.warnings if "gamma_op(xyz" in w]
+        self.assertEqual(len(warn), 1, tab.warnings)
+        self.assertIn("type word 'xyz'", warn[0])
+        self.assertEqual(tab.units["gamma_op(phase"], "deg")
+        self.assertIsNone(tab.resolve("gamma_opt(m)"))                    # gamma_op(xyz is not a magnitude
+
+    def test_typed_name_aliases(self):
+        """N5: typed names found by their full canonical spellings; a plain request only with one typed form."""
+        p, _ = self.observed_nf()
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=1)[0]
+        for req, st in (("gamma_opt(mag)", "gamma_op(mag"), ("gamma_opt(m)", "gamma_op(mag"),
+                        ("GAMMA_OPT(M", "gamma_op(mag"), ("k_stability_factor(mag)", "k_stabil(mag"),
+                        ("k_stability_factor(m)", "k_stabil(mag"), ("nfmin(db)", "nfmin(db"), ("nfmin", "nfmin(db"),
+                        ("k_stability_factor", "k_stabil(mag"), ("gamma_opt", "gamma_op(mag"), ("rn", "rn(mag")):
+            self.assertEqual(tab.resolve(req), st, req)
+        q, _ = self.observed_nf("nf_phase.ac0", phase=True)
+        tab = open_post(q, kind="ac", xname="hertz", n_sweep=1)[0]
+        self.assertEqual(tab.resolve("gamma_opt(p)"), "gamma_op(phase")
+        self.assertEqual(tab.resolve("gamma_opt(m)"), "gamma_op(mag")
+        self.assertIsNone(tab.resolve("gamma_opt"))                         # two typed forms: ambiguous
+        self.assertEqual(tab.resolve("nfmin"), "nfmin(db")
+
+    def test_header_counts_preference(self):
+        """C1-C3: the count fields resolve an ambiguous file without a hint; counts that do not sum to the number of
+        names are ignored (the file stays ambiguous); a disagreeing deck hint is kept with a warning."""
+        p, _ = self.observed_nf()
+        self.assertEqual(open_post(p)[0].info["n_sweep"], 1)
+        bad, _ = self.observed_nf("bad_counts.ac0", record=80, codes=[10] + [1] * 10, counts=(1, 8, 1, 0, 0, 2001),
+                                  title="HSPICETool synthetic")
+        with self.assertRaises(ResultError) as cm:
+            open_post(bad)
+        self.assertIn("several layouts fit", str(cm.exception))
+        self.assertFalse(open_post(bad, kind="ac", xname="hertz", n_sweep=1)[0].info["header_counts"]["matches_names"])
+        none, _ = self.observed_nf("no_counts.ac0", record=80, codes=[10] + [1] * 10, title="HSPICETool synthetic")
+        with self.assertRaises(ResultError):
+            open_post(none)                                                  # as before: no counts, no preference
+        self.assertIsNone(open_post(none, kind="ac", xname="hertz", n_sweep=1)[0].info["header_counts"])
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=2)[0]           # the hint fits too: it is kept
+        self.assertEqual(tab.info["n_sweep"], 2)
+        self.assertTrue(any("the deck gives 2 sweep value(s) per table, the header count fields of the file 1" in w
+                            for w in tab.warnings), tab.warnings)
+
     def test_benchmark_40mb(self):
         """~40 MB ASCII .tr0: prints MB/s and peak memory; fails only above 5 s or 400 MB peak RSS."""
         nsig, nb, per_line = 8, 3000, 6

@@ -14,6 +14,7 @@ import numpy as np
 
 from ...results.dataset import WaveError, Waveform, canonical_name
 from ...results.collect import check_spec
+from ...results import linparams as LP
 from ...wavemath import FUNCTIONS, evaluate, table_resolver
 from ...wavemath import core as _core
 from ...units import format_value, si_scale
@@ -26,7 +27,7 @@ __all__ = ["DataContext", "Curve", "TraceResult", "evaluate_trace", "display_wav
            "hb_reconstruct", "hb_reconstruct_wave", "harmonic_index", "jitter_expression", "JITTER_FORMULA", "is_db_unit",
            "POWER_RATIO_NAMES", "power_ratio", "noise_factor", "noise_circles", "single_point_members",
            "lna_summary", "LNA_ITEMS", "LNA_PREFIX", "lna_names", "NOISE_CIRCLE_FORMULA", "derived_table",
-           "sweep_unit", "table_sweep_unit"]
+           "sweep_unit", "table_sweep_unit", "gamma_opt_source", "noise_params"]
 
 _MODE_FN = {"db20": "db20", "mag": "mag", "phase": "ph", "real": "real", "imag": "imag", "gd": "gd"}
 TWO_PI = 2.0 * math.pi
@@ -153,7 +154,7 @@ class TraceResult(object):
         return self.status == "ok" and bool(self.curves)
 
 
-POWER_RATIO_NAMES = ("nfmin", "nf", "g_as", "g_max", "g_msg", "g_tumax", "g_u")
+POWER_RATIO_NAMES = LP.POWER_RATIO_BASES         # nfmin nf g_as g_max g_msg g_tumax g_u
 
 
 def _base(analysis):
@@ -161,16 +162,26 @@ def _base(analysis):
     return str(analysis or "").partition("@")[0].partition("#")[0].lower()
 
 
-def power_ratio(name, analysis):
-    """True when signal `name` of `analysis` is a power ratio to be shown in dB as 10·log10 (mode 'db10').
+def power_ratio(name, analysis, table=None):
+    """True when signal `name` of `analysis` holds a power ratio as a linear number, to be shown in dB as
+    10·log10 (mode 'db10').
 
-    Reason: .LIN noisecalc=1 writes NFMIN (noise factor with the source at ZOPT), NF (noise factor with the
-    source at the port-1 reference impedance) and the gains G_AS, G_MAX, G_MSG, G_TUMAX, G_U as real power
-    ratios, not in dB (HSPICE command reference, .LIN; no (DB) form is shown), and they land in the .ac# file,
-    i.e. in tables of kind 'ac'. The NF, SSNF and DSNF of the HB/SN noise analyses (hbnoise, snnoise, pn, snpn,
-    hblin, ...) are written in dB already and are not power ratios here. This is the only place of that rule.
-    """
-    return _base(analysis) == "ac" and canonical_name(name) in POWER_RATIO_NAMES
+    .LIN noisecalc=1 writes NFMIN (noise factor with the source at ZOPT), NF (source at the port-1 reference
+    impedance) and the gains G_AS, G_MAX, G_MSG, G_TUMAX, G_U into the .ac# file (tables of kind 'ac'). In the
+    form of the 2008 guide (plain names) they are power ratios; the .ac# file of HSPICE 2020 or newer holds
+    nfmin(db and nf(db already in dB and g_as(mag as a ratio (postfile O4): the dB forms are NOT power ratios
+    here (linparams.is_power_ratio_name). With `table`, the name is first resolved to the stored one, so a plain
+    request that finds `nfmin(db` is not taken for a ratio. The NF, SSNF and DSNF of the HB/SN noise analyses
+    (hbnoise, snnoise, pn, snpn, hblin, ...) are in dB and are not power ratios. This is the only place of that
+    rule."""
+    if _base(analysis) != "ac":
+        return False
+    n = name
+    if table is not None:
+        st = table.resolve(name)
+        if st is not None:
+            n = st
+    return LP.is_power_ratio_name(n)
 
 
 def display_wave(w, mode):
@@ -235,6 +246,8 @@ def _sweep_value(table, m):
 
 def _signal_wave(table, name, member):
     w = table_resolver(table, member)(name)
+    if w is None:
+        w = LP.virtual_wave(table, name, member)       # gamma_opt from gamma_op(mag + gamma_op(phase (linparams)
     if w is None:
         raise KeyError(name)
     return w.copy(name=name)
@@ -449,11 +462,22 @@ LNA_ITEMS = (("nfmin_db", "min NFmin [dB10]", "dB"), ("at", "{x} at min NFmin", 
              ("gopt_mag", "|Γopt| at min NFmin", ""))
 
 
+# preferred stored form of a role for plotting: the linear/plain one first, then the dB form (shown as written)
+_ROLE_ORDER = ("plain", "mag", "real", "db")
+
+
 def lna_names(table):
-    """{role: stored name} of the .LIN noise signals present in a table (nfmin, nf, rn, gamma_opt, g_as, s21)."""
+    """{role: stored name} of the .LIN noise signals present in a table (nfmin, nf, rn, gamma_opt, g_as, s21db,
+    s21), in either form (linparams: plain names of the 2008 guide, or the observed nfmin(db, gamma_op(mag ...).
+    The stored name is the one to plot; its meaning is read through linparams.quantity, never from the name."""
     out = {}
-    for role, cands in (("nfmin", ("nfmin",)), ("nf", ("nf",)), ("rn", ("rn",)), ("gamma_opt", ("gamma_opt",)),
-                        ("g_as", ("g_as",)), ("s21db", ("s21(db)", "s(2,1)(db)")), ("s21", ("s21", "s(2,1)"))):
+    for role in ("nfmin", "nf", "rn", "gamma_opt", "g_as"):
+        fm = LP.forms(table, role)
+        for cls in _ROLE_ORDER + tuple(fm):
+            if cls in fm:
+                out[role] = fm[cls]
+                break
+    for role, cands in (("s21db", ("s21(db)", "s(2,1)(db)", "s21(db", "s(2,1)(db")), ("s21", ("s21", "s(2,1)"))):
         for c in cands:
             st = table.resolve(c)
             if st is not None:
@@ -462,19 +486,57 @@ def lna_names(table):
     return out
 
 
+def gamma_opt_source(table):
+    """(trace source of the complex Γopt for a Smith chart, None) or (None, message). The source is the stored
+    plain complex signal (guide form) or 'gamma_opt', built by linparams from magnitude and phase (or real and
+    imaginary part); with only |Γopt| stored the message names the stored signal and the probes to add."""
+    fm = LP.forms(table, "gamma_opt")
+    if not fm:
+        return None, "gamma_opt is not in the %s results: add .PROBE AC %s" % (table.analysis,
+                                                                              LP.probes_for("gamma_opt"))
+    if table.n_members() == 0:
+        return None, "the %s results hold no data" % table.analysis
+    try:
+        LP.quantity(table, "gamma_opt", 0)
+    except LP.LinFormError as e:
+        return None, str(e)
+    if "plain" in fm and table.wave(fm["plain"], 0).is_complex:
+        return fm["plain"], None
+    return "gamma_opt", None
+
+
+def noise_params(table, member, f):
+    """(fmin as a power ratio, Rn in ohms, complex Γopt, frequency) of a .LIN noise table at frequency f of a
+    member, from either stored form (linparams.quantity); values interpolated linearly in frequency (real and
+    imaginary part of Γopt) when the member holds several points, else its one point. Raises LinFormError
+    (MagnitudeOnlyError when only |Γopt| is stored) or WaveError."""
+    vals = []
+    for base in ("nfmin", "rn", "gamma_opt"):
+        w = LP.quantity(table, base, member)
+        y = np.asarray(w.y)
+        if w.x.size == 1:
+            vals.append(y[0])
+        else:
+            vals.append(np.interp(f, w.x, y.real) + (1j * np.interp(f, w.x, y.imag) if np.iscomplexobj(y) else 0.0))
+    x = table.x(member)
+    f = float(x[0]) if x.size == 1 else float(f)
+    return float(np.real(vals[0])), float(np.real(vals[1])), complex(vals[2]), f
+
+
 def lna_summary(table):
     """Minimum of NFmin over every point of a .LIN noise table (all members and frequencies) and the values at
     that point: {'nfmin_db', 'at', 'at_name', 'at_unit', 'member', 'freq', 'nf_db', 'rn', 'gopt_mag'}; a value
     whose signal is missing is None. 'at' is the sweep value of the member (swept table) or the frequency
-    (unswept). NFMIN and NF are power ratios: shown as 10·log10. Raises WaveError without nfmin."""
+    (unswept). NFMIN and NF are read as power ratios through linparams.quantity (from the plain ratio or the
+    observed nfmin(db form alike) and shown as 10·log10. Raises WaveError without nfmin."""
     names = lna_names(table)
     if "nfmin" not in names:
         raise WaveError("no nfmin in the %s results: add .PROBE AC nfmin (the noise-figure entry adds it)"
                         % table.analysis)
     best = None
     for m in range(table.n_members()):
-        w = _signal_wave(table, names["nfmin"], m)
-        y = np.abs(np.asarray(w.y)) if np.iscomplexobj(w.y) else np.asarray(w.y, dtype=np.float64)
+        w = LP.quantity(table, "nfmin", m)
+        y = np.asarray(w.y, dtype=np.float64)
         if not np.any(np.isfinite(y)):
             continue
         i = int(np.nanargmin(y))
@@ -485,10 +547,10 @@ def lna_summary(table):
     fmin, m, i, f = best
     swept = table.n_members() > 1
 
-    def at(role, fn):
+    def at(role, fn, get=LP.quantity):
         if role not in names:
             return None
-        v = _signal_wave(table, names[role], m).y[i]
+        v = get(table, role, m).y[i]
         return fn(v)
     out = {"nfmin_db": 10.0 * math.log10(fmin) if fmin > 0 else float("nan"), "member": m, "freq": f,
            "at": float(_sweep_value(table, m)) if swept and _num(_sweep_value(table, m)) else (float(m) if swept else f),
@@ -496,7 +558,7 @@ def lna_summary(table):
            "at_unit": table_sweep_unit(table) if swept else "Hz",
            "nf_db": at("nf", lambda v: 10.0 * math.log10(abs(v)) if abs(v) > 0 else float("nan")),
            "rn": at("rn", lambda v: float(np.real(v))),
-           "gopt_mag": at("gamma_opt", lambda v: float(abs(v)))}
+           "gopt_mag": at("gamma_opt", lambda v: float(abs(v)), LP.magnitude)}
     return out
 
 
@@ -515,7 +577,7 @@ def _lna_rows(key, ctx, analysis, runs):
                 s = lna_summary(table)
                 v = s.get(key)
                 if v is None:
-                    hint = {"nf_db": "nf", "rn": "rn", "gopt_mag": "gamma_opt"}.get(key, key)
+                    hint = {"nf_db": "nf", "rn": "rn", "gopt_mag": "gamma_opt(m)"}.get(key, key)
                     r.error = "%s is not in the results: add .PROBE AC %s" % (hint, hint)
                 else:
                     r.value, r.unit = float(v), (s["at_unit"] if unit is None else unit)
@@ -1181,7 +1243,7 @@ def axis_title(units, vmax, name=""):
 
 _NF_NAMES = ("nf", "nfmin", "ssnf", "dsnf")
 _GAIN_NAMES = ("g_as", "g_max", "g_msg", "g_tumax", "g_u")
-_TRANSMISSION = re.compile(r"^s(?:(\d)(\d)|\((\d+),(\d+)\))(?:\(db\))?$")     # s21, s(2,1), s21(db)
+_TRANSMISSION = re.compile(r"^s(?:(\d)(\d)|\((\d+),(\d+)\))(?:\(db\)?)?$")     # s21, s(2,1), s21(db), s21(db
 
 
 def _is_gain_name(n):
@@ -1194,12 +1256,22 @@ def _is_gain_name(n):
     return int(i) != int(j)                         # S21, S12: transmission gain; S11, S22 are reflections
 
 
+def _title_name(s):
+    """Canonical name for strip_title: a .LIN / scalar name in a plain, dB or magnitude form counts as its base
+    (nfmin(db -> nfmin, g_as(mag -> g_as); others as they are."""
+    n = canonical_name(s)
+    ln = LP.parse_name(n) if n else None
+    if ln is not None and ln.cls in ("plain", "db", "mag") and not _TRANSMISSION.match(n):
+        return ln.base
+    return n
+
+
 def strip_title(sources, units):
     """Left-axis title of a strip from what it shows, or None for the unit rule of axis_title: 'noise figure (dB)'
     when every trace is a noise figure (nf nfmin ssnf dsnf) in dB, 'gain (dB)' when every trace is a gain (g_as
     g_max g_msg g_tumax g_u, or a transmission S-parameter S21/S12) in dB. sources: the signal names ('' for a
     trace that is not a plain signal, e.g. an X-Y trace: then None)."""
-    names = [canonical_name(s) for s in sources]
+    names = [_title_name(s) for s in sources]
     if not names or not all(names) or list(units) != ["dB"]:
         return None
     if all(n in _NF_NAMES for n in names):

@@ -217,23 +217,32 @@ def two_port_noise(rser, rsh, temp_k, t0=290.0, z0=50.0):
     return fmin, f50, rn, gam, S
 
 
-def write_nf(workdir, nf_db=False, t0_as_t=False):
-    """Synthetic .ac0 of the nf_lin case (.AC POI 1 1MEG SWEEP rser 10 100 10, .PROBE AC default probes)."""
-    d = os.path.join(workdir, "nf", "output", "rnom_27C")
-    names = ["nfmin", "nf", "rn", "gamma_opt", "g_as", "s21(db", "s11(db", "s22(db", "k_stability_factor"]
-    tables = []
+def nf_members(t0_as_t=False):
+    """Canonical values (power ratios, ohms, complex) of the nf_lin case per rser, from two_port_noise."""
+    out = []
     T = 300.15
     for r in SC.NF_RSER:
         fmin, f50, rn, gam, S = two_port_noise(r, SC.NF_RSHUNT, T, t0=T if t0_as_t else 290.0)
         gas = abs(S[1, 0]) ** 2 / (1 - abs(S[1, 1]) ** 2)
         delta = np.linalg.det(S)
         k = (1 - abs(S[0, 0]) ** 2 - abs(S[1, 1]) ** 2 + abs(delta) ** 2) / (2 * abs(S[0, 1] * S[1, 0]))
-        cols = {"nfmin": [fmin], "nf": [10 * math.log10(f50) if nf_db else f50], "rn": [rn],
-                "gamma_opt": np.array([gam]), "g_as": [gas], "s21(db": [20 * math.log10(abs(S[1, 0]))],
-                "s11(db": [20 * math.log10(abs(S[0, 0]))], "s22(db": [20 * math.log10(abs(S[1, 1]))],
-                "k_stability_factor": [k]}
-        tables.append(((r,), np.array([1e6]), cols))
-    synth.write_post(os.path.join(d, "nf_lin.ac0"), "HERTZ", names, tables, sweep_names=["rser"])
+        out.append(dict((n, np.array([v])) for n, v in (
+            ("nfmin", fmin), ("nf", f50), ("rn", rn), ("gamma_opt", complex(gam)), ("g_as", gas), ("s21", S[1, 0]),
+            ("s11", S[0, 0]), ("s22", S[1, 1]), ("k_stability_factor", k))))
+    return out
+
+
+def write_nf(workdir, form="observed", phase=True, nf_db=False, t0_as_t=False):
+    """Synthetic .ac0 of the nf_lin case (.AC POI 1 1MEG SWEEP rser 10 100 10, .PROBE AC default probes) in the
+    observed form (postfile O4; phase: gamma_op(phase as the tool assumes for gamma_opt(p)) or the guide form.
+    nf_db (guide form): a plain nf column holding dB values (a planted fault)."""
+    d = os.path.join(workdir, "nf", "output", "rnom_27C")
+    members = nf_members(t0_as_t)
+    if nf_db:
+        for m in members:
+            m["nf"] = 10 * np.log10(m["nf"])
+    synth.write_lin_noise_post(os.path.join(d, "nf_lin.ac0"), "rser", SC.NF_RSER, [1e6], members, form=form,
+                               phase=phase)
     synth.write_lis(os.path.join(d, "nf_lin.lis"), "concluded")
 
 
@@ -328,16 +337,79 @@ class TwoPortNoise(Base):
             lines = fh.read().splitlines()
         self.assertIn(".AC POI 1 1MEG SWEEP rser 10 100 10", lines)
         self.assertIn(".LIN noisecalc=1", lines)
-        self.assertIn(".PROBE AC nfmin nf rn gamma_opt g_as s21(db) s11(db) s22(db) k_stability_factor", lines)
+        self.assertIn(".PROBE AC nfmin nf rn gamma_opt(m) gamma_opt(p) g_as s21(db) s11(db) s22(db) "
+                      "k_stability_factor", lines)
+
+    NF_IDS = ["rf.nf.forms", "rf.nf.gopt", "rf.nf.nf", "rf.nf.nfmin", "rf.nf.rn_gopt", "rf.nf.run", "rf.nf.table"]
+
+    def nf_results(self):
+        res = SC.evaluate(self.w, rf=True)
+        return res, dict((r.id, r) for r in res if r.id.startswith("rf.nf."))
+
+    def test_observed_form_with_phase(self):
+        """Variant 1: the observed form (nfmin(db ... gamma_op(mag) plus the assumed gamma_op(phase: all PASS."""
+        self.prepared(rf=True)
+        res, nf = self.nf_results()
+        self.assertEqual(sorted(nf), self.NF_IDS)
+        self.assertEqual([r.line() for r in nf.values() if r.status != "PASS"], [])
+        self.assertIn("header names: HERTZ nfmin(db nf(db rn(mag gamma_op(mag gamma_op(phase g_as(mag s21(db s11(db "
+                      "s22(db k_stabil(mag rser", nf["rf.nf.table"].got)
+        self.assertIn("header counts 0001 0010 0001 0000 0000 2001 (independent+probes+sweeps = 12 = 12 names)",
+                      nf["rf.nf.table"].got)
+        self.assertIn("gamma_opt: gamma_op(mag [magnitude], gamma_op(phase [phase, degrees]", nf["rf.nf.forms"].got)
+        self.assertIn("nfmin: nfmin(db [dB]", nf["rf.nf.forms"].got)
+        self.assertIn("k_stability_factor: k_stabil(mag [magnitude]", nf["rf.nf.forms"].got)
+        self.assertIn("read from dB (nf(db)", nf["rf.nf.nf"].got)
+        self.assertIn("read from dB (nfmin(db)", nf["rf.nf.nfmin"].got)
+        self.assertRegex(nf["rf.nf.nf"].got, r"^\d\.\d+ = \d\.\d{4} dB @ ")         # ratio and dB
+        self.assertIn("T0 = 290 K", nf["rf.nf.nf"].line())
+
+    def test_guide_form(self):
+        """Variant 2: the form of the 2008 guide (plain names, power ratios, complex gamma_opt): all PASS."""
+        self.prepared(rf=True)
+        write_nf(self.w, form="guide")
+        res, nf = self.nf_results()
+        self.assertEqual(sorted(nf), self.NF_IDS)
+        self.assertEqual([r.line() for r in nf.values() if r.status != "PASS"], [])
+        self.assertIn("read from ratio (nf)", nf["rf.nf.nf"].got)
+        self.assertIn("gamma_opt: gamma_opt [plain]", nf["rf.nf.forms"].got)
+        self.assertIn("header counts: none", nf["rf.nf.table"].got)
+
+    def test_observed_form_magnitude_only(self):
+        """Variant 3: the observed form as the server wrote it (gamma_op(mag only): rn_gopt and gopt FAIL naming the
+        stored signal and the missing phase, everything else PASS."""
+        self.prepared(rf=True)
+        write_nf(self.w, phase=False)
+        res, nf = self.nf_results()
+        self.assertEqual(fails(res), {"rf.nf.rn_gopt", "rf.nf.gopt"})
+        self.assertEqual(sorted(nf), self.NF_IDS)
+        r = nf["rf.nf.rn_gopt"]
+        self.assertEqual(r.got, "phase of gamma_opt not in the file")
+        det = " ".join(r.details)
+        self.assertIn("gamma_op(mag", det)
+        self.assertIn("its phase is not in the file", det)
+        self.assertIn("add .PROBE AC gamma_opt(m) gamma_opt(p)", det)
+        g = nf["rf.nf.gopt"]
+        self.assertIn("phase not in the file", g.got)
+        self.assertIn("|gamma_opt|", g.got)
+        self.assertIn("magnitude alone: worst |got| - |expected|", " ".join(g.details))
+        self.assertIn("within the 2e-3 tolerance", " ".join(g.details))
+
+    def test_unreadable_nf_file_shows_header_names(self):
+        """rf.nf.table on a FAIL (file not readable) still shows the header names in its line."""
+        self.prepared(rf=True)
+        p = os.path.join(self.w, "nf", "output", "rnom_27C", "nf_lin.ac0")
+        with open(p, "w") as fh:                         # 3 values per table: no layout of 9 signals fits
+            fh.write("* bad\n 1 1 1\nHERTZ nfmin(db gamma_op(mag rser\n$&%#\n"
+                     "0.1000000E+020.1000000E+070.1000000E+31\n")
+        res, nf = self.nf_results()
+        r = nf["rf.nf.table"]
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("not readable; header tokens after the integer codes: HERTZ nfmin(db gamma_op(mag rser", r.got)
 
     def test_pass_and_planted_faults(self):
         self.prepared(rf=True)
-        res = SC.evaluate(self.w, rf=True)
-        nf = dict((r.id, r) for r in res if r.id.startswith("rf.nf."))
-        self.assertEqual(sorted(nf), ["rf.nf.nf", "rf.nf.nfmin", "rf.nf.rn_gopt", "rf.nf.run", "rf.nf.table"])
-        self.assertEqual([r.line() for r in nf.values() if r.status != "PASS"], [])
-        self.assertIn("T0 = 290 K", nf["rf.nf.nf"].line())
-        write_nf(self.w, nf_db=True)                                       # NF written in dB
+        write_nf(self.w, form="guide", nf_db=True)                         # plain NF holding dB values
         res = SC.evaluate(self.w, rf=True)
         nf = dict((r.id, r) for r in res if r.id.startswith("rf.nf."))
         self.assertEqual(fails(res), {"rf.nf.nf", "rf.nf.rn_gopt"})

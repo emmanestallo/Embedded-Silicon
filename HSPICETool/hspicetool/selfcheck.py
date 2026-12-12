@@ -35,8 +35,10 @@ Assumed simulator: Synopsys HSPICE 2020 or later, `hspice -i <deck>.sp -o <stem>
 (.OPTION POST=2 POST_VERSION=2001, the tool's default). RF part: the unified hspice binary with an
 HSPICE RF licence. The first server run (2026-12-12, HSPICE 2020 or newer, main case only) showed `TIME`
 in .tr0, `VOLTS` as the x name of .sw0, a header line break inside `inoise(mag` of .ac0 and no .mt0
-(see results/postfile.py O1-O3 and README "Verification status"); the rest of the HSPICE behaviour below
-has not been observed: that is what this check is for. The transient cases set .OPTION DELMAX=10n
+(see results/postfile.py O1-O3 and README "Verification status"). The second run (2026-12-13, with --rf)
+passed the main, HB and .LIN S-parameter cases and showed the .LIN noise outputs of the nf case in the form
+postfile O4 describes (nfmin(db nf(db rn(mag gamma_op(mag ...: dB, |Gamma_opt| only); the nf checks read
+either form through results/linparams.py. What is still unobserved is listed in the README. The transient cases set .OPTION DELMAX=10n
 (see DELMAX; version-dependent).
 """
 import datetime
@@ -379,6 +381,18 @@ def _header_tokens(path, limit=1 << 16):
             last = i
     names = toks[last + 1:]
     return "header tokens after the integer codes: %s%s" % (" ".join(names[:40]), " ..." if len(names) > 40 else "")
+
+
+def _counts_note(table):
+    """The header count fields of a post-file table (postfile C1), for the report: 'header counts 0001 0009 0001
+    0000 0000 2001 (independent+probes+sweeps = 11 = names)' or 'header counts: none'. Their meaning is inferred
+    from one file; no check depends on them."""
+    c = getattr(table, "info", {}).get("header_counts") if hasattr(table, "info") else None
+    if not c:
+        return "header counts: none"
+    s = c["independent"] + c["probes"] + c["sweeps"]
+    return "header counts %s (independent+probes+sweeps = %d %s %d names)" % (
+        " ".join("%04d" % v for v in c["fields"]), s, "=" if c["matches_names"] else "!=", c["names"])
 
 
 class _RunCtx(object):
@@ -1049,10 +1063,21 @@ def _struct_checks(results, ctxs):
                 files += p.files
         return good, got, det, files
 
+    def counts(suffix, part=1):
+        """'; <file>: header counts ... in all n runs' (postfile C1; shown, not checked)."""
+        rows = []
+        for c in ctxs:
+            try:
+                rows.append((c, _counts_note(c.table(suffix, part)), None))
+            except _Problem as p:
+                rows.append((c, None, p))
+        return "; %s.%s %s" % (part_stem(STEM, part), suffix, summarize(rows, lambda a: True)[1])
+
     def xname(suffix, wants, cid, what, expected):
         def fn():
             rows = per_run(suffix, lambda c, t: "%r" % t.xname)
             good, got, det, files = summarize(rows, lambda a: a.strip("'").lower() in wants)
+            got += counts(suffix)
             ok = len(good) == len(rows) and rows
             if not ok:
                 for c, a, p in rows:
@@ -1088,6 +1113,7 @@ def _struct_checks(results, ctxs):
                 rows.append((c, None, p))
                 ok_all = False
         _, got, det, files = summarize(rows, lambda a: True)
+        got += counts("tr0", 2)
         if not ok_all:
             for c, a, p in rows:
                 if p is None:
@@ -1112,6 +1138,7 @@ def _struct_checks(results, ctxs):
         expected = "v(out) complex, vdb(out) real, vp(out) real, onoise real, inoise real"
         rows = per_run("ac0", ans)
         good, got, det, files = summarize(rows, lambda a: a == expected)
+        got += counts("ac0")
         ok = len(good) == len(rows)
         if not ok:
             for c, a, p in rows:
@@ -1474,8 +1501,15 @@ def _lin_checks(workdir, results, sec, lin, lin_ids, r, c):
     _guard(results, sec, lin_ids[2][0], lin_ids[2][1], "-", "rel 1e-3", s21)
 
 
+_NF_BASES = ("nfmin", "nf", "rn", "gamma_opt", "g_as", "k_stability_factor")
+
+
 def _evaluate_nf(workdir, results, sec, run_state, skip_all):
-    """Two-port noise figure of the passive resistive two-port nf_lin.sp (LINNF, swept rser)."""
+    """Two-port noise figure of the passive resistive two-port nf_lin.sp (LINNF, swept rser). The .LIN outputs are
+    read through results/linparams.py, so the form of the 2008 guide (plain names, power ratios, complex
+    gamma_opt) and the form the server wrote (postfile O4: nfmin(db nf(db rn(mag gamma_op(mag ...) give the same
+    canonical values; rf.nf.forms lists what the file holds."""
+    from .results import linparams as LP
     nf_dir = os.path.join(workdir, "nf")
     exp = _expectations(make_nf_setup(os.path.join(nf_dir, NF_STEM + ".sp")))[0]
     ctx = _RunCtx(workdir, nf_dir, NF_STEM, exp, None)
@@ -1483,11 +1517,17 @@ def _evaluate_nf(workdir, results, sec, run_state, skip_all):
     ids = [("rf.nf.run", ".LIN noisecalc=1 run (listing %s)" % ctx.rel("lis")),
            ("rf.nf.table", ".ac0 of .AC POI 1 %s SWEEP rser %g %g %g: a swept table, sweep 'rser', one point per "
                            "member" % (NF_FREQ, NF_RSER[0], NF_RSER[-1], NF_RSER[1] - NF_RSER[0])),
+           ("rf.nf.forms", "stored names and type class of nfmin, nf, rn, gamma_opt, g_as, k_stability_factor "
+                           "(guide form: plain; observed form: nfmin(db ... gamma_op(mag; the phase name of "
+                           "gamma_opt(p) is not observed)"),
            ("rf.nf.nf", "nf = 1 + (L - 1)*T/T0 (power ratio), L = 1/Ga for a 50 Ohm source, series rser, shunt "
                         "%g Ohm, T = %.2f K, T0 = %g K" % (NF_RSHUNT, T, T0_NOISE)),
            ("rf.nf.nfmin", "nfmin <= nf at every point and nfmin = min over Zs of 1 + (1/Ga(Zs) - 1)*T/T0 (numerical "
                            "minimum from the circuit)"),
-           ("rf.nf.rn_gopt", "nf = nfmin + 4*rn*|gamma_opt|^2/|1 + gamma_opt|^2, rn = RN/50 (NF at Gamma_s = 0)")]
+           ("rf.nf.rn_gopt", "nf = nfmin + 4*rn*|gamma_opt|^2/|1 + gamma_opt|^2, rn = RN/50 (NF at Gamma_s = 0; "
+                             "needs the complex gamma_opt)"),
+           ("rf.nf.gopt", "gamma_opt = (Zopt - Z0)/(Zopt + Z0), Z0 = 50 Ohm, Zopt from the numerical minimum of "
+                          "the noise factor over Zs")]
     why = run_state(ctx, "nf")
     if why is not None:
         skip_all(ctx, ids, why)
@@ -1497,28 +1537,67 @@ def _evaluate_nf(workdir, results, sec, run_state, skip_all):
     files = [ctx.rel("ac0")]
 
     def table():
-        t = ctx.table("ac0")
+        try:
+            t = ctx.table("ac0")
+        except _Problem as p:
+            raise _Problem("%s; %s" % (p.got, _header_tokens(ctx.path("ac0"))), p.details, p.files)
         n = t.n_members()
         pts = [t.x(m).size for m in range(n)]
         sv = [float(v) for v in t.sweep_values] if t.sweep_values else []
         ok = (t.sweep_name or "").lower() == "rser" and n == len(NF_RSER) and all(p == 1 for p in pts) and \
             len(sv) == n and np.allclose(sv, NF_RSER, rtol=1e-6)
-        return _ok(ok), "%d member(s), sweep %r, points per member %s" % (n, t.sweep_name, sorted(set(pts))), \
+        heads = " ".join([t.xname] + list(t.names) + ([t.sweep_name] if t.sweep_name else []))
+        return _ok(ok), "%d member(s), sweep %r, points per member %s; header names: %s; %s" % (
+            n, t.sweep_name, sorted(set(pts)), heads, _counts_note(t)), \
             "%d members, sweep 'rser', 1 point each" % len(NF_RSER), \
             ([] if ok else ["sweep values: %s" % " ".join("%g" % v for v in sv), _header_tokens(ctx.path("ac0"))]), \
             files
     _guard(results, sec, ids[1][0], ids[1][1], "-", "-", table, files)
 
-    def column(name):
+    def forms():
+        t = ctx.table("ac0")
+        parts, missing, unknown = [], [], []
+        for b in _NF_BASES:
+            fm = LP.forms(t, b)
+            if not fm:
+                missing.append(b)
+            unknown += [s for c, s in fm.items() if c == "unknown"]
+            parts.append("%s: %s" % (b, LP.form_text(fm)))
+        ok = not missing and not unknown
+        det = ([] if not missing else ["not found: %s" % " ".join(missing)]) + \
+            ([] if not unknown else ["type word not known: %s" % " ".join(unknown)])
+        if not ok:
+            det.append("signals in %s: %s" % (files[0], " ".join(t.names)))
+        return _ok(ok), "; ".join(parts), None, det, files
+    _guard(results, sec, ids[2][0], ids[2][1], "all six found, no unknown type", "-", forms, files)
+
+    def lin(base, get=LP.quantity):
+        """Canonical values of a .LIN output over the members (one point each) and the sweep values."""
         t = ctx.table("ac0")
         vals = []
-        for m in range(t.n_members()):
-            w = ctx.signal(t, name, m)
-            vals.append(w.y[0])
+        try:
+            for m in range(t.n_members()):
+                vals.append(get(t, base, m).y[0])
+        except LP.MagnitudeOnlyError as e:
+            raise _Problem("phase of %s not in the file" % base, [str(e), "stored forms of %s: %s" % (
+                base, LP.form_text(LP.forms(t, base)))], files)
+        except LP.LinFormError as e:
+            raise _Problem("%s not usable" % base, [str(e)], files)
         return np.asarray(vals), np.asarray([float(v) for v in t.sweep_values] if t.sweep_values else NF_RSER)
 
+    def form_of(base):
+        """'dB (nf(db)' or 'ratio (nf)': the stored form the canonical value came from."""
+        fm = LP.forms(ctx.table("ac0"), base)
+        for cls, word in (("plain", "ratio"), ("mag", "ratio"), ("real", "ratio"), ("db", "dB")):
+            if cls in fm:
+                return "%s (%s)" % (word, fm[cls])
+        return "?"
+
+    def as_db(v):
+        return 10.0 * math.log10(v) if v > 0 else float("nan")
+
     def nf_check():
-        nf, rs = column("nf")
+        nf, rs = lin("nf")
         nf = np.real(nf)
         want = np.array([float(passive_noise_factor(Z0, r_, NF_RSHUNT, T)) for r_ in rs])
         err = np.abs(nf / want - 1.0)
@@ -1533,13 +1612,14 @@ def _evaluate_nf(workdir, results, sec, run_state, skip_all):
                 det.append("finding: nf matches F with T0 = T = %.2f K (the simulation temperature taken as the "
                            "reference)" % T)
             det.append("rser %g: got %.6g, expected %.6g" % (rs[k], nf[k], want[k]))
-        return _ok(err[k] <= 5e-3), "%.6g%s" % (nf[k], _at(rs[k], "Ohm")), "%.6g (worst of %d points)" % (
-            want[k], nf.size), det, files
-    _guard(results, sec, ids[2][0], ids[2][1], "-", "rel 0.5 %", nf_check, files)
+        return _ok(err[k] <= 5e-3), "%.6g = %.4f dB%s, read from %s" % (nf[k], as_db(nf[k]), _at(rs[k], "Ohm"),
+                                                                         form_of("nf")), \
+            "%.6g = %.4f dB (worst of %d points)" % (want[k], as_db(want[k]), nf.size), det, files
+    _guard(results, sec, ids[3][0], ids[3][1], "-", "rel 0.5 %", nf_check, files)
 
     def nfmin_check():
-        fmin, rs = column("nfmin")
-        nf, _ = column("nf")
+        fmin, rs = lin("nfmin")
+        nf, _ = lin("nf")
         fmin, nf = np.real(fmin), np.real(nf)
         want = np.array([passive_fmin(r_, NF_RSHUNT, T)[0] for r_ in rs])
         err = np.abs(fmin / want - 1.0)
@@ -1547,23 +1627,45 @@ def _evaluate_nf(workdir, results, sec, run_state, skip_all):
         above = np.nonzero(fmin > nf * (1.0 + 1e-9))[0]
         det = ["nfmin > nf at rser = %s" % " ".join("%g" % rs[i] for i in above)] if above.size else []
         ok = err[k] <= 1e-2 and not above.size
-        return _ok(ok), "%.6g%s" % (fmin[k], _at(rs[k], "Ohm")), "%.6g (worst of %d points)" % (want[k], fmin.size), \
-            det, files
-    _guard(results, sec, ids[3][0], ids[3][1], "-", "rel 1 %", nfmin_check, files)
+        return _ok(ok), "%.6g = %.4f dB%s, read from %s" % (fmin[k], as_db(fmin[k]), _at(rs[k], "Ohm"),
+                                                           form_of("nfmin")), \
+            "%.6g = %.4f dB (worst of %d points)" % (want[k], as_db(want[k]), fmin.size), det, files
+    _guard(results, sec, ids[4][0], ids[4][1], "-", "rel 1 %", nfmin_check, files)
 
     def rn_gopt_check():
-        fmin, rs = column("nfmin")
-        nf, _ = column("nf")
-        rn, _ = column("rn")
-        g, _ = column("gamma_opt")
-        if not np.iscomplexobj(g):
-            raise _Problem("gamma_opt is real", ["gamma_opt in %s was read as one real column, expected complex; %s"
-                                                 % (files[0], _header_tokens(ctx.path("ac0")))], files)
+        fmin, rs = lin("nfmin")
+        nf, _ = lin("nf")
+        rn, _ = lin("rn")
+        g, _ = lin("gamma_opt")
         pred = np.real(fmin) + 4.0 * (np.real(rn) / Z0) * np.abs(g) ** 2 / np.abs(1.0 + g) ** 2
         err = np.abs(pred / np.real(nf) - 1.0)
         k = _worst(err)
         return _ok(err[k] <= 1e-2), "%.6g%s" % (pred[k], _at(rs[k], "Ohm")), "nf = %.6g" % np.real(nf)[k], [], files
-    _guard(results, sec, ids[4][0], ids[4][1], "-", "rel 1 %", rn_gopt_check, files)
+    _guard(results, sec, ids[5][0], ids[5][1], "-", "rel 1 %", rn_gopt_check, files)
+
+    def gopt_check():
+        t = ctx.table("ac0")
+        rs = np.asarray([float(v) for v in t.sweep_values] if t.sweep_values else NF_RSER)
+        zopt = np.array([passive_fmin(r_, NF_RSHUNT, T)[1] for r_ in rs])
+        want = (zopt - Z0) / (zopt + Z0)
+        try:
+            g, _ = lin("gamma_opt")
+        except _Problem as p:
+            if not p.got.startswith("phase of"):
+                raise
+            mag, _ = lin("gamma_opt", LP.magnitude)
+            err = np.abs(np.abs(mag) - np.abs(want))
+            k = _worst(err)
+            return "FAIL", "|gamma_opt| %.6g%s (phase not in the file: only the magnitude is stored)" % (
+                abs(mag[k]), _at(rs[k], "Ohm")), "%.6g%+.6gj, |.| %.6g (worst of %d points)" % (
+                want[k].real, want[k].imag, abs(want[k]), rs.size), \
+                ["magnitude alone: worst |got| - |expected| = %.3g (%s the 2e-3 tolerance); the phase cannot be "
+                 "checked" % (err[k], "within" if err[k] <= 2e-3 else "outside")] + p.details, files
+        err = np.abs(g - want)
+        k = _worst(err)
+        return _ok(err[k] <= 2e-3), "%.6g%+.6gj%s" % (g[k].real, g[k].imag, _at(rs[k], "Ohm")), \
+            "%.6g%+.6gj (worst of %d points)" % (want[k].real, want[k].imag, rs.size), [], files
+    _guard(results, sec, ids[6][0], ids[6][1], "-", "abs 2e-3 (complex difference)", gopt_check, files)
 
 
 # ======================================================================== evaluate and report

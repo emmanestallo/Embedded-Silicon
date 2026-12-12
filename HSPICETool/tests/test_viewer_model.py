@@ -477,6 +477,145 @@ class TwoPortNoiseTest(unittest.TestCase):
         self.assertEqual(C.noise_circles(fmin, 0.0, gopt), [])
 
 
+def _lna_forms_ctx(form, phase=True, vgs=None, freqs=None, label=None):
+    """The demo LNA data (demo.lna_noise) as a ResultTable in one of the stored forms (synth.lin_noise_signals),
+    in memory: the guide form (plain names, power ratios, complex gamma_opt) or the observed one (nfmin(db ...
+    gamma_op(mag [+ gamma_op(phase])."""
+    from hspicetool.results import synth
+    vgs = demo.LNA_VG if vgs is None else vgs
+    freqs = np.array([demo.LNA_F0] if freqs is None else freqs, dtype=float)
+    blocks, names = [], None
+    for v in vgs:
+        z = demo.lna_noise(v, freqs)
+        vals = {"nfmin": z["nfmin"], "nf": z["nf"], "rn": z["rn"], "gamma_opt": z["gamma_opt"], "g_as": z["g_as"],
+                "s21": 10 ** (z["s21(db)"] / 20.0) + 0j, "s11": 10 ** (z["s11(db)"] / 20.0) + 0j,
+                "s22": 10 ** (z["s11(db)"] / 20.0) + 0j, "k_stability_factor": z["k_stability_factor"]}
+        vals = dict((k, np.broadcast_to(a, freqs.shape).copy()) for k, a in vals.items())
+        names, cols = synth.lin_noise_signals(vals, form, phase)
+        blocks.append((freqs, cols))
+    tab = ResultTable.from_arrays("ac", "hertz", "Hz", None, None, sweep_name="vg", sweep_values=list(vgs),
+                                  blocks=blocks, names=names,
+                                  units=dict((n, "dB" if n.endswith("(db") else "") for n in names))
+    tab.sweep_unit = "V"
+    lb = label or "%s%s" % (form, "" if phase else "_mag")
+    return Dataset(lb, None, [tab])
+
+
+class TwoPortNoiseForms(unittest.TestCase):
+    """The viewer shows the same numbers for the same physical data in the guide form and the observed form."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ctx = C.DataContext([_lna_forms_ctx("guide"), _lna_forms_ctx("observed"),
+                                 _lna_forms_ctx("observed", phase=False),
+                                 _lna_forms_ctx("guide", vgs=demo.LNA_VG_COARSE, freqs=demo.LNA_F, label="guide_f"),
+                                 _lna_forms_ctx("observed", vgs=demo.LNA_VG_COARSE, freqs=demo.LNA_F, label="obs_f")])
+
+    def test_lna_summary_same_numbers(self):
+        for a, b in (("guide", "observed"), ("guide", "observed_mag"), ("guide_f", "obs_f")):
+            sa, sb = C.lna_summary(self.ctx.table(a, "ac")), C.lna_summary(self.ctx.table(b, "ac"))
+            self.assertEqual(sorted(sa), sorted(sb))
+            for k in sa:
+                if isinstance(sa[k], float):
+                    self.assertAlmostEqual(sb[k] / sa[k] if sa[k] else sb[k], 1.0 if sa[k] else 0.0, places=9, msg=k)
+                else:
+                    self.assertEqual(sa[k], sb[k], k)
+        s = C.lna_summary(self.ctx.table("observed", "ac"))
+        self.assertAlmostEqual(s["nfmin_db"], 0.45, places=9)               # not 10*log10 of a dB value
+        self.assertAlmostEqual(s["gopt_mag"], 0.55, places=9)
+        rows = C.evaluate_measure("lna:gopt_mag", self.ctx, "ac", ["observed_mag"])
+        self.assertAlmostEqual(rows[0].value, 0.55, places=9)               # |Γopt| alone needs no phase
+
+    def test_noise_circle_data_same_numbers(self):
+        for a, b, m, f in (("guide", "observed", 5, demo.LNA_F0), ("guide_f", "obs_f", 2, 2.2e9)):
+            pa = C.noise_params(self.ctx.table(a, "ac"), m, f)
+            pb = C.noise_params(self.ctx.table(b, "ac"), m, f)
+            for x, y in zip(pa, pb):
+                self.assertLess(abs(complex(y) - complex(x)), 1e-9 * max(1.0, abs(complex(x))), (a, b))
+            ca, cb = C.noise_circles(*pa[:1] + (pa[1] / 50.0, pa[2])), C.noise_circles(*pb[:1] + (pb[1] / 50.0, pb[2]))
+            for u, v in zip(ca, cb):
+                self.assertLess(abs(u[2] - v[2]) + abs(u[3] - v[3]), 1e-9)
+        from hspicetool.results.linparams import MagnitudeOnlyError
+        with self.assertRaises(MagnitudeOnlyError):
+            C.noise_params(self.ctx.table("observed_mag", "ac"), 0, demo.LNA_F0)
+
+    def test_gamma_opt_on_smith_chart(self):
+        src, why = C.gamma_opt_source(self.ctx.table("guide", "ac"))
+        self.assertEqual((src, why), ("gamma_opt", None))
+        src_o, why = C.gamma_opt_source(self.ctx.table("observed", "ac"))
+        self.assertEqual((src_o, why), ("gamma_opt", None))                 # built from magnitude and phase
+        for an in ("ac", "ac@points"):
+            ra = C.evaluate_trace(M.Trace(dataset="guide", analysis=an, source=src), self.ctx)
+            rb = C.evaluate_trace(M.Trace(dataset="observed", analysis=an, source=src_o), self.ctx)
+            self.assertEqual((ra.status, rb.status), ("ok", "ok"), rb.message)
+            for ca, cb in zip(ra.curves, rb.curves):
+                self.assertTrue(cb.wave.is_complex)
+                np.testing.assert_allclose(cb.wave.y, ca.wave.y, rtol=1e-9, atol=1e-12)
+        src, why = C.gamma_opt_source(self.ctx.table("observed_mag", "ac"))
+        self.assertIsNone(src)
+        self.assertIn("gamma_op(mag", why)
+        self.assertIn("add .PROBE AC gamma_opt(m) gamma_opt(p)", why)
+
+    def test_lna_strips_same_numbers(self):
+        for an in ("ac", "ac@points"):
+            ga, ob = self.ctx.table("guide", an), self.ctx.table("observed", an)
+            na, nb = C.lna_names(self.ctx.table("guide", "ac")), C.lna_names(self.ctx.table("observed", "ac"))
+            self.assertEqual((nb["nfmin"], nb["nf"], nb["g_as"], nb["gamma_opt"]),
+                             ("nfmin(db", "nf(db", "g_as(mag", "gamma_op(mag"))
+            for role in ("nfmin", "nf", "g_as", "s21db"):
+                ma = "db10" if C.power_ratio(na[role], an, ga) else "db20"
+                mb = "db10" if C.power_ratio(nb[role], an, ob) else "db20"
+                ra = C.evaluate_trace(M.Trace(dataset="guide", analysis=an, source=na[role], mode=ma), self.ctx)
+                rb = C.evaluate_trace(M.Trace(dataset="observed", analysis=an, source=nb[role], mode=mb), self.ctx)
+                self.assertEqual((ra.status, rb.status), ("ok", "ok"), (role, rb.message))
+                for ca, cb in zip(ra.curves, rb.curves):
+                    np.testing.assert_allclose(cb.y, ca.y, rtol=1e-9, atol=1e-12, err_msg=role)
+                    self.assertEqual(cb.unit, "dB", role)
+        self.assertFalse(C.power_ratio("nfmin(db", "ac"))
+        self.assertTrue(C.power_ratio("g_as(mag", "ac"))
+
+    def test_strip_titles_of_the_observed_names(self):
+        self.assertEqual(C.strip_title(["nfmin(db", "nf(db"], ["dB"]), "noise figure (dB)")
+        self.assertEqual(C.strip_title(["s21(db", "g_as(mag"], ["dB"]), "gain (dB)")
+        self.assertIsNone(C.strip_title(["s11(db", "g_as(mag"], ["dB"]))
+
+    def test_observed_file_plain_requests(self):
+        """Through the reader's aliases (PostTable): a plain nfmin finds nfmin(db and is NOT taken for a ratio, so
+        its default display is the dB value as written, equal to db10 of the guide's ratio."""
+        import tempfile
+        import shutil
+        from hspicetool.results import synth
+        from hspicetool.results.postfile import open_post
+        d = tempfile.mkdtemp(prefix="lna_forms_")
+        try:
+            mem = []
+            for v in demo.LNA_VG_COARSE:
+                z = demo.lna_noise(v, np.array([demo.LNA_F0]))
+                mem.append({"nfmin": z["nfmin"], "nf": z["nf"], "rn": z["rn"], "gamma_opt": z["gamma_opt"],
+                            "g_as": z["g_as"], "s21": 10 ** (z["s21(db)"] / 20.0) + 0j,
+                            "s11": 10 ** (z["s11(db)"] / 20.0) + 0j, "s22": np.array([0.5 + 0j]),
+                            "k_stability_factor": z["k_stability_factor"]})
+            p = os.path.join(d, "lna.ac0")
+            synth.write_lin_noise_post(p, "vg", demo.LNA_VG_COARSE, [demo.LNA_F0], mem)
+            tab = open_post(p, kind="ac", xname="hertz", n_sweep=1)[0]
+            ctx = C.DataContext([Dataset("obs", None, [tab]), _lna_forms_ctx("guide", vgs=demo.LNA_VG_COARSE)])
+            self.assertFalse(C.power_ratio("nfmin", "ac", tab))
+            self.assertTrue(C.power_ratio("g_as", "ac", tab))                 # g_as finds g_as(mag: a ratio
+            rb = C.evaluate_trace(M.Trace(dataset="obs", analysis="ac", source="nfmin", mode="db20"), ctx)
+            ra = C.evaluate_trace(M.Trace(dataset="guide", analysis="ac", source="nfmin", mode="db10"), ctx)
+            self.assertEqual((ra.status, rb.status), ("ok", "ok"))
+            for ca, cb in zip(ra.curves, rb.curves):
+                np.testing.assert_allclose(cb.y, ca.y, rtol=1e-6)
+            sa, sb = C.lna_summary(ctx.table("guide", "ac")), C.lna_summary(tab)
+            self.assertAlmostEqual(sb["nfmin_db"], sa["nfmin_db"], places=6)
+            self.assertAlmostEqual(sb["gopt_mag"], sa["gopt_mag"], places=6)
+            fa = C.noise_params(ctx.table("guide", "ac"), 2, demo.LNA_F0)
+            fb = C.noise_params(tab, 2, demo.LNA_F0)
+            self.assertLess(abs(fb[2] - fa[2]), 1e-6)
+        finally:
+            shutil.rmtree(d)
+
+
 class UnitsTitlesSpecs(unittest.TestCase):
     def test_unitless_axis_and_values(self):
         self.assertEqual(C.axis_title([""], 0.9, "vg"), ("vg", 1.0))           # not 'vg (m)' with ticks 300 … 900

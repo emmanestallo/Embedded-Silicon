@@ -108,9 +108,9 @@ class DefaultProbes(unittest.TestCase):
         s = S.Setup.new("/tmp/x.sp")
         s.add_analysis("LINNF")
         self.assertEqual(s.add_default_probes("LINNF"),
-                         ["AC nfmin nf rn gamma_opt g_as s21(db) s11(db) s22(db) k_stability_factor"])
+                         ["AC nfmin nf rn gamma_opt(m) gamma_opt(p) g_as s21(db) s11(db) s22(db) k_stability_factor"])
         self.assertEqual(s.add_default_probes("LINNF"), [])                 # identical probe exists
-        s.probes[0].expr = "NFMIN  nf rn gamma_opt g_as s21(db) s11(db) s22(db) K_STABILITY_FACTOR"
+        s.probes[0].expr = "NFMIN  nf rn GAMMA_OPT(M)  gamma_opt(p) g_as s21(db) s11(db) s22(db) K_STABILITY_FACTOR"
         self.assertEqual(s.add_default_probes("linnf"), [])                 # case and spacing ignored
         self.assertEqual(s.add_default_probes("TRAN"), [])                  # no defaults
         self.assertEqual(len(s.probes), 1)

@@ -133,9 +133,10 @@ def f_db20(w):
     return _elementwise("db20", w, lambda y: _db(y, 20.0))
 
 
-@register("db10", "Complex / AC", "db10(w)", "10·log10|w| in dB (power ratio). The .LIN noise outputs nfmin, nf "
-          "and the gains g_as, g_max ... enter expressions as the power ratios HSPICE writes: db10(nfmin) is NFmin "
-          "in dB.")
+@register("db10", "Complex / AC", "db10(w)", "10·log10|w| in dB (power ratio). Apply it only to a .LIN output "
+          "stored as a ratio: plain nfmin, nf, g_as ... (the form of the 2008 guide) or g_as(mag; db10(nfmin) is "
+          "then NFmin in dB. The .ac# file of HSPICE 2020 or newer holds nfmin(db and nf(db already in dB (a plain "
+          "nfmin then finds nfmin(db): use them as they are, without db10.")
 def f_db10(w):
     if core.is_wave(w):
         return derived(w, _db(w.y, 10.0), unit="dB")

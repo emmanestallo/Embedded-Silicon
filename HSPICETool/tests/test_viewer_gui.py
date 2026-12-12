@@ -547,6 +547,72 @@ class TwoPortNoiseGuiTest(ViewerTestBase):
         np.testing.assert_allclose(c.y, ref, atol=1e-12)
 
 
+class TwoPortNoiseFormsGuiTest(ViewerTestBase):
+    """The same LNA data in the observed form of the server (postfile O4: nfmin(db nf(db gamma_op(mag ...), read from
+    synthetic .ac0 files: LNA summary and noise circles show the guide form's numbers; |Γopt| alone is refused
+    with a status line naming the probes to add."""
+
+    def setUp(self):
+        super(TwoPortNoiseFormsGuiTest, self).setUp()
+        from hspicetool.results import synth
+        from hspicetool.results.dataset import Dataset
+        from hspicetool.results.postfile import open_post
+        self._td = tempfile.TemporaryDirectory(prefix="lna_forms_gui_")
+        mem = []
+        for v in self.demo.LNA_VG:
+            z = self.demo.lna_noise(v, np.array([self.demo.LNA_F0]))
+            mem.append({"nfmin": z["nfmin"], "nf": z["nf"], "rn": z["rn"], "gamma_opt": z["gamma_opt"],
+                        "g_as": z["g_as"], "s21": 10 ** (z["s21(db)"] / 20.0) + 0j,
+                        "s11": 10 ** (z["s11(db)"] / 20.0) + 0j, "s22": np.array([0.5 + 0j]),
+                        "k_stability_factor": z["k_stability_factor"]})
+        dss = []
+        for label, phase in (("lna_obs", True), ("lna_mag", False)):
+            p = os.path.join(self._td.name, label + ".ac0")
+            synth.write_lin_noise_post(p, "vg", self.demo.LNA_VG, [self.demo.LNA_F0], mem, phase=phase)
+            tab = open_post(p, kind="ac", xname="hertz", n_sweep=1)[0]
+            tab.sweep_unit = "V"
+            dss.append(Dataset(label, p, [tab]))
+        self.win.open_datasets(dss, "lna forms")
+        pump()
+
+    def tearDown(self):
+        super(TwoPortNoiseFormsGuiTest, self).tearDown()
+        self._td.cleanup()
+
+    def test_lna_summary_observed_form(self):
+        g = self.win.lna_summary("lna_obs", "ac")
+        # both runs have this table shape, so each role is plotted for lna_obs and lna_mag
+        self.assertEqual([[t.source for t in st.traces][::2] for st in g.strips], [["nfmin(db", "nf(db"],
+                                                                                  ["s21(db", "g_as(mag"]])
+        self.assertEqual([t.mode for st in g.strips for t in st.traces][::2], ["db20", "db20", "db20", "db10"])
+        c = self.win.result(g, g.strips[0].traces[0]).curves[0]
+        self.assertAlmostEqual(float(np.min(c.y)), 0.45, places=5)       # dB as written, not 10*log10 of dB
+        data = dict((m["expr"], rows) for _, m, rows in self.win.measurement_rows())
+        row = [r for r in data["lna:nfmin_db"] if r.run == "lna_obs"][0]
+        self.assertAlmostEqual(row.value, 0.45, places=5)
+        pump()
+        v = self.view(g)
+        self.assertEqual([sw.pi.getAxis("left").labelText for sw in v.strips], ["noise figure (dB)", "gain (dB)"])
+
+    def test_noise_circles_observed_forms(self):
+        v = self.win.noise_circles_dialog("lna_obs", "ac", {"member": 13, "freq": 2.4e9,
+                                                            "levels": [0.25, 0.5, 1.0, 2.0]})
+        self.assertEqual(v.graph.kind, "smith")
+        self.assertEqual(v.graph.traces()[0].source, "gamma_opt")          # built from magnitude and phase
+        pump()
+        self.assertEqual(len(v.noise_info), 4)
+        fmin, rn, gopt, f, _ = v.noise_data()
+        z = self.demo.lna_noise(self.demo.LNA_VG_OPT, self.demo.LNA_F0)
+        self.assertAlmostEqual(10 * math.log10(fmin), 0.45, places=5)
+        self.assertLess(abs(gopt - complex(z["gamma_opt"])), 1e-6)
+        self.assertTrue(v.curves[v.graph.traces()[0].id][0].wave.is_complex)
+        self.assertIsNone(self.win.noise_circles_dialog("lna_mag", "ac", {"member": 13, "freq": 2.4e9,
+                                                                         "levels": [1.0]}))
+        msg = self.win.status_label.text()
+        self.assertIn("gamma_op(mag", msg)
+        self.assertIn("add .PROBE AC gamma_opt(m) gamma_opt(p)", msg)
+
+
 class SessionReloadThemeTest(ViewerTestBase):
     def test_reload_keeps_traces(self):
         src = self.win.open_demo(mc=False)

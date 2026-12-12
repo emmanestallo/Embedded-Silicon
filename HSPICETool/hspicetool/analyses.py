@@ -499,17 +499,21 @@ def _defs():
     add(AnalysisDef(
         "LINNF", "Noise figure (two-port, .LIN)", "rf", ".LIN", linnf_fields,
         sweep_kinds=("none", "param", "data"), needs_ports=True, probe_keyword="AC", measure_keyword="AC",
-        outputs_hint=".ac# (NFMIN, NF, RN, GAMMA_OPT, G_AS, S21(DB) ... with .PROBE AC)",
-        default_probes=(("AC", "nfmin nf rn gamma_opt g_as s21(db) s11(db) s22(db) k_stability_factor"),),
+        outputs_hint=".ac# (NFMIN, NF, RN, GAMMA_OPT(M), GAMMA_OPT(P), G_AS, S21(DB) ... with .PROBE AC)",
+        default_probes=(("AC", "nfmin nf rn gamma_opt(m) gamma_opt(p) g_as s21(db) s11(db) s22(db) "
+                               "k_stability_factor"),),
         sweep_labels=(("param", "Bias or parameter sweep"),),
         help="Two-port noise figure and noise parameters (LNA) through .LIN noisecalc=1.  Syntax: .LIN "
              "noisecalc=1 [listfreq=...] [listcount=val] [listfloor=val] [listsources=1|0], with one .AC "
              "[SWEEP ...] [cmdref .LIN]; HSPICETool writes the .AC from the frequency sweep and the SWEEP of this "
              "entry.  The netlist needs P elements port=1 (input) and port=2 (output); further "
              "ports are terminated in their reference impedance, and with fewer than two the noise calculation "
-             "is skipped [cmdref .LIN]. NFMIN (source at ZOPT), NF (source at the port-1 reference impedance), "
-             "G_AS, G_MAX, G_MSG, G_TUMAX and G_U are written as power ratios, not dB; the viewer shows "
-             "them as 10*log10 (dB10) and keeps the ratio as a display mode. The noise factor is "
+             "is skipped [cmdref .LIN]. NFMIN (source at ZOPT) and NF (source at the port-1 reference impedance): "
+             "the .ac# file of HSPICE 2020 or newer holds them in dB (nfmin(db, nf(db; observed), the 2008 guide "
+             "describes power ratios; G_AS is a power ratio (g_as(mag). A plain GAMMA_OPT probe writes only "
+             "|Gamma_opt| (gamma_op(mag; observed), so the entry probes gamma_opt(m) and gamma_opt(p) "
+             "(typed forms of the 2008 guide; the name written for the phase is not observed). The viewer and "
+             "the self-check read either form through results/linparams.py. The noise factor is "
              "F = 1 + Na/(Ga*k*T0*df) with the fixed reference T0 = 290 K, independent of the simulation "
              "temperature. To plot NFmin against bias, sweep an independent source by its name (SWEEP vg 0.3 "
              "0.9 0.01) or a parameter whose name does not start with V or I. Only one .LIN per deck: use "
@@ -1746,9 +1750,14 @@ PROBE_TEMPLATES = {
         ("Stability factor K (.LIN)", "k_stability_factor", ""),
         ("Mu stability factor (.LIN)", "mu_stability_factor", ""),
         ("Maximum gain (.LIN)", "g_max", ""),
-        ("Optimum source reflection (.LIN)", "gamma_opt", ""),
-        ("Two-port noise set (.LIN noisecalc=1)", "nfmin nf rn gamma_opt g_as",
-         "NFMIN, NF and G_AS are power ratios (dB = 10*log10); RN in ohms, GAMMA_OPT complex [cmdref .LIN]."),
+        ("Optimum source reflection (.LIN)", "gamma_opt(m) gamma_opt(p)",
+         "Magnitude and phase of GAMMA_OPT: a plain gamma_opt writes only |Gamma_opt| in the .ac# of HSPICE 2020 "
+         "or newer (observed) (unchecked: typed forms (M) (P) taken from the 2008 guide; the name written for "
+         "the phase is not observed)"),
+        ("Two-port noise set (.LIN noisecalc=1)", "nfmin nf rn gamma_opt(m) gamma_opt(p) g_as",
+         "The .ac# of HSPICE 2020 or newer holds NFMIN and NF in dB (observed; the 2008 guide describes power "
+         "ratios), G_AS as a power ratio, RN in ohms (unchecked: typed forms (M) (P) of GAMMA_OPT taken from the "
+         "2008 guide; the name written for the phase is not observed)"),
         ("AC mismatch total", "acm_total", ".ACMATCH result [sa p.572]."),
     ],
     "NOISE": [
@@ -1819,8 +1828,9 @@ PROBE_TEMPLATES = {
                "[rf p.262]."),
               ("Noise figures", "nf ssnf dsnf", "")],
     "HBLSP": [("S21 in dB", "s21(db)", "Only first-harmonic S-parameters [rf p.267]."),
-              ("Two-port noise", "nfmin gamma_opt rn", "G_AS NF RN YOPT GAMMA_OPT NFMIN VN2 ZCOR GN RHON "
-               "YCOR ZOPT IN2; node voltages are not supported.")],
+              ("Two-port noise", "nfmin gamma_opt(m) gamma_opt(p) rn", "G_AS NF RN YOPT GAMMA_OPT NFMIN VN2 ZCOR GN "
+               "RHON YCOR ZOPT IN2; node voltages are not supported (unchecked: typed forms (M) (P) of GAMMA_OPT "
+               "taken from the 2008 .LIN guide)")],
     "SN": [("Node voltage (time)", "v(out)", "Time domain as for TRAN [rf p.135]."),
            ("Source current (time)", "i(vload)", "")],
     "SNFD": [("Harmonic of a node", "v(out)[1]", "Frequency domain of .SN/.SNOSC, same TYPE list as HB; "
@@ -1888,11 +1898,13 @@ MEASURE_TEMPLATES = {
         ("Loop-gain crossover (LSTB)", "WHEN lstb(db)=0 FALL=1", "[cmdref p.210]"),
         ("Phase margin (LSTB)", "FIND lstb(p) WHEN lstb(db)=0", "[cmdref p.210]"),
         ("AC mismatch", "ACM_Total", ".ACMATCH [cmdref p.204]."),
-        ("NFmin at a frequency", "FIND nfmin AT=2.4g", "NFMIN of .LIN noisecalc=1 is a power ratio, not dB "
-         "(NFmin in dB = 10*log10 of the result); with a bias SWEEP one row per bias point "
+        ("NFmin at a frequency", "FIND nfmin AT=2.4g", "The .ac# file of HSPICE 2020 or newer holds NFMIN and NF "
+         "in dB (observed); the 2008 guide describes a power ratio; what .MEASURE returns is not observed: compare "
+         "with the viewer before using the number; with a bias SWEEP one row per bias point "
          "(unchecked: NFMIN in .MEASURE AC is not shown in the reference, only in .PRINT/.PROBE AC)"),
         ("Minimum of NFmin over the sweep axis", "MIN nfmin", "Minimum over the frequency points of each run or "
-         "sweep member; NFMIN is a power ratio, not dB (dB = 10*log10); the minimum over a bias sweep is "
+         "sweep member; the .ac# file of HSPICE 2020 or newer holds NFMIN in dB (observed), the 2008 guide "
+         "describes a power ratio, what .MEASURE returns is not observed; the minimum over a bias sweep is "
          "found by the viewer's LNA noise summary "
          "(unchecked: NFMIN in .MEASURE AC is not shown in the reference, only in .PRINT/.PROBE AC)"),
     ],
@@ -2011,6 +2023,9 @@ def unchecked_report():
                "step form; DATA= or MONTE= with a typed second sweep")
     out.append("Measure-file suffixes of SN, SNFD, SNAC, SNNOISE, HBTR, ENV, ACPHASENOISE are not stated "
                "(the run-directory cleaning matches every <stem>.* file, so this does not matter there)")
+    out.append("LINNF default probes gamma_opt(m) gamma_opt(p): typed .LIN output forms taken from the 2008 guide "
+               "(R I M P PD PR DB); a plain gamma_opt writes only gamma_op(mag (observed 2026-12-13); whether the "
+               "typed forms are accepted and the name written for the phase are not observed")
     out.append(".OPTION SAMPLING_METHOD (Monte Carlo sampling setting of the setup): option name from "
                "general knowledge, not in the reference")
     out.append("Monte Carlo split runs: 'MONTE=n firstrun=k' per chunk is documented for .DC/.AC/.TRAN; the "

@@ -323,7 +323,7 @@ class Analyses(GuiBase):
         w = self.open()
         w.rf_tab.add("LINNF")
         self.assertTrue(w.wait_idle())
-        want = "nfmin nf rn gamma_opt g_as s21(db) s11(db) s22(db) k_stability_factor"
+        want = "nfmin nf rn gamma_opt(m) gamma_opt(p) g_as s21(db) s11(db) s22(db) k_stability_factor"
         self.assertEqual([(p.analysis_keyword, p.expr) for p in w.setup.probes], [("AC", want)])
         self.assertIn(".PROBE AC " + want, w.outputs_tab.p_preview.toPlainText())
         w.rf_tab.add("LINNF")                                             # a second entry adds no duplicate

@@ -838,9 +838,10 @@ class WaveViewer(QtWidgets.QMainWindow):
         params = {"stem": True} if analysis_base(analysis) in STEM_KINDS else {}
         return self.session.add_graph("sweep", analysis, title, xkey, logx, params)
 
-    def _default_mode(self, analysis, name):
-        if C.power_ratio(name, analysis):
-            return "db10"                    # .LIN NFMIN, NF, G_AS ...: power ratios shown as 10·log10
+    def _default_mode(self, analysis, name, dataset=None):
+        tab = self.ctx.table(dataset, analysis) if dataset is not None else None
+        if C.power_ratio(name, analysis, tab):
+            return "db10"                    # .LIN NFMIN, NF, G_AS ... as power ratios: shown as 10·log10
         if analysis_base(analysis) in STEM_KINDS and name.lower().startswith("p("):
             return "dbm"
         return "db20"
@@ -877,7 +878,8 @@ class WaveViewer(QtWidgets.QMainWindow):
             strip = None
             for p in items:
                 t = Trace(dataset=p["dataset"], analysis=analysis, source=p["name"], kind="signal",
-                          mode=mode or self._default_mode(analysis, p["name"]), run_color=run_color, members=members,
+                          mode=mode or self._default_mode(analysis, p["name"], p["dataset"]), run_color=run_color,
+                          members=members,
                           markers="@" in analysis)          # values against a sweep: one marker per member
                 if strip is None:
                     strip = self.session.add_trace(g, t, w)
@@ -901,7 +903,7 @@ class WaveViewer(QtWidgets.QMainWindow):
             strip = None if where == "new" else where
             for p in items:
                 t = Trace(dataset=p["dataset"], analysis=p["analysis"], source=p["name"],
-                          mode=self._default_mode(p["analysis"], p["name"]))
+                          mode=self._default_mode(p["analysis"], p["name"], p["dataset"]))
                 idx = self.session.add_trace(g, t, "new" if strip is None else strip)
                 if strip is None:
                     self._new_strip_logy(g, idx, t)
@@ -928,7 +930,7 @@ class WaveViewer(QtWidgets.QMainWindow):
             strip = None
             for lb in runs:
                 t = Trace(dataset=lb, analysis=p["analysis"], source=p["name"], run_color=True, group=group,
-                          mode=self._default_mode(p["analysis"], p["name"]))
+                          mode=self._default_mode(p["analysis"], p["name"], lb))
                 strip = self.session.add_trace(g, t, self._where("default") if strip is None else strip)
                 out.append(t)
             self._show_graph(g)
@@ -1272,7 +1274,7 @@ class WaveViewer(QtWidgets.QMainWindow):
                     continue
                 for lb in runs:
                     t = Trace(dataset=lb, analysis=an_plot, source=names[role], kind="signal", run_color=multi,
-                              mode=self._default_mode(an_plot, names[role]), markers="@" in an_plot)
+                              mode=self._default_mode(an_plot, names[role], lb), markers="@" in an_plot)
                     idx = self.session.add_trace(g, t, "new" if idx is None else idx)
         for key, label, unit in C.LNA_ITEMS:
             sw = tab.sweep_name if tab.n_members() > 1 else "frequency"
@@ -1305,8 +1307,12 @@ class WaveViewer(QtWidgets.QMainWindow):
         names = C.lna_names(tab)
         missing = [r for r in ("nfmin", "rn", "gamma_opt") if r not in names]
         if missing:
-            self.status("Noise circles need nfmin, rn and gamma_opt: add .PROBE AC %s" % " ".join(missing),
-                        error=True)
+            self.status("Noise circles need nfmin, rn and gamma_opt: add .PROBE AC %s"
+                        % " ".join("gamma_opt(m) gamma_opt(p)" if r == "gamma_opt" else r for r in missing), error=True)
+            return None
+        gsrc, why = C.gamma_opt_source(tab)
+        if gsrc is None:                     # e.g. only |Γopt| stored (gamma_op(mag): the phase is not in the file
+            self.status("Noise circles: %s" % why, error=True)
             return None
         if params is None:
             try:
@@ -1325,7 +1331,7 @@ class WaveViewer(QtWidgets.QMainWindow):
         if g is None:
             g = self.session.add_graph("smith", analysis, "Noise circles · %s" % dataset, "frequency")
             an_plot = self._effective_analysis(dataset, analysis)
-            self.session.add_trace(g, Trace(dataset=dataset, analysis=an_plot, source=names["gamma_opt"]), "new")
+            self.session.add_trace(g, Trace(dataset=dataset, analysis=an_plot, source=gsrc), "new")
         g.params["noise"] = {"dataset": dataset, "analysis": analysis, "member": int(params["member"]),
                              "freq": float(params["freq"]), "levels": [float(x) for x in params["levels"]]}
         return self._show_graph(g)
@@ -1432,7 +1438,7 @@ class WaveViewer(QtWidgets.QMainWindow):
         res = self.result(g, t)
         cplx = res.ok and res.curves and res.curves[0].is_complex and not res.curves[0].xy
         base = analysis_base(t.analysis)
-        ratio = (not cplx) and C.power_ratio(t.source, t.analysis)
+        ratio = (not cplx) and C.power_ratio(t.source, t.analysis, self.ctx.table(t.dataset, t.analysis))
         if cplx or base in STEM_KINDS or ratio:
             grp = QtWidgets.QActionGroup(menu) if hasattr(QtWidgets, "QActionGroup") else QtGui.QActionGroup(menu)
             modes = ("db20", "mag", "phase", "real", "imag", "gd") if cplx else ()

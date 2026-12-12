@@ -27,9 +27,24 @@ RC deck with POST=2 POST_VERSION=2001 PROBE=1; main case only):
   O3  `.ac0` of `.AC` + `.NOISE`: `HERTZ v(out vdb(out vp(out onoise(mag inoise(m ag` -- a header line
       break falls inside the name `inoise(mag`, so the header is a character stream cut into lines;
       `onoise(mag` in the same file is intact.
-Still not observed: the AC/noise column widths read with the join (H1-H3) and the noise values; the
-record length of the header lines; whether the terminator is ever cut (H4); `VOLTS`-like names for
-current-source or parameter DC sweeps; every HSPICE RF file (A8, A9); Monte Carlo files.
+Observed on the second server run (2026-12-13, same setup, `--selfcheck --rf`):
+  O3' the main case reads completely: header lines of fixed length 80 with `inoise(m` + `ag` joined (H1-H3), AC
+      and noise values as expected, `.hb0` with the independent variable `HERTZ` (A8 for .hb#);
+  O4  `.ac0` of `.AC POI 1 1MEG SWEEP rser 10 100 10` with `.LIN noisecalc=1` and `.PROBE AC nfmin nf rn gamma_opt
+      g_as s21(db) s11(db) s22(db) k_stability_factor`: names after the last integer token
+      `HERTZ nfmin(db nf(db rn(mag gamma_op(mag g_as(mag s21(db s11(db s22(db k_stabil(mag rser` -- the base name
+      cut to 8 characters (gamma_opt -> gamma_op, k_stability_factor -> k_stabil), a type word after an unclosed
+      parenthesis, the sweep name last; 10 tables of 11 values (the rser value, then one row of 10 real columns:
+      every signal ONE real column, gamma_op(mag and k_stabil(mag included). Meaning (checked against the
+      self-check's closed forms): nf(db nfmin(db in dB (10*log10 of the power ratio), rn(mag RN in ohms,
+      gamma_op(mag |Gamma_opt| only (no phase in the file), g_as(mag a linear power ratio, k_stabil(mag linear.
+      Header layout of that file (engineer's description): the first line starts with six 4-digit fields
+      without separators `0001 0009 0001 0000 0000 2001` followed directly by the title, then title, date and
+      copyright text, the number of sweep members (10), 10 integer type codes (HERTZ and one per signal, none
+      for the sweep name), the 11 names, `$&%#`; header lines of 80 characters; 13-character numbers, 6 per line.
+Still not observed: what HSPICE writes for a typed request such as gamma_opt(p) (the phase name; O4 shows only
+the magnitude); how a complex signal enters the count fields (C1); `VOLTS`-like names for current-source or
+parameter DC sweeps; the other HSPICE RF files (A8); Monte Carlo files.
 What this module adds (the tool's own inference -- to be confirmed on a real run):
   A1  the transient independent variable is named `time` (observed, O1);
   A2  the name list starts after the last integer-looking header token (the independent-variable
@@ -41,7 +56,10 @@ What this module adds (the tool's own inference -- to be confirmed on a real run
       mu_stability_factor (plain or decorated), and the harmonic-index / tone-frequency columns n<k> f<k>;
       the .LIN quantities gamma_opt zopt yopt zcor ycor rhon and the network parameters sNN yNN zNN hNN
       (also s(m,n)) are complex (two columns) when written plain and one real column in their typed forms
-      (db) (m) (p) (pd) (pr) (r) (i) (t) (td);
+      (db) (m) (p) (pd) (pr) (r) (i) (t) (td); after O4: a name `base(type` whose base is one of these scalar /
+      .LIN bases, written in full or cut to its first 8 characters (linparams.parse_name), is one real column
+      whatever the type word (a word outside db mag m p pd ph... pr r re real i im imag t td gives a warning);
+      a plain complex .LIN name stays two columns, and other bases (`v(mag`: a node called mag) keep R6;
   A4  the outer-sweep names are the last n_sweep header tokens; a token `sweep` just before them
       is a keyword, not a signal, and fixes n_sweep to the number of names after it (the `.ev#`
       header printed in the HSPICE RF user guide p.274: `hertz v(in) v(out) n0 f0 n1 f1 sweep
@@ -59,10 +77,20 @@ What this module adds (the tool's own inference -- to be confirmed on a real run
       v( i( p( signals complex in frequency-domain files. For hb and env spectra the x check is
       relaxed to "non-decreasing, or the same harmonic list in every sweep member" (mixing
       products need not be sorted); a warning says so when it is used;
-  A9  .LIN noisecalc=1 outputs probed with .PROBE AC go to the .ac# file with the column rules of A3
-      (NFMIN, NF, G_AS ... one real column holding a power ratio, GAMMA_OPT complex); with `.AC POI 1 f
-      SWEEP var` every sweep member holds one frequency point. How HSPICE writes these columns has not been
-      observed: the --rf self-check (nf_lin case) is the check.
+  A9  .LIN noisecalc=1 outputs probed with .PROBE AC go to the .ac# file with the column rules of A3; with
+      `.AC POI 1 f SWEEP var` every sweep member holds one frequency point (O4). Two forms are read: the 2008
+      guide's (plain names, NFMIN NF G_AS power ratios, GAMMA_OPT complex) and the observed one (O4). The reader
+      converts nothing; results/linparams.py gives every consumer the canonical value of either form.
+
+Header count fields (C1-C3, from the engineer's description of one file, O4; their meaning is inferred):
+  C1  a header that starts with 24 digits is read as six 4-digit fields: independent variables, probe signals,
+      sweep parameters, two fields seen as 0000, post version (`info["header_counts"]`, None without them);
+  C2  the counts are used only when independent + probes + sweeps equals the number of header names (tokens after
+      the last integer token) of the tokenisation in use; column widths are never derived from them (how a
+      complex signal enters the counts is not observed);
+  C3  they are a preference, never a reason to reject: when several layouts fit (no deck hint, or the B2 tie),
+      the one whose sweep count is the third field is taken ("layout inferred" warning naming it); a deck hint
+      that disagrees with the third field is kept, with a warning naming both numbers.
 
 Header tokenisation (because of O3):
   H1  the header keeps its physical lines; it is "fixed-record" when it has at least two lines before
@@ -99,13 +127,17 @@ Which layout applies (independent-variable column and number of leading sweep va
   values of every table). The table keeps the x name as written in the file (`VOLTS`).
 
 Table facts in `info` besides the layout: tokenisation ('plain'/'joined'), header_fixed_record,
-header_record_length (None unless fixed-record), terminator_cut, joined_names.
+header_record_length (None unless fixed-record), terminator_cut, joined_names, header_counts (C1).
 
 Name normalisation for lookup (the stored names stay as in the file):
   N1  case and whitespace are ignored (dataset.canonical_name): `V( OUT )` finds `v(out`;
   N2  a missing closing parenthesis is restored: `v(out` is also found as `v(out)`;
   N3  `onoise(mag` / `onoise(m` (and inoise) are also found as `onoise`, unless a plain one exists;
-  N4  a name that occurs twice in one file is stored as `name#2`, `name#3`, ... (warning).
+  N4  a name that occurs twice in one file is stored as `name#2`, `name#3`, ... (warning);
+  N5  a typed scalar / .LIN name is also found by its full canonical spellings: `gamma_op(mag` as gamma_opt(mag)
+      or gamma_opt(m), `k_stabil(mag` as k_stability_factor(m), `nfmin(db` as nfmin(db); a plain request
+      (nfmin, k_stability_factor) finds the stored typed name only when it is the one stored form of its base
+      (with gamma_opt(m) and gamma_opt(p) stored, a plain gamma_opt finds nothing).
 
 Laziness: opening a file reads the header and scans the data once for the table ends (R4) without
 converting the numbers; the numbers of a table are converted on first access, in chunks, into
@@ -119,6 +151,7 @@ from collections import OrderedDict, namedtuple
 import numpy as np
 
 from .dataset import WaveError, ResultTable, canonical_name
+from .linparams import REAL_AC_NAMES, REAL_LIN_NAMES, parse_name, typed_aliases
 
 __all__ = ["ResultError", "PostTable", "open_post", "is_post_file", "kind_from_suffix", "split_suffix",
            "suffix_label", "default_xname", "WAVE_SUFFIXES", "unit_of", "lookup_aliases", "parse_number", "TERMINATOR"]
@@ -141,12 +174,10 @@ _POST_FIX = "set .option post=2 post_version=2001 (the tool's default) and rerun
 # scalar noise / phase-noise / jitter outputs, harmonic index n<k> and tone frequency f<k> columns)
 _REAL_AC_PREFIX = ("vdb(", "vdbm(", "vm(", "vp(", "vpd(", "vpr(", "vr(", "vi(", "vt(",
                    "idb(", "idbm(", "im(", "ip(", "ipd(", "ipr(", "ir(", "ii(", "it(", "par(")
-_REAL_AC_NAMES = ("nf", "nfmin", "rn", "phnoise", "ssnf", "dsnf", "onoise", "inoise", "jitter", "la", "ltotal",
-                  "hertz")
+_REAL_AC_NAMES = REAL_AC_NAMES     # nf nfmin rn phnoise ssnf dsnf onoise inoise jitter la ltotal hertz (linparams)
 _INDEX_COLUMN = re.compile(r"^[nf]\d+$")            # n0 f0 n1 f1 of the .ev#/.hb# layout (RF guide p.274)
 # .LIN two-port outputs [cmdref .LIN]: real scalars (power ratios, noise resistances/conductances, stability)
-_REAL_LIN_NAMES = ("vn2", "in2", "gn", "g_as", "g_max", "g_msg", "g_tumax", "g_u", "k_stability_factor",
-                   "mu_stability_factor")
+_REAL_LIN_NAMES = REAL_LIN_NAMES   # vn2 in2 gn g_as g_max g_msg g_tumax g_u k_stability_factor mu_stability_factor
 # complex when written plain, one real column in a typed form such as s21(db) or y(3,1)(m) (A3)
 _COMPLEX_LIN = re.compile(r"^(?:[syzh]\d\d|[syzh]\(\d+,\d+\)|gamma_opt|zopt|yopt|zcor|ycor|rhon)"
                           r"(?P<typed>\((?:db|m|p|pd|pr|r|i|t|td)\)?)?$")
@@ -233,7 +264,9 @@ def unit_of(name, kind=None):
     """A5: unit from the name (and the file kind) only. time s, hertz Hz, v( V, i( A, onoise/inoise V/sqrt(Hz)
     (dB when decorated `(db`), vdb( idb( dB, vp( deg; RF guide: phnoise dBc/Hz, nf ssnf dsnf dB, jitter s;
     otherwise ''. In .ac# files (kind 'ac', where .LIN writes) nf is the .LIN noise factor, a power ratio:
-    no unit; the .LIN outputs (nfmin, g_as, rn, gamma_opt, ...) are left unit-less as well."""
+    no unit; the .LIN outputs (nfmin, g_as, rn, gamma_opt, ...) are left unit-less as well. Typed scalar / .LIN
+    names (A3, O4: nfmin(db, s21(db, gamma_op(phase ...): `(db` -> dB, phase -> deg or rad, group delay -> s;
+    the magnitude/real/imaginary forms keep the unit of the plain name (none for the .LIN outputs)."""
     n = canonical_name(name)
     if n == "time":
         return "s"
@@ -243,6 +276,11 @@ def unit_of(name, kind=None):
         return "V"
     if n.startswith(("onoise", "inoise")):
         return "dB" if n[6:].startswith("(db") else "V/sqrt(Hz)"
+    ln = parse_name(n)
+    if ln is not None and ln.word is not None and ln.base != "phnoise":
+        u = {"db": "dB", "phase_deg": "deg", "phase_rad": "rad", "delay": "s"}.get(ln.cls)
+        if u is not None:
+            return u
     base = n.split("(")[0]
     if base == "phnoise":
         return "dBc/Hz"
@@ -262,7 +300,7 @@ def unit_of(name, kind=None):
 
 
 def lookup_aliases(name):
-    """Extra lookup keys of a stored name (N2, N3), canonical form."""
+    """Extra lookup keys of a stored name (N2, N3, N5), canonical form."""
     n = canonical_name(name)
     out = []
     opened = n.count("(") - n.count(")")
@@ -271,14 +309,20 @@ def lookup_aliases(name):
     m = re.match(r"^([io]noise)\((mag|m)\)?$", n)
     if m:
         out.append(m.group(1))
+    for k in typed_aliases(n):                           # N5: gamma_op(mag <- gamma_opt(mag) gamma_opt(m) ...
+        if k not in out:
+            out.append(k)
     return out
 
 
 def _ac_width(name):
-    """Columns of one signal of a frequency-domain file: R6 plus A3."""
+    """Columns of one signal of a frequency-domain file: R6 plus A3 and O4."""
     n = canonical_name(name)
     if "noise" in n or n.startswith(_REAL_AC_PREFIX) or n.startswith("vswr(") or _INDEX_COLUMN.match(n):
         return 1
+    ln = parse_name(n)
+    if ln is not None and ln.word is not None:
+        return 1          # O4: a known scalar/.LIN base (in full or cut to 8 characters) with a type word
     m = _COMPLEX_LIN.match(n)
     if m:
         return 1 if m.group("typed") else 2
@@ -470,6 +514,23 @@ def _find_terminator(buf):
     return m.start(), m.end(), (m.end() - m.start()) != len(TERMINATOR)
 
 
+_COUNTS = re.compile(r"^\s*(\d{4})(\d{4})(\d{4})(\d{4})(\d{4})(\d{4})")
+
+
+def _header_counts(text):
+    """C1: the six 4-digit fields at the start of the header (24 digits without separators), as ints, or None."""
+    m = _COUNTS.match(text)
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+def _count_sweeps(counts, tk):
+    """C2: the sweep count of the header count fields when independent + probes + sweeps equals the number of
+    header names of tokenisation tk (tokens after the last integer token); else None (the counts are ignored)."""
+    if counts is None or counts[0] + counts[1] + counts[2] != len(tk.tokens) - tk.first_name:
+        return None
+    return counts[2]
+
+
 def _first_name_index(tokens):
     last_int = -1
     for i, t in enumerate(tokens):
@@ -554,6 +615,7 @@ class _Reader(object):
         self.data_start = end
         rest = buf[self.data_start:]                         # skip the whitespace after the terminator
         self.data_start += len(rest) - len(rest.lstrip())
+        self.header_counts = _header_counts(text)
         toks, self.fixed_record, self.record_length = _tokenisations(text)
         self.tokenisations = toks                            # in trial order (H1-H3 of the module docstring)
         self.use(toks[0])
@@ -834,6 +896,22 @@ def _choose(rd, heads, kind, xname, n_sweep):
         rd.use(tks[0])
         return ResultError(_report(rd, heads, "several layouts fit", tried))
 
+    counts = getattr(rd, "header_counts", None)
+
+    def by_counts(tk, acc):
+        """C3: among several fitting layouts, the one whose sweep count is the header's third count field
+        (independent + probes + sweeps = number of names) -> (layout, alternatives) or None."""
+        cs = _count_sweeps(counts, tk)
+        if cs is None:
+            return None
+        pref = [lay for lay in acc if lay.n_sweep == cs]
+        if len(pref) > 1:
+            pref = [lay for lay in pref if lay.xpos == tk.first_name]
+        if len(pref) != 1:
+            return None
+        return pref[0], ["%s (the header count fields give %d sweep value(s))" % (describe(lay), cs)
+                         for lay in acc if lay is not pref[0]]
+
     def stage1(tk):
         """B1/B2 on one tokenisation -> (layout or None, warnings, inferred, alternatives)."""
         rd.use(tk)
@@ -847,11 +925,17 @@ def _choose(rd, heads, kind, xname, n_sweep):
                          % (toks[first], fixed_x))
             acc = candidates(tk, lambda i: toks[i].lower() == fixed_x, hint_s)
             if len(acc) > 1:
-                raise several(tk)
+                bc = by_counts(tk, acc)
+                if bc is None:
+                    raise several(tk)
+                return bc[0], warns, True, bc[1]
             return (acc[0] if acc else None), warns, not exact, []
         acc = candidates(tk, lambda i: i == first, hint_s)
         if len(acc) <= 1:
             return (acc[0] if acc else None), warns, not exact, []
+        bc = by_counts(tk, acc)
+        if bc is not None:
+            return bc[0], warns, True, bc[1]
         strict = [lay for lay in acc if _x_strict(rd, heads, lay)]
         tied = strict if strict else acc
         if len(tied) == 1:
@@ -869,6 +953,11 @@ def _choose(rd, heads, kind, xname, n_sweep):
     def done(lay, warns, inferred, alts):
         rd.warnings.extend(warns)
         toks = rd.tokens
+        cs = _count_sweeps(counts, rd.tok)
+        if n_sweep is not None and len(hint_s) == 1 and cs is not None and cs != hint_s[0]:
+            rd.warnings.append("the deck gives %d sweep value(s) per table, the header count fields of the file %d "
+                               "(fields %s); the deck's number is used" % (hint_s[0], cs, " ".join(
+                                   "%04d" % c for c in counts)))
         if inferred:
             rd.warnings.append("layout inferred: independent variable %r, %d sweep value(s) per table%s%s"
                                % (toks[lay.xpos], lay.n_sweep, ", one flat table split in segments" if lay.flat else "",
@@ -903,9 +992,15 @@ def _choose(rd, heads, kind, xname, n_sweep):
         acc = candidates(tk, lambda i: True, hint_s)
         if len(acc) == 1:
             return done(acc[0], [], True, [])
+        bc = by_counts(tk, acc) if len(acc) > 1 else None
+        if bc is not None:
+            return done(bc[0], [], True, bc[1])
     acc = candidates(tk, lambda i: True, all_s)
     if len(acc) == 1:
         return done(acc[0], [], True, [])
+    bc = by_counts(tk, acc) if len(acc) > 1 else None
+    if bc is not None:
+        return done(bc[0], [], True, bc[1])
     raise ResultError(_report(rd, heads, "no layout fits" if not acc else "several layouts fit", tried))
 
 
@@ -1015,6 +1110,21 @@ def _make_table(rd, kind, lay, xname, heads):
     for s in stored:
         for a in lookup_aliases(s):
             aliases.setdefault(a, s)
+    # N5: a plain request (nfmin, k_stability_factor) finds the one stored form of its base when that form is typed
+    by_base = OrderedDict()
+    freq = kind in _FREQ_KINDS or canonical_name(xname) == "hertz"
+    for s in stored:
+        ln = parse_name(s)
+        if ln is None:
+            continue
+        by_base.setdefault(ln.base, []).append(ln)
+        if freq and ln.cls == "unknown":
+            warnings.append("signal %r: type word %r after the parenthesis is not a known type (db, mag/m, p/pd/ph..., "
+                            "pr, r, i); read as one real column of unknown meaning" % (s, ln.word))
+    for base, lns in by_base.items():
+        if len(lns) == 1 and lns[0].word is not None:
+            for key in (base, lns[0].written):
+                aliases.setdefault(key, lns[0].stored)
     layout = []
     col = 1
     for s, wdt in zip(stored, lay.widths):
@@ -1058,11 +1168,21 @@ def _make_table(rd, kind, lay, xname, heads):
         "tokenisation": rd.tok.label, "header_fixed_record": rd.fixed_record,
         "header_record_length": rd.record_length, "terminator_cut": rd.terminator_cut,
         "joined_names": [t for i, t in rd.tok.merged if i >= rd.first_name],
+        "header_counts": _counts_info(rd),
     }
     tab = PostTable(kind, xname, unit_of(xname), stored, units, sweep_name, sweep_values, blocks,
                     aliases=aliases, warnings=warnings, info=info)
     loader.table = tab
     return tab
+
+
+def _counts_info(rd):
+    """info['header_counts'] (C1-C2): None without the 24 digits, else the fields and whether they fit the names."""
+    c = getattr(rd, "header_counts", None)
+    if c is None:
+        return None
+    return {"independent": c[0], "probes": c[1], "sweeps": c[2], "post_version": c[5], "fields": list(c),
+            "names": len(rd.tokens) - rd.first_name, "matches_names": _count_sweeps(c, rd.tok) is not None}
 
 
 def _bind(fn, k):
