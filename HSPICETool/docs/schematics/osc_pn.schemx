@@ -1,0 +1,575 @@
+{
+  "elements": [
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "E2301B46-7815-51DD-9055-7C2AA33C7DDB",
+      "inputs": 2,
+      "kind": "inductor",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "L_1",
+      "plate": "flat",
+      "pos": [
+        0.0,
+        50.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": true,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": true,
+      "swapInputs": false,
+      "text": "",
+      "value": "10 µH",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "489198D3-B9F3-5D1C-A667-D89D3942BE26",
+      "inputs": 2,
+      "kind": "capacitor",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "C_1",
+      "plate": "flat",
+      "pos": [
+        70.0,
+        50.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": true,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": true,
+      "swapInputs": false,
+      "text": "",
+      "value": "1 nF",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "6187D12D-17B6-5B7F-A563-BB7494A7E27E",
+      "inputs": 2,
+      "kind": "resistor",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "R_1",
+      "plate": "flat",
+      "pos": [
+        140.0,
+        50.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": true,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": true,
+      "swapInputs": false,
+      "text": "",
+      "value": "2 kΩ",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "D33BA8BE-3E1E-5936-B160-D710FD516BCD",
+      "inputs": 2,
+      "kind": "vccs",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        -8.11
+      ],
+      "mark": "+",
+      "name": "G_1",
+      "plate": "flat",
+      "pos": [
+        210.0,
+        50.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": true,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": true,
+      "swapInputs": false,
+      "text": "",
+      "value": "i = −gneg·v + gcub·v³",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "9EA09893-3A75-5245-98B4-38DD73777028",
+      "inputs": 2,
+      "kind": "text",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "",
+      "plate": "flat",
+      "pos": [
+        253.17,
+        50.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": false,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": false,
+      "swapInputs": false,
+      "text": "v = v(out)",
+      "value": "",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "523461DC-2DF4-55DC-94D8-2AF1B7C2463A",
+      "inputs": 2,
+      "kind": "text",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "",
+      "plate": "flat",
+      "pos": [
+        262.19,
+        64.64
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": false,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": false,
+      "swapInputs": false,
+      "text": "gneg = 1 mS",
+      "value": "",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "22FDDFAE-C9E0-5D2E-87DF-932B518364E2",
+      "inputs": 2,
+      "kind": "text",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "",
+      "plate": "flat",
+      "pos": [
+        281.2,
+        79.28
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": false,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": false,
+      "swapInputs": false,
+      "text": "gcub = 0.667 mS/V²",
+      "value": "",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "CE25B404-60A4-5CC2-9E22-F8E88359362A",
+      "inputs": 2,
+      "kind": "terminal",
+      "labelAbove": false,
+      "labelOffset": [
+        6.0,
+        -6.0
+      ],
+      "mark": "+",
+      "name": "out",
+      "plate": "flat",
+      "pos": [
+        30.0,
+        -20.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": true,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": false,
+      "swapInputs": false,
+      "text": "",
+      "value": "",
+      "width": 60
+    },
+    {
+      "activeLow": false,
+      "bent": false,
+      "clocked": false,
+      "core": false,
+      "dashed": false,
+      "differential": false,
+      "dots": 1,
+      "flip": false,
+      "fontSize": 0,
+      "gate": "and",
+      "grounded": false,
+      "hasReset": false,
+      "hasSet": false,
+      "height": 40,
+      "hysteresis": false,
+      "id": "B6E32866-529B-5FBA-810B-797AA2DBF145",
+      "inputs": 2,
+      "kind": "ground",
+      "labelAbove": false,
+      "labelOffset": [
+        0.0,
+        0.0
+      ],
+      "mark": "+",
+      "name": "",
+      "plate": "flat",
+      "pos": [
+        100.0,
+        100.0
+      ],
+      "rot": 0,
+      "rounded": false,
+      "showName": false,
+      "showQ": true,
+      "showQbar": true,
+      "showValue": false,
+      "swapInputs": false,
+      "text": "",
+      "value": "",
+      "width": 60
+    }
+  ],
+  "settings": {
+    "bottomPlate": "curved",
+    "capStyle": "standard",
+    "dotRadius": 2.5,
+    "fontFamily": "Arial",
+    "fontSize": 12.0,
+    "inductorStyle": "humps4",
+    "italic": false,
+    "lineWidth": 1.5,
+    "mosStyle": "razavi",
+    "mosWeight": 1,
+    "resistorStyle": "zigzag",
+    "wireJumps": true
+  },
+  "version": 2,
+  "wires": [
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "14B6DD86-F8DC-5757-8C90-2B5BCEB13DBA",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          20.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "3338D3F9-493B-5640-8A98-1BED97C59B47",
+      "points": [
+        [
+          0.0,
+          80.0
+        ],
+        [
+          0.0,
+          100.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "C8A4F6D3-4425-5A6E-8127-F2324FB08F9E",
+      "points": [
+        [
+          70.0,
+          0.0
+        ],
+        [
+          70.0,
+          20.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "EB4CF9A1-AC7F-55E4-947B-ACD7B0DBFC2A",
+      "points": [
+        [
+          70.0,
+          80.0
+        ],
+        [
+          70.0,
+          100.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "146EE64E-B7D3-50BC-8730-5FA6B0CC8F81",
+      "points": [
+        [
+          140.0,
+          0.0
+        ],
+        [
+          140.0,
+          20.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "3ADC003F-4157-52E5-89D8-F23A51EF1B32",
+      "points": [
+        [
+          140.0,
+          80.0
+        ],
+        [
+          140.0,
+          100.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "DFC9B857-B31F-5745-8F42-66A8EE2248B0",
+      "points": [
+        [
+          210.0,
+          0.0
+        ],
+        [
+          210.0,
+          20.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "1EE9A3D0-D7F4-53FE-871E-62654B9433C1",
+      "points": [
+        [
+          210.0,
+          80.0
+        ],
+        [
+          210.0,
+          100.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "2819675C-1579-568C-8953-21D1C93536BE",
+      "points": [
+        [
+          30.0,
+          0.0
+        ],
+        [
+          30.0,
+          -20.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "BF9F4C11-5B34-5E6D-819D-6119ED8C080A",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          210.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "arrowEnd": false,
+      "arrowStart": false,
+      "dashed": false,
+      "id": "48BD0D12-7076-5EC1-82DD-E24B25E2F4F5",
+      "points": [
+        [
+          0.0,
+          100.0
+        ],
+        [
+          210.0,
+          100.0
+        ]
+      ]
+    }
+  ]
+}
