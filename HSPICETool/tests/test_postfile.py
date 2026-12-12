@@ -803,6 +803,88 @@ class PostFileTest(unittest.TestCase):
         self.assertEqual(tab.info["width_rule"], "names")
         self.assertTrue(all(w == (1, 1, 1) for w in tab.info["widths"].values()), tab.info["widths"])
 
+    def test_observed_pn0(self):
+        """O7: the observed .pn0 layout (synth default): 41 points, nlp_l(f) one real column in dBc/Hz found by a
+        phnoise request, values exact to the printed digits (x %.7e, y %.6e), carrier_mag kept, no width warning."""
+        x = 1e3 * 10.0 ** (np.arange(41) / 20.0)
+        y = -132.7974 - 20 * np.log10(x / 1e3)
+        p = self.path("osc_pn.pn0")
+        self.assertEqual(synth.write_phasenoise_post(p, x, y), "nlp_l(f)")
+        with open(p) as fh:
+            lines = fh.read().split("\n")
+        self.assertEqual([len(ln) for ln in lines[:3]], [80, 80, 80])
+        self.assertIn(" 0carrier_mag:1.000020e+00", lines[2])
+        self.assertTrue(lines[4].startswith("1.0000000e+03-1.327974e+02"), lines[4])
+        self.assertEqual(lines[-2], "1.0000000e+30")
+        for kw in ({}, {"kind": "pn"}):
+            tab = open_post(p, **kw)[0]
+            self.assertEqual((tab.xname, tab.names, tab.n_members()), ("HERTZ", ["nlp_l(f)"], 1))
+            self.assertEqual(tab.resolve("phnoise"), "nlp_l(f)")
+            self.assertEqual(tab.units["nlp_l(f)"], "dBc/Hz")
+            self.assertEqual(tab.info["complex"], [])
+            self.assertEqual((tab.info["width_rule"], dict(tab.info["widths"])), ("names", {"nlp_l(f)": (1, 1, 1)}))
+            self.assertEqual(tab.info["carrier_mag"], 1.00002)
+            self.assertEqual(tab.info["header_counts"]["fields"], [1, 1, 0, 0, 0, 2001])
+            self.assertFalse([w for w in tab.warnings if "count fields" in w], tab.warnings)
+            w = tab.wave("phnoise")
+            self.assertEqual(w.x.size, 41)
+            np.testing.assert_array_equal(w.x, [float("%.7e" % v) for v in x])
+            np.testing.assert_array_equal(w.y, [float("%.6e" % v) for v in y])
+
+    def test_pn0_glued_member_count_in_both_tokenisations(self):
+        """O7: the member count glued to `carrier_mag:...` (one token `0carrier_mag:1.000020e+00`) does not move
+        the name list, also when a fixed-length line break cuts that token (joined and plain tokenisation)."""
+        x = 1e3 * 10.0 ** (np.arange(41) / 20.0)
+        y = -130.0 - 20 * np.log10(x / 1e3)
+        p = self.path("cut.pn0")
+        synth.write_phasenoise_post(p, x, y)
+        with open(p) as fh:
+            text = fh.read()
+        head, data = text.split("$&%#", 1)
+        hl = head.split("\n")
+        glued = "0carrier_mag:1.000020e+00"
+        words = " ".join(" ".join(hl[:3]).split()).replace(" " + glued, "")     # counts+title, date, copyright
+        self.assertLess(len(words), 145)
+        for cut in (1, 7, 14):                       # after '0', inside 'carrier_mag', after the colon
+            stream = words + " " * (160 - cut - len(words)) + glued       # line 2 ends with glued[:cut]
+            stream += " " * (240 - len(stream))
+            new = "\n".join(stream[i:i + 80] for i in range(0, 240, 80)) + "\n" + hl[3] + "$&%#" + data
+            r = self.path("cut%d.pn0" % cut)
+            with open(r, "w", newline="\n") as fh:
+                fh.write(new)
+            self.assertEqual(new.split("\n")[1][-cut:], glued[:cut])
+            from hspicetool.results import postfile as PF
+            tks, fixed, _ = PF._tokenisations(new.split("$&%#")[0])
+            # cut after the '0': an integer piece before a line that starts with a letter is not glued (H2), so
+            # both ways give the same tokens and only one is kept
+            self.assertEqual(([tk.label for tk in tks], fixed), (["plain"] if cut == 1 else ["joined", "plain"], True))
+            for tk in tks:                                        # both tokenisations give the same name list
+                self.assertEqual(tk.tokens[tk.first_name:], ["HERTZ", "nlp_l(f)"], (cut, tk.label))
+            tab = open_post(r)[0]
+            self.assertEqual((tab.xname, tab.names), ("HERTZ", ["nlp_l(f)"]), cut)
+            self.assertEqual(tab.info["carrier_mag"], 1.00002, cut)
+            np.testing.assert_array_equal(tab.wave("phnoise").y, [float("%.6e" % v) for v in y])
+        r = self.path("no_carrier.pn0")
+        synth.write_phasenoise_post(r, x, y, carrier_mag=None)
+        self.assertIsNone(open_post(r)[0].info["carrier_mag"])
+
+    def test_observed_hb0_shape(self):
+        """O7: the .hb0 of .HBOSC (counts 0004 0000 0000, v(out) complex, n0 f0 real) reads the same under the name
+        rule, and the count rule gives n0 and f0 one real column (C4)."""
+        p = self.path("osc_pn.hb0")
+        ph = np.array([0, 1.0, 0, 0.00625j, 0, 6.5e-5, 0, 7e-7])
+        f = synth.write_hbosc_post(p, 1.5913e6, ph)
+        tab = open_post(p)[0]
+        self.assertEqual(tab.names, ["v(out)", "n0", "f0"])
+        self.assertEqual(tab.info["header_counts"]["fields"], [4, 0, 0, 0, 0, 2001])
+        self.assertEqual(tab.info["width_rule"], "names")
+        self.assertEqual(dict(tab.info["widths"]), {"v(out)": (2, 2, 2), "n0": (1, 1, 1), "f0": (1, 1, 1)})
+        self.assertFalse([w for w in tab.warnings if "count fields" in w], tab.warnings)
+        np.testing.assert_allclose(tab.wave("v(out)").y, q(ph))
+        np.testing.assert_array_equal(tab.wave("n0").y, np.arange(8.0))
+        np.testing.assert_allclose(tab.wave("f0").y, 1.5913e6)
+        np.testing.assert_allclose(tab.x(0), q(f))
+
     def test_benchmark_40mb(self):
         """~40 MB ASCII .tr0: prints MB/s and peak memory; fails only above 5 s or 400 MB peak RSS."""
         nsig, nb, per_line = 8, 3000, 6

@@ -12,7 +12,7 @@ import re
 
 import numpy as np
 
-from ...results.dataset import WaveError, Waveform, canonical_name
+from ...results.dataset import WaveError, Waveform, canonical_name, is_phase_noise_lf
 from ...results.collect import check_spec
 from ...results import linparams as LP
 from ...wavemath import FUNCTIONS, evaluate, table_resolver
@@ -203,14 +203,15 @@ def display_wave(w, mode):
 
 
 def infer_unit(name, unit="", analysis=None):
-    """Unit of a signal when the reader gave none: phnoise dBc/Hz, nf/ssnf/dsnf/nfmin dB, vdb( dB, vp( °, p( W;
+    """Unit of a signal when the reader gave none: phnoise and nlp_l(f) (the .pn# name of method 0, dataset
+    is_phase_noise_lf) dBc/Hz, nf/ssnf/dsnf/nfmin dB, vdb( dB, vp( °, p( W;
     a .LIN power ratio (power_ratio(name, analysis)) has no unit (its dB10 display mode gives dB)."""
     if unit:
         return unit
     if analysis is not None and power_ratio(name, analysis):
         return ""
     n = canonical_name(name)
-    if n.startswith("phnoise") or n.startswith("pnoise"):
+    if n.startswith("phnoise") or n.startswith("pnoise") or is_phase_noise_lf(n):
         return "dBc/Hz"
     if n.endswith(("(db)", "(db")) and not n.startswith(("onoise", "inoise")):
         return "dB"                          # typed dB forms such as s21(db) of .LIN

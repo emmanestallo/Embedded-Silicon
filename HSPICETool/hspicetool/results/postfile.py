@@ -51,9 +51,25 @@ Observed on the third server run (2026-12-13, `--selfcheck --rf`, 118 checks, 0 
       0001` (12 names, all 10 signals real). The first field counts the independent variable and the plain node
       voltages/currents, the second the typed/scalar outputs; in the two frequency-domain files seen the first
       group is complex and the second real (columns per row = 1 + 2*(first - 1) + second). Seen on two .ac0 files
-      only; the counts of .hb0 and .pn0 are not observed.
+      only; .hb0 differs (O7).
+Observed on the fourth server run (2026-12-13, `--selfcheck --pn`: 119 checks, 8 failed with one cause; engineer's
+report and description of the 27 C osc_pn.pn0, values checked by the orchestrator):
+  O7  .HBOSC + .PHASENOISE (method=0) with the cur= source run and converge. osc_pn.hb0: `HERTZ v(out) n0 f0`,
+      v(out) complex (peak phasors), n0 and f0 real, count fields `0004 0000 0000`: the .hb0 counts all its names
+      in field 1, the real index columns included, so the complex/real reading of the groups (O6) does not
+      describe .hb0 (C4 keeps n<k> f<k> real). osc_pn.pn0: the phase noise asked for by `.PROBE PHASENOISE
+      phnoise` is written as `nlp_l(f)` (NLP = method 0): one real column (A3), unit dBc/Hz, found by a request
+      for phnoise (dataset.ResultTable.resolve); its values are single-sideband L(f) in dBc/Hz (within 0.007 dB of
+      the closed form). Layout: header lines of 80 characters; line 1 the count fields `0001 0001 0000 0000 0000
+      2001` glued to the title; title, date and copyright over lines 1-3; on line 3 the member count `0` glued to
+      `carrier_mag:1.000020e+00` (one token, not an integer token, so it does not move the name list; the value
+      is kept as info['carrier_mag']); line 4 the integer codes 2 and 166, the names, `$&%#`. Data: 13-character
+      numbers, 6 per line, lower-case exponent, x as `1.0000000e+03`, y as `-1.327974e+02` (different mantissa
+      lengths, same width), the end marker `1.0000000e+30` alone on the last line. NOT observed in this format:
+      positive y values, three-digit exponents, a swept .pn#; the names of methods 1 and 2 (the pattern
+      `<letters, digits, _>_l(f)` is the tool's assumption) and of phnoise(element).
 Still not observed: `VOLTS`-like names for current-source or parameter DC sweeps; the other HSPICE RF files
-(A8, the count fields of .hb# and .pn# included); Monte Carlo files.
+(A8); .printpn0; Monte Carlo files.
 What this module adds (the tool's own inference -- to be confirmed on a real run):
   A1  the transient independent variable is named `time` (observed, O1);
   A2  the name list starts after the last integer-looking header token (the independent-variable
@@ -61,6 +77,7 @@ What this module adds (the tool's own inference -- to be confirmed on a real run
   A3  besides R6, names that are by their meaning single real quantities take one column in
       frequency-domain files: the typed forms vdb( vdbm( vm( vp( vpd( vpr( vr( vi( vt( and the
       current equivalents, par(, vswr(, the scalars nf nfmin rn phnoise ssnf dsnf jitter la ltotal hertz
+      the phase-noise name `<method>_l(f)` of the .pn# (nlp_l(f), O7),
       and the .LIN two-port outputs vn2 in2 gn g_as g_max g_msg g_tumax g_u k_stability_factor
       mu_stability_factor (plain or decorated), and the harmonic-index / tone-frequency columns n<k> f<k>;
       the .LIN quantities gamma_opt zopt yopt zcor ycor rhon and the network parameters sNN yNN zNN hNN
@@ -104,7 +121,8 @@ Header count fields (C1-C4, from the engineer's description of the files of O4 a
   C4  column widths of a frequency-domain file come from the names (A3/R6); only when that rule gives no fitting
       layout for the candidate the counts describe (x the first name, the third field as sweep count) are the
       widths taken from the counts: the field-1 signals complex, the next field-2 signals real (O6, seen on two
-      .ac0 files). info['width_rule'] says which rule gave the widths ('names' or 'counts') and info['widths']
+      .ac0 files), except the harmonic-index and tone-frequency columns n<k> f<k>, which stay one real column
+      (the .hb0 counts every name in field 1, O7). info['width_rule'] says which rule gave the widths ('names' or 'counts') and info['widths']
       {signal: (columns used, name rule, count rule or None)}; a warning names the signals whose width differs.
       When both rules fit and disagree, the name rule is kept and a warning says so. Time-domain files: one
       column per signal, the counts are not used for widths.
@@ -167,7 +185,7 @@ from collections import OrderedDict, namedtuple
 
 import numpy as np
 
-from .dataset import WaveError, ResultTable, canonical_name
+from .dataset import WaveError, ResultTable, canonical_name, is_phase_noise_lf
 from .linparams import REAL_AC_NAMES, REAL_LIN_NAMES, parse_name, typed_aliases
 
 __all__ = ["ResultError", "PostTable", "open_post", "is_post_file", "kind_from_suffix", "split_suffix",
@@ -293,6 +311,8 @@ def unit_of(name, kind=None):
         return "V"
     if n.startswith(("onoise", "inoise")):
         return "dB" if n[6:].startswith("(db") else "V/sqrt(Hz)"
+    if is_phase_noise_lf(n):                             # nlp_l(f) of .PHASENOISE method=0 (O7)
+        return "dBc/Hz"
     ln = parse_name(n)
     if ln is not None and ln.word is not None and ln.base != "phnoise":
         u = {"db": "dB", "phase_deg": "deg", "phase_rad": "rad", "delay": "s"}.get(ln.cls)
@@ -335,7 +355,8 @@ def lookup_aliases(name):
 def _ac_width(name):
     """Columns of one signal of a frequency-domain file: R6 plus A3 and O4."""
     n = canonical_name(name)
-    if "noise" in n or n.startswith(_REAL_AC_PREFIX) or n.startswith("vswr(") or _INDEX_COLUMN.match(n):
+    if "noise" in n or n.startswith(_REAL_AC_PREFIX) or n.startswith("vswr(") or _INDEX_COLUMN.match(n) or \
+            is_phase_noise_lf(n):
         return 1
     ln = parse_name(n)
     if ln is not None and ln.word is not None:
@@ -540,6 +561,21 @@ def _header_counts(text):
     return tuple(int(g) for g in m.groups()) if m else None
 
 
+_CARRIER = re.compile(r"carrier_mag:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
+
+
+def _carrier_mag(text):
+    """O7: the number after `carrier_mag:` in the header (.pn# of .PHASENOISE), or None. Searched in the header with
+    its line breaks removed, so a value cut by a fixed-length line break is found too."""
+    m = _CARRIER.search(text.replace("\r", "").replace("\n", ""))
+    if m is None:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
 def _count_sweeps(counts, tk):
     """C2: the sweep count of the header count fields when independent + probes + sweeps equals the number of
     header names of tokenisation tk (tokens after the last integer token); else None (the counts are ignored)."""
@@ -633,6 +669,7 @@ class _Reader(object):
         rest = buf[self.data_start:]                         # skip the whitespace after the terminator
         self.data_start += len(rest) - len(rest.lstrip())
         self.header_counts = _header_counts(text)
+        self.carrier_mag = _carrier_mag(text)
         toks, self.fixed_record, self.record_length = _tokenisations(text)
         self.tokenisations = toks                            # in trial order (H1-H3 of the module docstring)
         self.use(toks[0])
@@ -804,7 +841,9 @@ def _count_widths(rd, xpos, s, names):
         return None
     if c[0] < 1 or len(names) != c[0] - 1 + c[1]:
         return None
-    return [2] * (c[0] - 1) + [1] * c[1]
+    w = [2] * (c[0] - 1) + [1] * c[1]
+    # harmonic-index / tone-frequency columns stay one real column: the .hb0 counts them in field 1 (O7)
+    return [1 if _INDEX_COLUMN.match(canonical_name(n)) else k for n, k in zip(names, w)]
 
 
 def _fits(rd, heads, xpos, s, kind):
@@ -1229,6 +1268,7 @@ def _make_table(rd, kind, lay, xname, heads):
         "header_record_length": rd.record_length, "terminator_cut": rd.terminator_cut,
         "joined_names": [t for i, t in rd.tok.merged if i >= rd.first_name],
         "header_counts": _counts_info(rd),
+        "carrier_mag": getattr(rd, "carrier_mag", None),
         "width_rule": lay.width_rule,
         "widths": OrderedDict((st, (w, nw, cw)) for st, w, nw, cw in zip(
             stored, lay.widths, lay.name_widths or lay.widths, lay.count_widths or [None] * len(stored))),

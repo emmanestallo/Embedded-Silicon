@@ -160,7 +160,8 @@ class Cli(unittest.TestCase):
     def test_other_modes(self):
         rc, out, err = run_cli(["--unchecked"], self.cwd)
         self.assertEqual(rc, 0)
-        self.assertIn(".HBOSC", out)
+        self.assertIn(".SNOSC", out)
+        self.assertNotIn(".HBOSC (", out)                  # .HBOSC ran on the server (postfile O7): no longer listed
         rc, out, err = run_cli(["--version"], self.cwd)
         self.assertEqual(rc, 0)
         self.assertIn("HSPICETool", out + err)

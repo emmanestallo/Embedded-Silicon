@@ -18,7 +18,7 @@ import re
 
 import numpy as np
 
-from ..results.dataset import WaveError, Waveform, canonical_name
+from ..results.dataset import WaveError, Waveform, canonical_name, PHASE_NOISE_REQUEST, phase_noise_signals
 from ..units import parse_eng
 from . import core
 from .registry import FUNCTIONS, py_signature
@@ -275,6 +275,10 @@ class _Ctx(object):
         except Exception:                                 # a broken names() must not hide the real error
             return ""
         low = dict((canonical_name(n), n) for n in pool)
+        if canonical_name(name) == PHASE_NOISE_REQUEST:
+            pn = phase_noise_signals(pool)
+            if len(pn) > 1:
+                return "; several phase-noise signals are stored (%s): name one of them" % ", ".join(pn)
         close = difflib.get_close_matches(canonical_name(name), list(low.keys()), n=5, cutoff=0.6)
         return ("; close matches: " + ", ".join(low[c] for c in close)) if close else ""
 

@@ -1837,15 +1837,23 @@ def _pn_hb(ctx):
     return t, f, y, int(pos[0])
 
 
+def _pn_several(table):
+    """' (several phase-noise signals: a, b)' when the lookup of phnoise is ambiguous, else ''."""
+    from .results.dataset import phase_noise_signals
+    hits = phase_noise_signals(table.names)
+    return " (several phase-noise signals: %s)" % ", ".join(hits) if len(hits) > 1 else ""
+
+
 def _pn_data(ctx):
-    """(table, stored name of phnoise, offsets, L in the file's values) of the .pn0 of a run."""
+    """(table, stored name of the phase noise, offsets, L in the file's values) of the .pn0 of a run: the reader's
+    lookup of phnoise, which also finds nlp_l(f) (postfile O7)."""
     t = ctx.table("pn0")
     name = t.resolve("phnoise")
     rel = ctx.rel("pn0")
     if name is None:
-        raise _Problem("phnoise missing", ["no signal found for phnoise in %s; signals there: %s; %s"
-                                           % (rel, " ".join(t.names) or "(none)", _header_tokens(ctx.path("pn0")))],
-                       [rel])
+        raise _Problem("phnoise missing", ["no signal found for phnoise in %s%s; signals there: %s; %s"
+                                           % (rel, _pn_several(t), " ".join(t.names) or "(none)",
+                                              _header_tokens(ctx.path("pn0")))], [rel])
     w = ctx.signal(t, name)
     x = np.asarray(w.x, dtype=float)
     y = np.asarray(w.y)
@@ -1987,13 +1995,15 @@ def _evaluate_pn(workdir, results, jobs):
                 t = c.table("pn0")
                 x = t.x(0)
                 nm = t.resolve("phnoise")
-                spelled = ("phnoise -> %r" % nm) if nm is not None else "phnoise NOT FOUND"
+                spelled = ("phnoise -> %r" % nm) if nm is not None else "phnoise NOT FOUND%s" % _pn_several(t)
                 joined = t.info.get("joined_names") or []
-                rows.append((c, "%s; x %r [%s], %d points (%s ... %s), %d member(s), signals %s; units %s; %s%s" % (
+                cm = t.info.get("carrier_mag")
+                rows.append((c, "%s; x %r [%s], %d points (%s ... %s), %d member(s), signals %s; units %s; %s%s%s" % (
                     spelled, t.xname, t.xunit or "-", x.size, _num(x[0], "Hz", 5) if x.size else "-",
                     _num(x[-1], "Hz", 5) if x.size else "-", t.n_members(), _widths_note(t),
                     " ".join("%s [%s]" % (n, t.units.get(n) or "-") for n in t.names), _counts_note(t),
-                    "; joined across header line breaks: %s" % " ".join(joined) if joined else ""), None))
+                    "; joined across header line breaks: %s" % " ".join(joined) if joined else "",
+                    "; header carrier_mag %.7g" % cm if cm is not None else ""), None))
                 if nm is None:
                     ok = False
             except _Problem as p:
@@ -2006,8 +2016,9 @@ def _evaluate_pn(workdir, results, jobs):
                     det.append("%s: %s" % (c.rel("pn0"), _header_tokens(c.path("pn0"))))
                     fl.append(c.rel("pn0"))
         return _ok(ok), got, None, det, fl or [c.rel("pn0") for c in ctxs]
-    _guard(results, sec, "pn.open", ".pn0 of .PHASENOISE opens and holds phnoise (reader lookup, also a typed or cut "
-           "spelling such as phnoise(db); the line names the stored spelling, x, units, header count fields)",
+    _guard(results, sec, "pn.open", ".pn0 of .PHASENOISE opens and holds the phase noise (reader lookup of phnoise: "
+           "nlp_l(f) as observed for method=0, or phnoise, also typed or cut such as phnoise(db; the line names the "
+           "stored spelling, x, units, header count fields)",
            "phnoise found in every run", "-", pn_open)
 
     def hb_amp(c):

@@ -332,6 +332,18 @@ class ComputeTest(unittest.TestCase):
         t = ResultTable.from_arrays("pn", "hertz", "Hz", f, {"phnoise": L(f)}, units={"phnoise": "dBc/Hz"})
         return C.DataContext([Dataset("vco", None, [t], {"carrier": 1e9})]), t
 
+    def test_jitter_on_observed_name(self):
+        """O7: the jitter expression on the stored nlp_l(f), as the jitter dialog builds it from the trace source,
+        and a phnoise request, give the same value."""
+        f0, f1, f2 = 1e9, 1e4, 1e6
+        K = 10 ** (-100 / 10.0) * (1e5) ** 2
+        f = np.logspace(3, 7, 41)
+        t = ResultTable.from_arrays("pn", "hertz", "Hz", f, {"nlp_l(f)": 10 * np.log10(K / f ** 2)})
+        ref = math.sqrt(2 * K * (1 / f1 - 1 / f2)) / (TWO_PI * f0)
+        for src in ("nlp_l(f)", "phnoise"):
+            v = evaluate(C.jitter_expression(src, f1, f2, f0), table_resolver(t))
+            self.assertAlmostEqual(v / ref, 1.0, delta=1e-9, msg=src)
+
     def test_jitter_closed_forms(self):
         f0, f1, f2 = 1e9, 1e4, 1e6
         _, t = self._pn_ctx(lambda f: np.full(f.size, -120.0))
@@ -346,6 +358,8 @@ class ComputeTest(unittest.TestCase):
 
     def test_units_and_axis_titles(self):
         self.assertEqual(C.infer_unit("phnoise"), "dBc/Hz")
+        self.assertEqual(C.infer_unit("nlp_l(f)"), "dBc/Hz")                   # the .pn0 name of method 0 (O7)
+        self.assertEqual(C.infer_unit("nlp_l(f"), "dBc/Hz")
         self.assertEqual(C.infer_unit("nf"), "dB")
         self.assertEqual(C.infer_unit("p(out)"), "W")
         self.assertEqual(C.infer_unit("x", "V"), "V")

@@ -8,12 +8,23 @@ member. A block is either `(x, {name: array})` or a zero-argument callable retur
 tuple: callables are loaded on first access and cached, so a lazy file reader plugs in here.
 
 Lookups are case-insensitive and ignore whitespace; names are kept exactly as given.
+
+Phase noise (postfile O7): HSPICE 2020 or newer writes the result of `.PROBE PHASENOISE phnoise` with method=0
+(NLP) as `nlp_l(f)` in the .pn#. A request for `phnoise` that matches no stored name resolves to the one stored
+phase-noise signal: a name `<letters, digits, _>_l(f)` with or without the closing parenthesis. Observed is only
+`nlp_l(f)`; the pattern beyond it (`pac_l(f)` for method 1, `bpn_l(f)` for method 2, ...) is an ASSUMPTION. With
+several such signals stored, `phnoise` does not resolve (phase_noise_signals lists them for the message). A
+stored `phnoise` (the guide's name) is found as before.
 """
 import re
 
 import numpy as np
 
-__all__ = ["WaveError", "Waveform", "ResultTable", "Dataset", "canonical_name"]
+__all__ = ["WaveError", "Waveform", "ResultTable", "Dataset", "canonical_name", "PHASE_NOISE_REQUEST",
+           "is_phase_noise_lf", "phase_noise_signals"]
+
+PHASE_NOISE_REQUEST = "phnoise"
+_PN_LF = re.compile(r"^[a-z0-9_]+_l\(f\)?$")      # nlp_l(f) observed (O7); other prefixes assumed
 
 
 class WaveError(ValueError):
@@ -23,6 +34,16 @@ class WaveError(ValueError):
 def canonical_name(name):
     """Lookup key of a signal name: lower case, whitespace removed."""
     return re.sub(r"\s+", "", str(name)).lower()
+
+
+def is_phase_noise_lf(name):
+    """True for a stored phase-noise name of the `<method>_l(f)` form: nlp_l(f) (observed), nlp_l(f, pac_l(f) ..."""
+    return _PN_LF.match(canonical_name(name)) is not None
+
+
+def phase_noise_signals(names):
+    """The names of the `<method>_l(f)` form among `names`, in order."""
+    return [n for n in names if is_phase_noise_lf(n)]
 
 
 def _flat(a, dtype):
@@ -167,12 +188,17 @@ class ResultTable(object):
         return len(self._blocks)
 
     def resolve(self, name):
-        """Stored name for a user-typed one (case- and whitespace-insensitive), the x name too; None if unknown."""
+        """Stored name for a user-typed one (case- and whitespace-insensitive), the x name too; None if unknown.
+        `phnoise` finds the one stored `<method>_l(f)` signal when no name matches (module docstring)."""
         key = canonical_name(name)
         if key in self._key:
             return self._key[key]
         if key == canonical_name(self.xname):
             return self.xname
+        if key == PHASE_NOISE_REQUEST:
+            hits = phase_noise_signals(self.names)
+            if len(hits) == 1:
+                return hits[0]
         return None
 
     def has(self, name):

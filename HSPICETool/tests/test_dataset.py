@@ -112,6 +112,36 @@ class ResultTableTest(unittest.TestCase):
         self.assertEqual(tab.family("x1")[1].name, "x1 @ p=2.5")
 
 
+class PhaseNoiseLookupTest(unittest.TestCase):
+    """O7: HSPICE writes the phase noise of `.PROBE PHASENOISE phnoise` (method=0) as nlp_l(f); a request for
+    phnoise finds the one stored `<method>_l(f)` signal."""
+
+    def table(self, names):
+        x = np.array([1e3, 1e4, 1e5])
+        return ResultTable.from_arrays("pn", "HERTZ", "Hz", x, dict((n, -100.0 - np.arange(3)) for n in names),
+                                       names=list(names))
+
+    def test_phnoise_finds_the_observed_name(self):
+        for stored in ("nlp_l(f)", "NLP_L(F)", "nlp_l(f", "pac_l(f)", "bpn_l(f", "x2_l(f)"):
+            self.assertEqual(self.table([stored]).resolve("phnoise"), stored, stored)
+            self.assertEqual(self.table([stored]).resolve(" PHNOISE "), stored, stored)
+
+    def test_ambiguous_and_unrelated(self):
+        t = self.table(["nlp_l(f)", "pac_l(f)"])
+        self.assertIsNone(t.resolve("phnoise"))                      # two candidates: no silent choice
+        self.assertEqual(t.resolve("pac_l(f)"), "pac_l(f)")
+        self.assertIsNone(self.table(["l(f)", "v(x_l(f)", "nlp_l(g)"]).resolve("phnoise"))
+        self.assertEqual(self.table(["phnoise", "nlp_l(f)"]).resolve("phnoise"), "phnoise")   # the guide's name
+
+    def test_message_names_the_candidates(self):
+        from hspicetool.wavemath import evaluate, table_resolver
+        self.assertAlmostEqual(evaluate("ymax(phnoise)", table_resolver(self.table(["nlp_l(f)"]))), -100.0)
+        with self.assertRaises(WaveError) as cm:
+            evaluate("ymax(phnoise)", table_resolver(self.table(["nlp_l(f)", "pac_l(f)"])))
+        self.assertIn("several phase-noise signals are stored (nlp_l(f), pac_l(f)): name one of them",
+                      str(cm.exception))
+
+
 class DatasetTest(unittest.TestCase):
     def test_table(self):
         t1 = ResultTable.from_arrays("tran", "time", "s", [0, 1], {"a": [0, 1]})

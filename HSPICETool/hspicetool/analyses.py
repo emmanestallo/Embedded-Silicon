@@ -560,14 +560,15 @@ def _defs():
             _kwint("subharms", "SUBHARMS", keyword="SUBHARMS"),
         ),
         sweep_kinds=("none", "param"), single=True, probe_keyword="HB", measure_keyword="HB",
-        outputs_hint=".hb# / .printhb#; HERTZ[1] = oscillation frequency [rf p.153]",
+        outputs_hint=".hb# / .printhb#; HERTZ[1] = oscillation frequency [rf p.153]; the .hb0 holds the probed "
+                     "signals (peak phasors) and the columns n0 f0 (observed)",
         help="Harmonic-balance oscillator analysis.  Syntax: .HBOSC TONE=F1 NHARMS=H1 PROBENODE=N1,N2,VP "
              "[FSPTS=NUM,MIN,MAX] [STABILITY=-2..2] [SWEEP PARAMETER_SWEEP] [SUBHARMS=I]  [cmdref p.125-129]. "
              "Sweep example from the manual: .HBOSC tones=1g nharms = 5 sweep x 1 5 1 optimize = opt1. "
-             "Output syntax identical to .HB; HERTZ[1] gives the oscillation frequency [rf p.153].",
-        unchecked=True, unchecked_note="'.PRINT/.PROBE HBOSC' appears only in a tutorial, so probes use the "
-        "documented HB keyword; the manual example spells 'tones=' while the syntax line reads 'TONE=': the "
-        "tool writes TONE= as in the syntax line"))
+             "Output syntax identical to .HB; HERTZ[1] gives the oscillation frequency [rf p.153]. The tool writes "
+             "TONE= (syntax line) and probes with the HB keyword: both accepted by HSPICE 2020 or newer with "
+             "TONE= NHARMS= PROBENODE= FSPTS= (observed 2026-12-13, self-check --pn); the .hb0 has the columns "
+             "v(out) n0 f0 and peak phasors."))
 
     hb_req = (("HB", "HBOSC"),)
     add(AnalysisDef(
@@ -768,12 +769,15 @@ def _defs():
         ),
         requires=(("HBOSC", "SNOSC"),), probe_keyword="PHASENOISE", measure_keyword="PHASENOISE",
         outputs_hint=".pn#/.printpn# (HB steady state) or .snpn#/.printsnpn# (SN); .jt0 with JITTER; "
-                     ".mpn#/.msnpn# (.MEASURE)",
+                     ".mpn#/.msnpn# (.MEASURE); with method=0 the .pn# names the phase noise nlp_l(f) (observed)",
         help="Oscillator phase noise.  Syntax: .PHASENOISE output frequency_sweep [method=0|1|2] "
              "[carrierindex=int] [listfreq=...] [listcount=val] [listfloor=val] [listsources=on|off] "
              "[spurious=0|1]  [cmdref p.243-245]. Needs .HBOSC or .SNOSC. Outputs .PROBE PHASENOISE "
              "phnoise (dBc/Hz vs offset), phnoise(element), and JITTER for the accumulated TIE jitter "
-             "[rf p.168-181]."))
+             "[rf p.168-181]. HSPICE 2020 or newer accepts .PHASENOISE v(out) DEC 20 1k 100k method=0 "
+             "carrierindex=1 with .PROBE PHASENOISE phnoise and writes the phase noise of method 0 (NLP) to the .pn0 "
+             "as nlp_l(f) (observed 2026-12-13); the viewer and the self-check find it when phnoise is asked for. "
+             "The names for methods 1 and 2 and for phnoise(element) are not observed."))
 
     add(AnalysisDef(
         "ACPHASENOISE", "AC phase noise (PLL)", "rf", ".ACPHASENOISE",
@@ -2024,11 +2028,6 @@ def unchecked_report():
                "step form; DATA= or MONTE= with a typed second sweep")
     out.append("Measure-file suffixes of SN, SNFD, SNAC, SNNOISE, HBTR, ENV, ACPHASENOISE are not stated "
                "(the run-directory cleaning matches every <stem>.* file, so this does not matter there)")
-    out.append("Self-check --pn netlist osc_pn.sp: the G element with an expression, g1 out 0 cur='-gneg*v(out)+"
-               "gcub*v(out)*v(out)*v(out)' (form of the HSPICE simulation and analysis guide examples such as "
-               "g1 1 2 cur='v(1,2)*0.001', current from n+ through the source to n-; 2008-2010 editions, "
-               "version-dependent), is not observed in an .HBOSC/.PHASENOISE run on the installed HSPICE; nor are "
-               ".PHASENOISE method=0 carrierindex=1, the .pn0 header and the name written for phnoise")
     out.append(".OPTION SAMPLING_METHOD (Monte Carlo sampling setting of the setup): option name from "
                "general knowledge, not in the reference")
     out.append("Monte Carlo split runs: 'MONTE=n firstrun=k' per chunk is documented for .DC/.AC/.TRAN; the "

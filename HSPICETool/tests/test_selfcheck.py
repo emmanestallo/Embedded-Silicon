@@ -299,20 +299,23 @@ def isf_level(df, temp_c, v0=1.0, R=2e3, C=1e-9):
     return 10 * np.log10(0.5 * (4 * KB * (temp_c + 273.15) / R) / (2 * (C * v0) ** 2 * (2 * math.pi * df) ** 2))
 
 
-def write_pn(workdir, form="typed", name=None, offset_db=0.0, linear=False, amp_scale=1.0, pn_amp_scale=1.0,
-             slope=-20.0, drop=(), same_as_27=False, x_absolute=False, runs=PN_RUNS, hb_counts=None):
+def write_pn(workdir, form="observed", name=None, offset_db=0.0, linear=False, amp_scale=1.0, pn_amp_scale=1.0,
+             slope=-20.0, drop=(), same_as_27=False, x_absolute=False, runs=PN_RUNS, hb_form="observed",
+             hb_counts=None):
     """Synthetic results of the --pn case per run: .hb0 from the RK4 steady state (vdp_numeric; amp_scale scales
     every phasor, a planted wrong amplitude), .pn0 from isf_level at the DEC 20 offsets (form/name of
     synth.write_phasenoise_post) and a concluded listing. Planted faults: offset_db added to L (3.0103: S_phi
     instead of L), linear (10^(L/10) written instead of dB), pn_amp_scale (L of an oscillator of that amplitude),
     slope (dB/decade, pivot at 10 kHz), drop {(suffix, label)} files not written, same_as_27 (the 125 C .pn0 holds
-    the 27 C values), x_absolute (x = fosc + offset). hb_counts: header count fields of the .hb0 (not observed)."""
+    the 27 C values), x_absolute (x = fosc + offset). Defaults: the observed shapes of postfile O7 (.hb0 with n0 f0
+    and counts 4 0 0, .pn0 with nlp_l(f)); hb_form/hb_counts as synth.write_hbosc_post."""
     fosc, ph = vdp_numeric()
     off = 1e3 * 10.0 ** (np.arange(41) / 20.0)
     for label, temp in runs:
         d = os.path.join(workdir, "pn", "output", label)
         if ("hb0", label) not in drop:
-            synth.write_hbosc_post(os.path.join(d, "osc_pn.hb0"), fosc, ph * amp_scale, counts=hb_counts)
+            synth.write_hbosc_post(os.path.join(d, "osc_pn.hb0"), fosc, ph * amp_scale, counts=hb_counts,
+                                   form=hb_form)
         lev = isf_level(1e4, 27.0 if same_as_27 else temp, v0=pn_amp_scale) + slope * np.log10(off / 1e4) + offset_db
         if ("pn0", label) not in drop:
             synth.write_phasenoise_post(os.path.join(d, "osc_pn.pn0"), off + (fosc if x_absolute else 0.0),
@@ -581,10 +584,12 @@ class PhaseNoise(Base):
             self.assertIn("g1 out 0 cur='-gneg*v(out)+gcub*v(out)*v(out)*v(out)'", lines)
 
     def test_all_pass_both_forms(self):
-        for form, name, spelled in (("typed", None, "phnoise(db"), ("plain", None, "phnoise"),
-                                    ("plain", "PHNOISE", "PHNOISE"), ("typed", "phnoise(dbc", "phnoise(dbc")):
+        for form, name, spelled in (("observed", None, "nlp_l(f)"), ("typed", None, "phnoise(db"),
+                                    ("plain", None, "phnoise"), ("plain", "PHNOISE", "PHNOISE"),
+                                    ("typed", "phnoise(dbc", "phnoise(dbc")):
             self.prepared(pn=True)
-            write_pn(self.w, form=form, name=name, hb_counts=(2, 0, 0, 0, 0, 2001) if form == "typed" else None)
+            write_pn(self.w, form=form, name=name, hb_form="observed" if form == "observed" else "plain",
+                     hb_counts=(2, 0, 0, 0, 0, 2001) if form == "typed" else None)
             res, pn = self.pn()
             self.assertEqual(sorted(pn), PN_IDS)
             self.assertEqual([r.line() for r in pn.values() if r.status != "PASS"], [], form)
@@ -592,7 +597,13 @@ class PhaseNoise(Base):
             self.assertIn("in all 2 runs", pn["pn.open"].got)
             self.assertIn("[dBc/Hz]", pn["pn.open"].got)
             self.assertIn("x 'HERTZ'", pn["pn.hb.open"].got)
-            if form == "typed":
+            if form == "observed":
+                self.assertIn("signals nlp_l(f) real [names = counts]; units nlp_l(f) [dBc/Hz]; header counts 0001 "
+                              "0001 0000 0000 0000 2001 (fields 1+2+3 = 2 = 2 names); header carrier_mag 1.00002 in "
+                              "all 2 runs", pn["pn.open"].got)
+                self.assertIn("signals v(out) complex [names = counts], n0 real [names = counts], f0 real [names = "
+                              "counts]; header counts 0004 0000 0000", pn["pn.hb.open"].got)
+            elif form == "typed":
                 self.assertIn("header counts 0001 0001 0000 0000 0000 2001", pn["pn.open"].got)
                 self.assertIn("signals %s real [names = counts]" % spelled, pn["pn.open"].got)
                 self.assertIn("v(out) complex [names = counts]; header counts 0002 0000 0000", pn["pn.hb.open"].got)
@@ -662,7 +673,7 @@ class PhaseNoise(Base):
         self.assertEqual(pn["pn.files.rnom_125C"].got, "missing osc_pn.pn0; files of osc_pn: osc_pn.hb0 osc_pn.lis "
                                                        "osc_pn.sp")
         self.assertIn("file missing in rnom_125C", pn["pn.open"].got)
-        self.assertIn("phnoise -> 'phnoise(db'", pn["pn.open"].got)
+        self.assertIn("phnoise -> 'nlp_l(f)'", pn["pn.open"].got)
         self.assertEqual(pn["pn.level.rnom_125C"].got, "file missing")
 
     def test_unexpected_suffix_listed(self):
@@ -710,6 +721,19 @@ class PhaseNoise(Base):
         self.assertIn("**error** (deck.sp:20) synthetic error number 1", " ".join(pn["pn.run.rnom_27C"].details))
         self.assertEqual(pn["pn.files.rnom_27C"].got, "missing osc_pn.hb0 osc_pn.pn0; files of osc_pn: osc_pn.lis "
                                                       "osc_pn.sp")
+
+    def test_two_phase_noise_signals_do_not_resolve(self):
+        """Two `_l(f)` signals in one .pn0: phnoise is not resolved; pn.open and pn.level name the candidates."""
+        self.prepared(pn=True)
+        off = SC.pn_offsets()
+        for label, temp in PN_RUNS:
+            lev = isf_level(off, temp)
+            synth.write_post(os.path.join(self.w, "pn", "output", label, "osc_pn.pn0"), "HERTZ",
+                             ["nlp_l(f)", "pac_l(f)"], [((), off, {"nlp_l(f)": lev, "pac_l(f)": lev})])
+        res, pn = self.pn()
+        self.assertEqual(fails(res), pn_per_run(("pn.level", "pn.slope", "pn.jitter")) | {"pn.open", "pn.temp"})
+        self.assertIn("phnoise NOT FOUND (several phase-noise signals: nlp_l(f), pac_l(f))", pn["pn.open"].got)
+        self.assertIn("(several phase-noise signals: nlp_l(f), pac_l(f))", " ".join(pn["pn.level.rnom_27C"].details))
 
     def test_other_cases_unchanged(self):
         """--pn adds only pn.* checks (and replaces the pn SKIP line); every other check id stays the same."""

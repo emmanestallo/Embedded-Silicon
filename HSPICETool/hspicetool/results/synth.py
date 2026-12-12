@@ -14,9 +14,9 @@ write_post     ASCII waveform file in the layout GMIDTool/gmid_char.py::read_sw0
                header starts with six 4-digit fields without separators, followed directly by the title.
 lin_noise_signals  names and columns of the .LIN noisecalc=1 outputs in the guide form or the observed form
                (see there); write_lin_noise_post writes them as a swept .ac# file.
-write_hbosc_post, write_phasenoise_post  the .hb0 (peak harmonic phasors at k*fosc) and the .pn0 (phnoise in
-               dBc/Hz against the offset) of an .HBOSC + .PHASENOISE deck; the .pn0 header is the tool's model, not
-               observed (see there).
+write_hbosc_post, write_phasenoise_post  the .hb0 (peak harmonic phasors at k*fosc, with n0 f0) and the .pn0
+               (nlp_l(f) or phnoise in dBc/Hz against the offset) of an .HBOSC + .PHASENOISE deck, by default in
+               the shapes the server wrote (postfile O7; see there).
 write_measure  measure file (.mt#/.ms#/.ma#): `$DATA1` line, `.TITLE` line, names and rows in 16-character
                fields, 4 per line, rows wrapped; `failed` for a failed measure; several sections allowed.
 write_lis      listing with the pieces the lis scanner looks for (status: concluded, error, warning,
@@ -31,7 +31,7 @@ import numpy as np
 
 __all__ = ["format_value", "write_post", "write_measure", "write_lis", "write_deck", "demo_run", "demo_output",
            "quantize", "lin_noise_signals", "write_lin_noise_post", "LIN_NOISE_FORMS", "OBSERVED_PHASE_WORD",
-           "write_hbosc_post", "write_phasenoise_post", "PHASENOISE_FORMS"]
+           "write_hbosc_post", "write_phasenoise_post", "PHASENOISE_FORMS", "HBOSC_FORMS"]
 
 
 def format_value(v, digits=7):
@@ -251,27 +251,69 @@ def write_lin_noise_post(path, sweep_name, sweep_values, freqs, members, form="o
 
 
 # ------------------------------------------------------------------------- .HBOSC and .PHASENOISE outputs
-PHASENOISE_FORMS = ("plain", "typed")
+PHASENOISE_FORMS = ("observed", "plain", "typed")
+HBOSC_FORMS = ("observed", "plain")
 
 
 def write_hbosc_post(path, fosc, phasors, name="v(out)", title="HSPICETool synthetic .HBOSC data", record=None,
-                     counts=None):
+                     counts=None, form="observed"):
     """The .hb0 of an .HBOSC with `.PROBE HB v(out)`: x HERTZ = k*fosc for k = 0 .. len(phasors) - 1, the signal
-    one complex column pair of PEAK phasors (the convention the self-check observed for .HB on 2026-12-13; for
-    .HBOSC it is the tool's assumption). phasors: complex harmonic amplitudes, index k = harmonic k. record/counts
-    as write_post (the header model of the observed .ac0). Returns the frequencies written."""
+    one complex column pair of PEAK phasors (observed for .HB and .HBOSC, postfile O7). phasors: complex harmonic
+    amplitudes, index k = harmonic k. Forms:
+        observed  the shape the server wrote (postfile O7): signals v(out) (complex), n0 (harmonic index) and f0
+                  (tone frequency, real), count fields 0004 0000 0000 (all four names in field 1), header lines
+                  of 80 characters (the header layout itself is the tool's model);
+        plain     only the probed signal, free-form header (record/counts as write_post).
+    Returns the frequencies written."""
+    if form not in HBOSC_FORMS:
+        raise ValueError("write_hbosc_post: form must be one of %s" % ", ".join(HBOSC_FORMS))
     ph = np.asarray(phasors, dtype=complex)
-    f = np.arange(ph.size, dtype=float) * float(fosc)
-    write_post(path, "HERTZ", [name], [((), f, {name: ph})], title=title, record=record, counts=counts)
+    k = np.arange(ph.size, dtype=float)
+    f = k * float(fosc)
+    if form == "observed":
+        write_post(path, "HERTZ", [name, "n0", "f0"], [((), f, {name: ph, "n0": k, "f0": np.full(k.size, float(fosc))})],
+                   title=title, codes=[1, 1, 1, 1], record=80 if record is None else record,
+                   counts=(4, 0, 0, 0, 0, 2001) if counts is None else counts)
+    else:
+        write_post(path, "HERTZ", [name], [((), f, {name: ph})], title=title, record=record, counts=counts)
     return f
 
 
-def write_phasenoise_post(path, offsets, level_db, form="plain", name=None, xname="HERTZ",
-                          title="HSPICETool synthetic .PHASENOISE data"):
+def _observed_pn_text(xname, name, x, y, title, carrier_mag):
+    """Text of a .pn0 in the observed layout of postfile O7 (see write_phasenoise_post)."""
+    pad = lambda s: (s + " " * 80)[:80] if len(s) <= 80 else s
+    tail = " 0carrier_mag:%.6e" % carrier_mag if carrier_mag is not None else " 0"
+    lines = [pad("000100010000000000002001" + title),
+             pad(" synthetic date and time placeholder"),
+             pad(" synthetic copyright placeholder" + tail),
+             "%8d%8d  %s  %s  $&%%#" % (2, 166, xname, name)]
+    fields = []
+    for a, b in zip(x, y):
+        fields.append("%.7e" % a)
+        yb = "%.6e" % b
+        fields.append(yb if len(yb) == 13 else (" " * (13 - len(yb)) + yb))
+    for i in range(0, len(fields), 6):
+        lines.append("".join(fields[i:i + 6]))
+    lines.append("1.0000000e+30")
+    return "\n".join(lines) + "\n"
+
+
+def write_phasenoise_post(path, offsets, level_db, form="observed", name=None, xname="HERTZ",
+                          title="HSPICETool synthetic .PHASENOISE data", carrier_mag=1.00002):
     """The .pn0 of a `.PHASENOISE ...` with `.PROBE PHASENOISE phnoise`: x = the offset frequency, the signal the
-    phase noise in dBc/Hz (one real column). The real .pn0 header has NOT been observed; this is the tool's model
-    of it in two forms:
-        plain   free-form header (write_post), the name `phnoise` as requested;
+    phase noise in dBc/Hz (one real column). Forms:
+        observed  the layout the server wrote for method=0 (postfile O7, the engineer's description of the 27 C
+                  osc_pn.pn0): header lines of 80 characters -- line 1 the six count fields 0001 0001 0000 0000
+                  0000 2001 glued to the title, title/date/copyright text over lines 1-3, on line 3 the member
+                  count 0 glued to `carrier_mag:<%.6e>` (one token `0carrier_mag:1.000020e+00`), line 4 the integer
+                  codes 2 and 166, the names HERTZ nlp_l(f) and `$&%#`; data 6 numbers of 13 characters per line,
+                  packed, x as `1.0000000e+03` (%.7e), y as `-1.327974e+02` (%.6e with its sign), the end marker
+                  `1.0000000e+30` alone on the last line. The title/date/copyright words are placeholders. NOT
+                  observed in this format: positive y (written here as %.6e, 12 characters, padded with one leading
+                  blank to 13 -- an assumption), three-digit exponents, a swept .pn0. carrier_mag sets the value
+                  after `carrier_mag:` (None: the text is left out). The values are single-sideband L(f) in dBc/Hz
+                  (checked by the orchestrator against the closed form on the engineer's file);
+        plain     free-form header (write_post), the name `phnoise` (the guide's name);
         typed   the header model of the observed .ac0 (postfile O3/O4): six count fields glued to the title, lines
                 of 80 characters with the name cut by a line break, and the name written with a type word after an
                 unclosed parenthesis, `phnoise(db` (by analogy with nfmin(db; not observed for phnoise).
@@ -280,7 +322,10 @@ def write_phasenoise_post(path, offsets, level_db, form="plain", name=None, xnam
         raise ValueError("write_phasenoise_post: form must be one of %s" % ", ".join(PHASENOISE_FORMS))
     x = np.asarray(offsets, dtype=float)
     y = np.asarray(level_db, dtype=float)
-    if form == "plain":
+    if form == "observed":
+        n = name or "nlp_l(f)"
+        _atomic_write(path, _observed_pn_text(xname, n, x, y, title, carrier_mag))
+    elif form == "plain":
         n = name or "phnoise"
         write_post(path, xname, [n], [((), x, {n: y})], title=title)
     else:

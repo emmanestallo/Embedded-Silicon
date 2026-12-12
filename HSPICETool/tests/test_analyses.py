@@ -300,9 +300,10 @@ class ReviewFixes(unittest.TestCase):
         self.assertFalse(any(x.startswith(".HBLIN") for x in rep))
         self.assertFalse(any(x.startswith(".SN ") and "SWEEP" in x for x in rep))
         self.assertTrue(any(x.startswith(".SNOSC") and "SWEEP" in x for x in rep))
-        hbosc = [x for x in rep if x.startswith(".HBOSC")]
-        self.assertTrue(hbosc and "SWEEP" not in hbosc[0] and "HBOSC' appears only in a tutorial" in hbosc[0]
-                        and "tones=" in hbosc[0])
+        # .HBOSC with TONE= and the HB probe keyword ran on the server (postfile O7): no longer listed
+        self.assertFalse(any(x.startswith(".HBOSC") for x in rep))
+        self.assertFalse(any(x.startswith(".PHASENOISE") or "osc_pn" in x or "cur='" in x for x in rep))
+        self.assertIn("nlp_l(f)", A.get("PHASENOISE").outputs_hint)
         self.assertFalse(any("re-checked" in x or "reviewer" in x for x in rep))
 
     def test_hb_monte_firstrun_unchecked(self):                          # item 8
@@ -624,7 +625,7 @@ class Emit(unittest.TestCase):
         self.assertTrue(any("lx7(m1)/lx4(m1)" in t[1] for t in A.PROBE_TEMPLATES["DC"]))
         rep = A.unchecked_report()
         self.assertTrue(rep and all(isinstance(x, str) for x in rep))
-        self.assertTrue(any(x.startswith(".HBOSC") for x in rep))
+        self.assertFalse(any(x.startswith(".HBOSC") for x in rep))               # observed (postfile O7)
         self.assertFalse(any(x.startswith(".HBAC") for x in rep))                # item 15
         self.assertFalse(any(x.startswith(".STATEYE") or x.startswith(".SNXF") for x in rep))
 
