@@ -10,8 +10,9 @@ Two forms of the same physical data reach the tool:
             ratio), rn(mag RN in ohms, gamma_op(mag |Gamma_opt| only (no phase), g_as(mag a linear power ratio,
             k_stabil(mag linear.
   Typed requests such as `.PROBE AC gamma_opt(m) gamma_opt(p)` follow the 2008 guide's type suffixes (R real,
-  I imaginary, M magnitude, P = PD phase in degrees, PR phase in radians, DB decibels). The name HSPICE writes for
-  a phase request is NOT observed: type_class takes p, pd and every word starting with 'ph' as degrees.
+  I imaginary, M magnitude, P = PD phase in degrees, PR phase in radians, DB decibels). Observed on the third server
+  run (2026-12-13, postfile O5): gamma_opt(m) gamma_opt(p) are accepted and written gamma_op(mag and gamma_op(phase,
+  the phase in degrees. type_class takes p, pd and every word starting with 'ph' as degrees.
 
 Name parsing (parse_name): `base(word` or `base(word)` or plain `base`, case-insensitive; the base is a known
 scalar or .LIN quantity (REAL_AC_NAMES, REAL_LIN_NAMES, COMPLEX_LIN_NAMES, network parameters sNN yNN zNN hNN and

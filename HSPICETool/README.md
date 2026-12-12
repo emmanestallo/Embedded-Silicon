@@ -207,7 +207,7 @@ The entry **Noise figure (two-port, .LIN)** (key `LINNF`) computes the two-port 
    .PROBE AC nfmin nf rn gamma_opt(m) gamma_opt(p) g_as s21(db) s11(db) s22(db) k_stability_factor
    ```
 
-   A plain `gamma_opt` probe writes only |Γopt| (observed, see below), so the entry asks for magnitude and phase. The typed forms `(m)` and `(p)` are taken from the 2008 user guide; whether HSPICE 2020 accepts them and the name it writes for the phase are not observed (`--unchecked` lists them).
+   A plain `gamma_opt` probe writes only |Γopt| (observed, see below), so the entry asks for magnitude and phase. The typed forms `(m)` and `(p)` of the 2008 user guide are accepted by HSPICE 2020 or newer and written `gamma_op(mag` and `gamma_op(phase`, the phase in degrees (observed on the third server run).
 
    Only one `.LIN` is allowed per deck: use either this entry or the LIN entry (with `noisecalc=1` there when its other options are needed). As for LIN, an enabled AC entry is reused instead of the entry's own frequency sweep.
 4. **Run** as usual.
@@ -221,7 +221,7 @@ The entry **Noise figure (two-port, .LIN)** (key `LINNF`) computes the two-port 
 | G_AS (G_MAX …) | `g_as`: power ratio | `g_as(mag`: power ratio | power ratio |
 | RN | `rn`: Ω | `rn(mag`: Ω | Ω |
 | K_STABILITY_FACTOR | `k_stability_factor` | `k_stabil(mag` | linear |
-| GAMMA_OPT | `gamma_opt`: complex, two columns | `gamma_op(mag`: \|Γopt\| only; the phase needs `gamma_opt(p)` | complex |
+| GAMMA_OPT | `gamma_opt`: complex, two columns | `gamma_op(mag`: \|Γopt\| only; with `gamma_opt(m) gamma_opt(p)` also `gamma_op(phase` in degrees (observed, O5) | complex |
 
 Names are cut to 8 characters and carry a type word after an unclosed parenthesis in the observed form. The stored names and values are kept as written; nothing is converted on read. A plain request finds the one typed form of its base (`nfmin` finds `nfmin(db`); with `gamma_opt(m)` and `gamma_opt(p)` stored, a plain `gamma_opt` finds no stored signal, and the viewer builds the complex Γopt from magnitude and phase. With only \|Γopt\| stored, the noise circles are refused with a status line that names the stored signal and the probes to add.
 
@@ -541,7 +541,7 @@ python3 hspice.py <netlist.sp> --deck [--setup FILE]                    write th
 python3 hspice.py <netlist.sp> --run [-j N] [--setup FILE]              write the decks and run them without the GUI
 python3 hspice.py --view FILE_OR_DIR [...] [--theme dark|light]         open only the waveform viewer
 python3 hspice.py --unchecked                                           list the syntax not confirmed by the reference
-python3 hspice.py --selfcheck [--hspice CMD] [--workdir DIR] [-j N] [--mc] [--rf] [--keep]
+python3 hspice.py --selfcheck [--hspice CMD] [--workdir DIR] [-j N] [--mc] [--rf] [--pn] [--keep]
 python3 hspice.py --version | --help
 ```
 
@@ -607,6 +607,7 @@ The self-check is the hand-over test on the engineer's HSPICE installation. It s
 python3 hspice.py --selfcheck                                  # hspice from $PATH, work directory ./hspicetool_selfcheck
 python3 hspice.py --selfcheck --hspice /path/to/hspice -j 2    # another command, two runs at a time
 python3 hspice.py --selfcheck --mc --rf                        # add the Monte Carlo and the HB/.LIN checks
+python3 hspice.py --selfcheck --pn                             # add the phase-noise check (.HBOSC + .PHASENOISE)
 ```
 
 | Option | Meaning |
@@ -616,17 +617,18 @@ python3 hspice.py --selfcheck --mc --rf                        # add the Monte C
 | `-j N` | parallel runs (default 1) |
 | `--mc` | add the Monte Carlo check: R = `agauss(1k,100,3)`, 30 samples |
 | `--rf` | add the HB, `.LIN` and two-port noise-figure checks (HSPICE RF licence); every RF check is SKIP when its run fails |
+| `--pn` | add the phase-noise check of a van der Pol LC oscillator, `.HBOSC` + `.PHASENOISE` at 27 °C and 125 °C (HSPICE RF licence); see [Phase-noise case](#phase-noise-case---pn); its checks FAIL, not SKIP, when the run fails |
 | `--keep` | keep the waveform and measure files after a PASS (they are always kept after a FAIL) |
 
 Each check prints one line `PASS|FAIL|SKIP <id> <what, with the formula> got <value> expected <value> tol <tol>`; the report ends with `SELFCHECK PASS: n checks` or `SELFCHECK FAIL: k of n checks failed -- look at: <files>`, and is also written to `<workdir>/selfcheck_report.txt`. Exit code 0 PASS, 1 FAIL, 2 when the work directory is refused or the example is missing.
 
-**What PASS means.** The installed HSPICE writes the file layouts the readers assume (the inferences A1, A3 and the documented facts R5, R6 below), the units and conventions match (`vp` in degrees, noise densities one-sided in V/√Hz, with `--rf` HB phasors as peak amplitudes), measure files and listings are read correctly, the run-status rule holds, and the calculator functions used give the closed-form values. With `--rf` it also confirms that the swept `.ac0` of `.LIN noisecalc=1` opens, that NF and NFMIN (in dB or as ratios, `rf.nf.forms` names the form) are referred to T0 = 290 K, and that magnitude and phase of Γopt are written. It does not cover the analyses and file kinds the generic circuits do not produce.
+**What PASS means.** The installed HSPICE writes the file layouts the readers assume (the inferences A1, A3 and the documented facts R5, R6 below), the units and conventions match (`vp` in degrees, noise densities one-sided in V/√Hz, with `--rf` HB phasors as peak amplitudes), measure files and listings are read correctly, the run-status rule holds, and the calculator functions used give the closed-form values. With `--rf` it also confirms that the swept `.ac0` of `.LIN noisecalc=1` opens, that NF and NFMIN (in dB or as ratios, `rf.nf.forms` names the form) are referred to T0 = 290 K, and that magnitude and phase of Γopt are written. With `--pn` it confirms that `.HBOSC` and `.PHASENOISE` run, that the oscillation frequency, amplitude and third harmonic of `.hb0` and the single-sideband phase noise of `.pn0` (level, slope, temperature) match the closed forms, and that the viewer's jitter function gives the integrated jitter (see [Phase-noise case](#phase-noise-case---pn)). It does not cover the analyses and file kinds the generic circuits do not produce.
 
 The checks, for every run where applicable (τ = R·C, fc = 1/(2π·R·C), H the low-pass transfer function, T in kelvin):
 
 | Id | Check | Tolerance |
 |---|---|---|
-| `deck.*` | decks of the main, mc, hb, lin and nf setups written without problems | — |
+| `deck.*` | decks of the main, mc, hb, lin, nf and pn setups written without problems | — |
 | `run.<run>` | run status `ok` in both listings `rc.lis` and `rc__p2.lis`: `job concluded`, no error | — |
 | `files.<run>` | `rc.sw0 rc.ac0 rc.tr0 rc.ma0 rc.mt0 rc.lis` (deck 1) and `rc__p2.tr0 rc__p2.mt0 rc__p2.lis` (deck 2) present | — |
 | `struct.tran_x`, `struct.dc_x` | independent variable `time` (inference A1); `.sw0`: `volts` (observed) or `vin`, the name found is printed | — |
@@ -653,34 +655,98 @@ The checks, for every run where applicable (τ = R·C, fc = 1/(2π·R·C), H the
 | `rf.hb.*` (`--rf`) | `.hb0` opens, x = `HERTZ`; \|v(in)\| at 200 kHz = 1 V (peak); \|v(out)\| and phase as `ac.*` | rel 1e-3; 0.1° |
 | `rf.lin.*` (`--rf`) | Touchstone file listed; \|S21\| = \|2·Z0/(2·Z0 + R + jωC·Z0·(Z0 + R))\| | rel 1e-3 |
 | `rf.nf.run`, `rf.nf.table` (`--rf`) | `nf_lin.sp` (series `rser`, shunt 200 Ω, 50 Ω ports), `.AC POI 1 1MEG SWEEP rser 10 100 10` with `.LIN noisecalc=1`: listing ok; `.ac0` swept over `rser`, one point per member; the line shows the header names and count fields found, also on FAIL | — |
-| `rf.nf.forms` (`--rf`) | stored name(s) and type class of nfmin, nf, rn, gamma_opt, g_as, k_stability_factor; PASS when all six are found and no type word is unknown (this line shows the name HSPICE writes for the phase) | — |
+| `rf.nf.forms` (`--rf`) | stored name(s) and type class of nfmin, nf, rn, gamma_opt, g_as, k_stability_factor; PASS when all six are found and no type word is unknown (observed: `gamma_op(mag` and `gamma_op(phase`) | — |
 | `rf.nf.nf` (`--rf`) | nf = 1 + (L − 1)·T/T0, L = 1/Ga for a 50 Ω source, T = 300.15 K, T0 = 290 K, read as a ratio from either form (the line names the form and gives ratio and dB); a plain `nf` holding the dB value or a match with T0 = T is reported as a finding | rel 0.5 % |
 | `rf.nf.nfmin` (`--rf`) | nfmin ≤ nf at every point; nfmin = numerical minimum over Zs of 1 + (1/Ga(Zs) − 1)·T/T0 (ratio and dB shown) | rel 1 % |
 | `rf.nf.rn_gopt` (`--rf`) | nf = nfmin + 4·rn·\|Γopt\|²/\|1 + Γopt\|², rn = RN/50 (NF at Γs = 0), with the complex Γopt; FAIL naming the stored signal when only \|Γopt\| is in the file | rel 1 % |
 | `rf.nf.gopt` (`--rf`) | Γopt = (Zopt − Z0)/(Zopt + Z0), Z0 = 50 Ω, Zopt from the numerical minimum of the noise factor; with only \|Γopt\| stored the magnitude is compared and the check FAILs because the phase is not in the file | abs 2e-3 |
 
-**Two decks per main run.** The main case has two `.TRAN` (the second swept over `cval`), so each of its 4 runs is written as `rc.sp` (OP, DC, AC, NOISE, the first `.TRAN`) and `rc__p2.sp` (the swept `.TRAN`): 8 simulator jobs, `hspice -i rc.sp -o rc` and `hspice -i rc__p2.sp -o rc__p2` in each run directory; the report header names both commands, and every check names the file it reads. The `--mc` and `--rf` setups repeat no analysis type and keep one deck per run.
+**Two decks per main run.** The main case has two `.TRAN` (the second swept over `cval`), so each of its 4 runs is written as `rc.sp` (OP, DC, AC, NOISE, the first `.TRAN`) and `rc__p2.sp` (the swept `.TRAN`): 8 simulator jobs, `hspice -i rc.sp -o rc` and `hspice -i rc__p2.sp -o rc__p2` in each run directory; the report header names both commands, and every check names the file it reads. The `--mc`, `--rf` and `--pn` setups repeat no analysis type and keep one deck per run.
 
 The transient cases (main and `--mc`) set `.OPTION DELMAX=10n` (maximum internal time step; HSPICE command reference E-2010.12, *version-dependent*, not checked on the installed version), so that `tran.wave` and the rise-time checks measure the tool and not the integration error of a coarse step. A file that cannot be read is explained once, under the first check that needs it; later checks name that check. When a result file is missing, the `files.<run>` line also lists the reader's warning about missing measure files, the rows and column names of every measure file present and how often each measure name is echoed in the listing (names and counts only).
 
-**What to report back:** the final `SELFCHECK` line and every `FAIL` line with its indented explanation. These lines contain only the generic RC and resistive two-port circuits and their numbers, no PDK data.
+**What to report back:** the final `SELFCHECK` line and every `FAIL` line with its indented explanation; after a `--pn` run also the `pn.hb.open`, `pn.open` and `pn.files.*` lines, which show the file names, header names and count fields even on PASS. These lines contain only the generic RC, resistive two-port and LC oscillator circuits and their numbers, no PDK data.
 
 **First server run (2026-12-12, HSPICE 2020 or newer, main case only; `--mc` and `--rf` not run).** 64 of 98 checks failed. Observed: (1) `.tr0` has the independent variable `TIME`, and the swept `.tr1` holds 3 tables, each led by its sweep value; both were read correctly. (2) `.sw0` names its independent variable `VOLTS`, not the swept source `vin` (`VOLTS v(in v(out i(vin`, 11 rows × 4 columns); the reader insisted on `vin`, fell back to inference and refused the file ("several layouts fit"). (3) In `.ac0` a header line break falls inside the name `inoise(mag` (`... onoise(mag inoise(m ag`); the reader took `ag` as one more signal and every AC and noise value was read from the wrong column. (4) `tran.wave` failed on accuracy only for τ = 1 µs (752.99 mV against 749.76 mV at 1.39 µs, 34 time points in 10 µs): the trapezoidal error of the simulator's own step, not a reader error. (5) `.mt0`, the measure file of the first (unswept) `.TRAN`, is missing in all four runs; `.mt1` and `.ma0` were read correctly. Why `.mt0` is missing is not known. Changed after that run: the first name of the header is the x column whatever it is called (`VOLTS`, unit V), with a ranking when several sweep counts fit; header names cut by a line break are joined; `struct.dc_x` accepts `volts`; the new `struct.noise_names`; `.OPTION DELMAX=10n`; the diagnostics for a missing measure file. Still unobserved: the AC column widths and the noise values read with the joined header, the `.mt0` of the first `.TRAN`, whether DELMAX is honoured, the Monte Carlo and RF parts. Changed after that, on the engineer's decision: a repeated analysis type is written into a deck of its own and run as a job of its own (see *Repeated analyses* under [The netlist](#the-netlist)), so the swept `.TRAN` of the self-check now runs as `rc__p2.sp` and its results are `rc__p2.tr0` and `rc__p2.mt0`; whether every deck then writes its `.mt0` is still to be observed on the server.
 
 **Second server run (2026-12-13, same installation; engineer's report).** Main case: 99 checks, 0 failed, 2 skipped. With `--rf`: 116 checks, 4 failed, 1 skipped (`--mc` not run); the HB and `.LIN` S-parameter checks pass. All four failures are `rf.nf.*` (`table`, `nf`, `nfmin`, `rn_gopt`) with one cause: `nf_lin.ac0` was "not readable: several layouts fit". Confirmed by this run: header lines of fixed length 80 with `inoise(m` + `ag` joined; the AC and noise values; one `.TRAN` per job writes `rc.mt0` and `rc__p2.mt0`; DELMAX is honoured (`tran.wave` worst error 0.19 mV at 1009 time points); `.hb0` has the independent variable `HERTZ`; the Touchstone file `rc_lin.s2p`. New observation O4 (the `.ac0` of the noise-figure case): the header names are `HERTZ nfmin(db nf(db rn(mag gamma_op(mag g_as(mag s21(db s11(db s22(db k_stabil(mag rser`, every signal is one real column, NF and NFMIN are in dB and `gamma_op(mag` is \|Γopt\| only; the reader gave two columns to `gamma_op(mag` and `k_stabil(mag`. Changed after that run: the reader rule for typed `.LIN` names, the lookup aliases, `linparams.py` for the meaning, the probes `gamma_opt(m) gamma_opt(p)`, the checks `rf.nf.forms` and `rf.nf.gopt`, and the header count fields as a layout preference (C1–C3). The next `--rf` run is expected to report 118 checks; `rf.nf.forms` then shows the name written for the phase.
 
+**Third server run (2026-12-13, same installation, `--selfcheck --rf`; engineer's report).** 118 checks, 0 failed, 1 skipped (`--mc` not run). Observed (O5): the typed probes `gamma_opt(m) gamma_opt(p)` are accepted and written `gamma_op(mag` and `gamma_op(phase`, the phase in degrees (the complex Γopt check passes at a point where the phase is 180°). Observed (O6), the first three header count fields and the names: `rc.tr0` and `rc.sw0` `0004 0000 0000` (4 names); the swept `rc__p2.tr0` `0004 0000 0001` (5 names, the sweep name last); `rc.ac0` `0002 0004 0000` (`HERTZ v(out vdb(out vp(out onoise(mag inoise(mag`; `v(out` complex, the other four real); `nf_lin.ac0` `0001 0010 0001` (12 names, all 10 signals real). So the first field counts the independent variable and the plain node voltages and currents, the second the typed and scalar outputs, and in a frequency-domain file the first group is complex and the second real: columns per row = 1 + 2·(first − 1) + second. This meaning of the two groups rests on two `.ac0` files; the counts of `.hb0` and `.pn0` are not observed. Changed after that run: the count-based column widths as a fallback (C4 below), the per-signal rule in the `rf.hb.open`, `pn.hb.open` and `pn.open` lines, and the typed Γopt probes are no longer listed by `--unchecked`.
+
 With the fake simulator of the tests the self-check runs end to end and ends in FAIL, because the stub writes listings but no waveform or measure files. The command runs in each run directory, so the stub is given with its absolute path (quoted, for paths with blanks):
 
 ```bash
 python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --workdir /tmp/selfcheck_fake
-# ... SELFCHECK FAIL: 94 of 99 checks failed, 2 skipped -- look at (paths inside the work directory): ...
+# ... SELFCHECK FAIL: 94 of 99 checks failed, 3 skipped -- look at (paths inside the work directory): ...
 python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --workdir /tmp/selfcheck_fake --mc --rf
-# ... SELFCHECK FAIL: 111 of 124 checks failed -- look at (paths inside the work directory): ...
+# ... SELFCHECK FAIL: 111 of 124 checks failed, 1 skipped -- look at (paths inside the work directory): ...
+python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --workdir /tmp/selfcheck_fake --mc --rf --pn
+# ... SELFCHECK FAIL: 128 of 144 checks failed -- look at (paths inside the work directory): ...
 ```
+
+### Phase-noise case (`--pn`)
+
+**Nothing of this case has run on HSPICE yet.** Not observed so far: whether the installed HSPICE accepts `.HBOSC` and `.PHASENOISE` as the tool writes them and the `cur=` expression of the G element in HB; whether HB converges on this ideal circuit; the name of the `.pn0` file, its header and the name written for `phnoise`; and the definition of the written values (single-sideband L(f) in dBc/Hz is assumed). The purpose of the case is to settle these points with one server run, so every line names the files, header names, count fields and first values it found, also on FAIL; its checks FAIL rather than SKIP when the run fails.
+
+```bash
+python3 hspice.py --selfcheck --pn                             # main case plus phase noise: 8 + 2 simulator jobs
+```
+
+**Circuit.** `examples/rc_check/osc_pn.sp`, a van der Pol LC oscillator of ideal elements (copied into `<workdir>/pn/` like the other self-check netlists):
+
+```spice
+.param lval=10u cval=1n rval=2k gneg=1m gcub=0.6666667m
+l1 out 0 lval
+c1 out 0 cval
+r1 out 0 rval
+g1 out 0 cur='-gneg*v(out)+gcub*v(out)*v(out)*v(out)'
+```
+
+The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a negative conductance with cubic limiting, without noise. The only noise source is `r1`. The `cur=` form follows the examples of the HSPICE simulation and analysis guide (`g1 1 2 cur='v(1,2)*0.001'`, editions 2008–2010, *version-dependent*); it is listed by `--unchecked`.
+
+**Setup** (built through the tool's own `HBOSC` and `PHASENOISE` entries, one corner `rnom`, two runs at 27 °C and 125 °C, one deck per run):
+
+```spice
+.HBOSC TONE=1.59MEG NHARMS=7 PROBENODE=out,0,1 FSPTS=20,1.4MEG,1.8MEG
+.PHASENOISE v(out) DEC 20 1k 100k method=0 carrierindex=1
+.PROBE HB v(out)
+.PROBE PHASENOISE phnoise
+```
+
+**Closed forms** (`selfcheck.py`: `vdp_eps`, `vdp_fosc`, `vdp_amplitude`, `vdp_h3_ratio`, `pn_level`, `pn_jitter`; the derivations are in their docstrings):
+
+| Quantity | Closed form | Value |
+|---|---|---|
+| Net negative conductance, nonlinearity | gn = gneg − 1/R; ε = gn·√(L/C); normalised equation x'' − ε·(1 − x²)·x' + x = 0 | gn = 0.5 mS, ε = 0.05 |
+| Oscillation frequency | f0·(1 − ε²/16), f0 = 1/(2π·√(L·C)) | f0 = 1.59155 MHz, fosc = 1.59130 MHz |
+| Fundamental amplitude (peak) | V0 = 2·√(gn/(3·gcub)) | 1.0000 V |
+| Third harmonic | \|V3\|/\|V1\| = ε/8 (first order in ε) | 0.00625 |
+| Phase noise (single sideband) | L(df) = k·T/(R·C²·V0²·(2π·df)²) | −152.80 dBc/Hz at 10 kHz, 27 °C; −20 dB/decade |
+| Temperature | L(125 °C) − L(27 °C) = 10·log10(398.15/300.15) | 1.227 dB |
+| Integrated jitter, f1 … f2 | φrms = √(2·K·(1/f1 − 1/f2)) rad, K = k·T/(R·C²·V0²·4π²); σt = φrms/(2π·fosc) | 1.02 ps from 1 kHz to 100 kHz at 27 °C |
+
+**Validity.** Small ε (0.05 here; the frequency and amplitude corrections are O(ε²)); offsets far above the Lorentzian linewidth (full width 2π·K, about 3e-7 Hz) and well below the carrier (100 kHz against 1.59 MHz); phase noise alone (`method=0`, no amplitude noise); the G element noiseless. The tests confirm fosc, V0 and \|V3\|/\|V1\| against an RK4 integration of the circuit equations (rel 1e-6, 1e-3 and 2 %) and L(df) against the impulse-sensitivity form of the same result.
+
+| Id | Check | Tolerance |
+|---|---|---|
+| `deck.pn` | decks written without problems (2 decks: `.HBOSC` and `.PHASENOISE` in one deck per run) | — |
+| `pn.run.<run>` | listing `osc_pn.lis`: `job concluded`, no error; on FAIL the first error line | — |
+| `pn.files.<run>` | `osc_pn.hb0`, `osc_pn.pn0`, `osc_pn.lis` present; the line lists every file of the run directory that starts with `osc_pn`, so that another suffix (`.printpn0`, `.snpn0` …) is seen | — |
+| `pn.hb.open` | `.hb0` opens: independent variable, points, signals (complex or real), header count fields | — |
+| `pn.fosc.<run>` | first non-zero frequency of `.hb0` = f0·(1 − ε²/16); the line also gives the deviation from the TONE guess | rel 2e-3 |
+| `pn.amp.<run>` | \|v(out)\| at the fundamental = V0 (peak phasor); RMS or half-amplitude storage is named on FAIL | rel 1 % |
+| `pn.h3.<run>` | \|V3\|/\|V1\| = ε/8 | rel 10 % |
+| `pn.open` | `.pn0` opens and the reader's lookup finds `phnoise` (also a typed or cut spelling such as `phnoise(db`); the line names the stored spelling, x name and unit, points, units, header count fields and names joined across header line breaks | — |
+| `pn.level.<run>` | L(df) at every offset (the worst point is shown); findings on FAIL: values = closed form + 3.01 dB (double-sideband S_φ written instead of L), linear ratios instead of dB, a match with the simulated amplitude of `.hb0` instead of V0, a match at the other temperature, an x axis that is not the offset frequency | abs 0.5 dB |
+| `pn.slope.<run>` | least-squares slope of L against log10(df) = −20 dB/decade | abs 0.2 dB/decade |
+| `pn.temp` | L(10 kHz) at 125 °C − L(10 kHz) at 27 °C = 1.227 dB | abs 0.1 dB |
+| `pn.jitter.<run>` | the viewer's integrated-jitter function (`compute.jitter_expression` evaluated by `compute.evaluate_measure`, the code path of *Integrated Jitter Between Cursors*) from 1 kHz to 100 kHz with the simulated fosc = the closed form; on FAIL also the same function on the exact curve at the file's offsets | rel 2 % |
+
+`psd2rms` interpolates as a power law between points, which is exact for a 1/df² curve: on the exact curve at DEC 20 the function's integration error is about 2e-16 (rounding), so 20 points per decade are kept. The fake simulator writes listings only, so with `--pn` it gives `pn.run.*` PASS and the other `pn.*` checks FAIL with `file missing`.
 
 ## Verification status and limitations
 
-**Tested on synthetic data; two self-check runs against HSPICE.** All 389 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (main case and `--rf`), as the engineer reported them:
+**Tested on synthetic data; three self-check runs against HSPICE.** All 408 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (two runs, main case and `--rf`), as the engineer reported them:
 
 | Observed | Consequence |
 |---|---|
@@ -694,15 +760,17 @@ python3 hspice.py --selfcheck --hspice "python3 '$PWD/tests/fake_hspice.py'" --w
 | second run: `tran.wave` worst error 0.19 mV at 1009 time points | DELMAX honoured |
 | second run: `.hb0` independent variable `HERTZ`; Touchstone `rc_lin.s2p` read | A8 for `.hb#` and the `.LIN` Touchstone output confirmed |
 | second run, O4: `.ac0` of `.LIN noisecalc=1` with names `nfmin(db nf(db rn(mag gamma_op(mag g_as(mag s21(db s11(db s22(db k_stabil(mag`, base names cut to 8 characters, one real column each, NF and NFMIN in dB, `gamma_op(mag` = \|Γopt\| only | reader rule for typed `.LIN` names (A3), aliases (N5), `linparams.py` for the meaning, probes `gamma_opt(m) gamma_opt(p)`, checks `rf.nf.forms` and `rf.nf.gopt` |
-| O4, header layout (engineer's description of that file): the first line starts with six 4-digit fields without separators, `0001 0009 0001 0000 0000 2001`, followed directly by the title; then title, date and copyright, the number of sweep members (10), 10 integer type codes (HERTZ and one per signal, none for the sweep name), the 11 names, `$&%#`; 13-character numbers, 6 per line | count fields read as independent, probes, sweeps, 0, 0, post version (C1–C3): a preference among fitting layouts only; their meaning is inferred from this one file, and how a complex signal enters the counts is not observed |
+| O4, header layout (engineer's description of that file): the first line starts with six 4-digit fields without separators, `0001 0009 0001 0000 0000 2001`, followed directly by the title; then title, date and copyright, the number of sweep members (10), 10 integer type codes (HERTZ and one per signal, none for the sweep name), the 11 names, `$&%#`; 13-character numbers, 6 per line | count fields read as (1) x and plain signals, (2) typed/scalar outputs, (3) sweeps, 0, 0, post version (C1–C3, meaning from O6): a preference among fitting layouts |
+| third run, O5: `gamma_opt(m) gamma_opt(p)` accepted, written `gamma_op(mag` and `gamma_op(phase`, the phase in degrees | the typed Γopt probes leave the `--unchecked` list; `rf.nf.gopt` passes with the complex Γopt |
+| third run, O6: count fields `0004 0000 0000` (`rc.tr0`, `rc.sw0`), `0004 0000 0001` (`rc__p2.tr0`), `0002 0004 0000` (`rc.ac0`, `v(out` complex, four real), `0001 0010 0001` (`nf_lin.ac0`, all real) | first field = x + plain node signals (complex in frequency-domain files), second = typed/scalar outputs (real); column widths from the counts are a fallback when the name rule does not fit (C4); the complex/real meaning rests on two `.ac0` files |
 
-Still unobserved: the `--mc` part; the name HSPICE writes for `gamma_opt(p)` and whether the typed Γopt probes are accepted; what `.MEASURE AC` returns for NFMIN (dB or ratio); how complex signals enter the header count fields; and every other statement in this guide about HSPICE behaviour.
+Still unobserved: the `--mc` part; the whole `--pn` part (`.HBOSC`/`.PHASENOISE` and the `cur=` source in HB, convergence on the ideal oscillator, the `.pn0` header and names, the definition of the written phase noise); what `.MEASURE AC` returns for NFMIN (dB or ratio); the header count fields of files other than `.tr0`, `.sw0` and `.ac0` (`.hb0`, `.pn0` …); and every other statement in this guide about HSPICE behaviour.
 
 | Area | Test modules | Tests |
 |---|---|---|
 | Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 87 |
-| Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 54 |
-| Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect`, `test_linparams` | 91 |
+| Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 70 |
+| Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect`, `test_linparams` | 94 |
 | Calculator | `test_wavemath` | 53 |
 | Setup window and theme | `test_gui_setup`, `test_theme` | 28 |
 | Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 71 |
@@ -728,7 +796,9 @@ Still unobserved: the `--mc` part; the name HSPICE writes for `gamma_opt(p)` and
 
 When nothing fits there, the layout is inferred from the data and a "layout inferred" warning names the choice. A swept `.ac#` with one frequency point per member (the bias sweep of the noise-figure entry) fits several sweep counts: inside its run directory the deck gives the count; opened alone, the header count fields decide when present (C3), otherwise the reader refuses the file.
 
-**Two-port noise figure (`LINNF`).** The names, the column layout and the dB unit of NF and NFMIN in the `.ac0` are observed (O4); the meaning of every column agrees with the self-check's closed forms at rser = 10 Ω to 6 digits. The reading of both forms, the display and the self-check case are tested on synthetic data. Not yet confirmed on the server: the typed probes `gamma_opt(m) gamma_opt(p)` and the name written for the phase (`rf.nf.forms`, `rf.nf.gopt`), and the value `.MEASURE AC` returns for NFMIN.
+**Column widths from the header count fields (C4).** In a frequency-domain file the widths come from the names (plain `v(`/`i(` complex, typed and scalar outputs real). Only when that rule gives no fitting layout, and the count fields sum to the number of header names, are the widths taken from the counts: the signals of the first field (after x) complex, those of the second field real (O6). The table records the rule used (`info['width_rule']`, per signal in `info['widths']`) and a warning names the signals whose width differs from the name rule; when both rules fit and disagree, the name rule is kept with a warning. Time-domain files are not affected.
+
+**Two-port noise figure (`LINNF`).** The names, the column layout and the dB unit of NF and NFMIN in the `.ac0` are observed (O4); the meaning of every column agrees with the self-check's closed forms at rser = 10 Ω to 6 digits. The reading of both forms, the display and the self-check case are tested on synthetic data. The typed probes `gamma_opt(m) gamma_opt(p)` and the phase name `gamma_op(phase` (degrees) are observed (O5). Not yet confirmed on the server: the value `.MEASURE AC` returns for NFMIN.
 
 **Syntax not confirmed.** The analysis syntax comes from HSPICE manuals of 2008 and 2010, while the target is HSPICE 2020 or later. The registry marks what the manuals did not confirm; `python3 hspice.py --unchecked` prints the list (generated below from the same registry):
 
@@ -740,8 +810,6 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 - .SNAC (SN AC): output keyword: the syntax prints '.PRINT/.PROBE SN', the example uses '.print snac'; '.MEASURE SNAC' appears only in that example; probes default to SN, SNAC is accepted
 - .SNFT (SN Fourier transform): the need for an enabled .SN/.SNOSC is inferred, not stated
 - .ENVFFT (Envelope FFT): the need for an enabled .ENV/.ENVOSC is inferred, not stated
-- .PROBE AC template gamma_opt(m) gamma_opt(p) (Optimum source reflection (.LIN)): unchecked: typed forms (M) (P) taken from the 2008 guide; the name written for the phase is not observed
-- .PROBE AC template nfmin nf rn gamma_opt(m) gamma_opt(p) g_as (Two-port noise set (.LIN noisecalc=1)): unchecked: typed forms (M) (P) of GAMMA_OPT taken from the 2008 guide; the name written for the phase is not observed
 - .PROBE DC template lv9(m1) (MOSFET vth (LV9)): unchecked: from general knowledge, not in the reference
 - .PROBE DC template lv10(m1) (MOSFET vdsat (LV10)): unchecked: from general knowledge, not in the reference
 - .PROBE DC template gm(m1) (MOSFET named quantity): unchecked: from general knowledge, not in the reference
@@ -757,7 +825,7 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 - .PROBE SNAC / .PROBE HBOSC accepted as keywords but only the SN / HB forms are printed in the syntax sections of the RF guide
 - .DC forms not listed in the reference, written but flagged as notes: a nested second sweep after a typed (LIN/DEC/OCT/POI) first sweep; SWEEP MONTE=/DATA= after the plain start stop step form; DATA= or MONTE= with a typed second sweep
 - Measure-file suffixes of SN, SNFD, SNAC, SNNOISE, HBTR, ENV, ACPHASENOISE are not stated (the run-directory cleaning matches every &lt;stem&gt;.\* file, so this does not matter there)
-- LINNF default probes gamma_opt(m) gamma_opt(p): typed .LIN output forms taken from the 2008 guide (R I M P PD PR DB); a plain gamma_opt writes only gamma_op(mag (observed 2026-12-13); whether the typed forms are accepted and the name written for the phase are not observed
+- Self-check --pn netlist osc_pn.sp: the G element with an expression, g1 out 0 cur='-gneg\*v(out)+gcub\*v(out)\*v(out)\*v(out)' (form of the HSPICE simulation and analysis guide examples such as g1 1 2 cur='v(1,2)\*0.001', current from n+ through the source to n-; 2008-2010 editions, version-dependent), is not observed in an .HBOSC/.PHASENOISE run on the installed HSPICE; nor are .PHASENOISE method=0 carrierindex=1, the .pn0 header and the name written for phnoise
 - .OPTION SAMPLING_METHOD (Monte Carlo sampling setting of the setup): option name from general knowledge, not in the reference
 - Monte Carlo split runs: 'MONTE=n firstrun=k' per chunk is documented for .DC/.AC/.TRAN; the .HB sweep documents only MONTE=val, so 'firstrun' on .HB (split runs or a firstrun entered by the user) is unchecked; whether chunks reproduce the samples of one unsplit run (same seed) is not stated
 <!-- end of generated: unchecked -->

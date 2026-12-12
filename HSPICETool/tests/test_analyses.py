@@ -413,7 +413,8 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(dict(d_.sweep_labels)["param"], "Bias or parameter sweep")
         self.assertEqual(d_.default_probes, (("AC", "nfmin nf rn gamma_opt(m) gamma_opt(p) g_as s21(db) s11(db) "
                                                     "s22(db) k_stability_factor"),))
-        self.assertTrue(any("gamma_opt(m) gamma_opt(p)" in ln and "not observed" in ln for ln in A.unchecked_report()))
+        self.assertFalse(any("gamma_opt(m) gamma_opt(p)" in ln and not ln.startswith(".PROBE HBLSP")
+                             for ln in A.unchecked_report()))       # observed for .LIN (postfile O5), not for HBLSP
         self.assertFalse(d_.unchecked or any(f.unchecked for f in d_.fields))
         sw = A.Sweep("param", var="vg", type="STEP", start="0.3", stop="0.9", step="0.01")
         e = entry("LINNF", A.default_values("LINNF"), sw)
@@ -456,9 +457,8 @@ class ReviewFixes(unittest.TestCase):
             self.assertIn("in dB (observed)", tpl[label][2])                # the .ac# form, not a ratio claim
             self.assertIn("what .MEASURE returns is not observed", tpl[label][2])
             self.assertNotIn("(db)", tpl[label][1].lower())
-        # the entry itself is checked; only its typed Gamma_opt probes are listed as version-dependent
-        self.assertEqual([ln.split(":")[0] for ln in A.unchecked_report() if "LINNF" in ln],
-                         ["LINNF default probes gamma_opt(m) gamma_opt(p)"])
+        # the entry and its typed Gamma_opt probes are observed (postfile O5): nothing of LINNF is listed
+        self.assertEqual([ln.split(":")[0] for ln in A.unchecked_report() if "LINNF" in ln], [])
 
     def test_ac_measure_template_unchecked(self):                        # item 14
         t = [x for x in A.MEASURE_TEMPLATES["AC"] if "gain_db-3" in x[1]][0]

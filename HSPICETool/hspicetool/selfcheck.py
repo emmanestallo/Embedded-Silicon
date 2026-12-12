@@ -1,7 +1,7 @@
 """
 selfcheck.py -- hand-over check of HSPICETool on the engineer's HSPICE installation (no PDK, no design data).
 
-    python3 hspice.py --selfcheck [--hspice "<command>"] [--workdir DIR] [-j N] [--mc] [--rf] [--keep]
+    python3 hspice.py --selfcheck [--hspice "<command>"] [--workdir DIR] [-j N] [--mc] [--rf] [--pn] [--keep]
 
 The circuit is the generic RC low pass examples/rc_check/rc.sp (ideal V source, R, C; R = 1k, C = 1n,
 tau = 1 us, fc = 1/(2*pi*R*C) = 159.155 kHz). Its setup is built in code (make_setup) and run at two
@@ -19,12 +19,14 @@ and the report ends with `SELFCHECK PASS: n checks` or `SELFCHECK FAIL: k of n c
 at: <files in the work directory>`. Optional parts: --mc (Monte Carlo over R = agauss(1k,100,3), 30
 samples) and --rf (HB and .LIN on the same RC, and the two-port noise figure of the passive resistive
 two-port nf_lin.sp through the LINNF analysis; needs the HSPICE RF licence; every RF check is SKIP when its run
-fails).
+fails) and --pn (phase noise of the van der Pol LC oscillator osc_pn.sp through the HBOSC and PHASENOISE entries,
+at 27 and 125 C, compared with the closed forms vdp_* and pn_* below; never run on HSPICE so far, so its checks
+FAIL rather than SKIP and every line names what the files hold).
 
 Pipeline: prepare (claim the work directory, copy the example netlists, write setups and decks) ->
 simulate (runner.JobRunner) -> evaluate(workdir) -> report. evaluate() reads only the output layout
 (<workdir>/output/<run>/rc.* and rc__p2.*, <workdir>/mc/..., <workdir>/hb/..., <workdir>/lin/...,
-<workdir>/nf/...), so the tests run it on synthetic results without a simulator.
+<workdir>/nf/..., <workdir>/pn/...), so the tests run it on synthetic results without a simulator.
 
 Work directory: default ./hspicetool_selfcheck. An existing directory is used only when it is empty or
 holds the marker file .hspicetool_selfcheck of a previous selfcheck; then only the entries the selfcheck
@@ -59,7 +61,8 @@ from .setup import Setup, Corner, Param, Probe, Measure, default_setup_path, ato
 from .units import parse_eng, format_eng
 
 __all__ = ["CheckResult", "SelfcheckError", "make_setup", "make_mc_setup", "make_hb_setup", "make_lin_setup",
-           "make_nf_setup", "passive_available_gain", "passive_noise_factor", "passive_fmin",
+           "make_nf_setup", "make_pn_setup", "passive_available_gain", "passive_noise_factor", "passive_fmin",
+           "vdp_eps", "vdp_fosc", "vdp_amplitude", "vdp_h3_ratio", "pn_k", "pn_level", "pn_jitter", "pn_offsets",
            "write_example_setup", "prepare", "simulate", "evaluate", "format_report", "run", "step_response",
            "EXAMPLE_DIR", "MARKER", "STEM"]
 
@@ -92,6 +95,16 @@ NF_FREQ = "1MEG"
 T0_NOISE = 290.0                                  # K, the fixed reference temperature of the noise factor
 MC_SAMPLES = 30
 MC_PARAM = "agauss(1k,100,3)"             # nominal 1k, 100 Ohm at 3 sigma
+# --pn: van der Pol LC oscillator osc_pn.sp (.param lval cval rval gneg gcub; a test asserts the netlist values)
+PN_STEM = "osc_pn"
+PN_L, PN_C, PN_R = 10e-6, 1e-9, 2e3
+PN_GNEG, PN_GCUB = 1e-3, 0.6666667e-3
+PN_TEMPS = (27.0, 125.0)
+PN_TONE, PN_NHARMS, PN_PROBENODE, PN_FSPTS = "1.59MEG", "7", "out,0,1", "20,1.4MEG,1.8MEG"
+PN_F1, PN_F2 = 1e3, 100e3                 # offset sweep and jitter band
+PN_PPD = 20                               # offset points per decade (the jitter integration is exact for 1/df^2)
+PN_SWEEP = "DEC %d 1k 100k" % PN_PPD
+PN_DF_TEMP = 10e3                         # offset of pn.temp
 # .OPTION DELMAX=10n: maximum internal time step of the transient (cmdref E-2010.12: ".OPTION DELMAX=x",
 # priority over the .TRAN value and the automatic one; VERSION-DEPENDENT, not checked on the installed
 # HSPICE). Without it the first server run (2026-12-12) took about 0.3 us steps (34 points in 10 us) and the
@@ -182,6 +195,18 @@ def make_nf_setup(netlist_path, command="hspice", jobs=1):
                    Sweep("param", var="rser", type="STEP", start="%g" % NF_RSER[0], stop="%g" % NF_RSER[-1],
                          step="%g" % (NF_RSER[1] - NF_RSER[0])))
     s.add_default_probes("LINNF")
+    return s
+
+
+def make_pn_setup(netlist_path, command="hspice", jobs=1):
+    """Phase noise of the van der Pol oscillator osc_pn.sp at 27 and 125 C through the tool's HBOSC and PHASENOISE
+    entries: .HBOSC TONE=1.59MEG NHARMS=7 PROBENODE=out,0,1 FSPTS=20,1.4MEG,1.8MEG and .PHASENOISE v(out)
+    DEC 20 1k 100k method=0 carrierindex=1 in one deck per run; .PROBE HB v(out), .PROBE PHASENOISE phnoise."""
+    s = _new_setup(netlist_path, command, jobs)
+    s.corners = [Corner("rnom", True, OrderedDict(), list(PN_TEMPS), OrderedDict())]
+    s.add_analysis("HBOSC", {"tone": PN_TONE, "nharms": PN_NHARMS, "probenode": PN_PROBENODE, "fspts": PN_FSPTS})
+    s.add_analysis("PHASENOISE", {"output": "v(out)", "fsweep": PN_SWEEP, "method": "0", "carrierindex": "1"})
+    s.probes = [Probe("HB", "v(out)"), Probe("PHASENOISE", "phnoise")]
     return s
 
 
@@ -293,6 +318,73 @@ def s21_series_r_shunt_c(f, R, C, z0=Z0):
     return 2.0 * z0 / (2.0 * z0 + R + 1j * w * C * z0 * (z0 + R))
 
 
+# ======================================================================== closed forms of the van der Pol oscillator
+def vdp_eps(L=PN_L, C=PN_C, R=PN_R, gneg=PN_GNEG):
+    """eps = gn*sqrt(L/C), gn = gneg - 1/R the net negative conductance.
+
+    The G element carries i = -gneg*v + gcub*v^3 from `out` to ground (current from n+ through the source to n-),
+    so KCL at out reads C*v' + v/R + iL - gneg*v + gcub*v^3 = 0, L*iL' = v. Differentiated once:
+        C*v'' - gn*(1 - (3*gcub/gn)*v^2)*v' + v/L = 0.
+    With s = t/sqrt(L*C) and x = v/a, a = sqrt(gn/(3*gcub)): x'' - eps*(1 - x^2)*x' + x = 0, the van der Pol
+    equation with eps = gn*sqrt(L/C) (0.05 for osc_pn.sp)."""
+    return (gneg - 1.0 / R) * math.sqrt(L / C)
+
+
+def vdp_fosc(L=PN_L, C=PN_C, eps=None):
+    """Oscillation frequency f0*(1 - eps^2/16), f0 = 1/(2*pi*sqrt(L*C)): the van der Pol limit cycle has the
+    normalised angular frequency 1 - eps^2/16 + O(eps^4) (Lindstedt-Poincare)."""
+    e = vdp_eps() if eps is None else eps
+    return (1.0 - e * e / 16.0) / (2.0 * math.pi * math.sqrt(L * C))
+
+
+def vdp_amplitude(gn=None, gcub=PN_GCUB):
+    """Peak amplitude of the fundamental V0 = 2*sqrt(gn/(3*gcub)): the limit cycle is x = 2*cos(s) + O(eps), i.e.
+    v = 2*a*cos with a = sqrt(gn/(3*gcub)) (energy balance: the average of (1 - x^2)*x'^2 over a cycle vanishes for
+    amplitude 2). 1.0000 V for osc_pn.sp; corrections O(eps^2)."""
+    g = (PN_GNEG - 1.0 / PN_R) if gn is None else gn
+    return 2.0 * math.sqrt(g / (3.0 * gcub))
+
+
+def vdp_h3_ratio(eps=None):
+    """|V3|/|V1| = eps/8 to first order in eps: x = 2*cos(s) + eps*(3/4*sin(s) - 1/4*sin(3*s)) + O(eps^2), so the
+    third harmonic is eps/4 against the fundamental 2."""
+    return (vdp_eps() if eps is None else eps) / 8.0
+
+
+def pn_k(temp_c, R=PN_R, C=PN_C, v0=None):
+    """K in L(df) = K/df^2: K = k*T/(R*C^2*V0^2*4*pi^2), T = temp + 273.15 K.
+
+    Phase diffusion of an LC oscillator driven by the one-sided noise current density 4*k*T/R of the tank loss R
+    (the only noise source; the G element is noiseless): with the impulse sensitivity function of a sinusoid
+    (Gamma_rms^2 = 1/2) and the maximum charge q_max = C*V0, L(df) = Gamma_rms^2*(4kT/R)/(2*q_max^2*(2*pi*df)^2)
+    = k*T/(R*C^2*V0^2*(2*pi*df)^2), the single-sideband phase noise relative to the carrier power in a 1 Hz band.
+    Valid for small eps, offsets far above the Lorentzian linewidth (full width 2*pi*K, about 3e-7 Hz here) and well
+    below the carrier, and for the phase noise alone (method=0, no amplitude noise)."""
+    v = vdp_amplitude() if v0 is None else v0
+    return K_B * (temp_c + T_KELVIN) / (R * C * C * v * v * 4.0 * math.pi ** 2)
+
+
+def pn_level(df, temp_c, R=PN_R, C=PN_C, v0=None):
+    """L(df) in dBc/Hz (single sideband): 10*log10(K/df^2) with K = pn_k(...); -20 dB per decade of offset;
+    -152.80 dBc/Hz at 10 kHz and 27 C for osc_pn.sp; L(125 C) - L(27 C) = 10*log10(398.15/300.15) = 1.227 dB."""
+    df = np.asarray(df, dtype=float)
+    return 10.0 * np.log10(pn_k(temp_c, R, C, v0) / (df * df))
+
+
+def pn_jitter(f1, f2, fosc, temp_c, R=PN_R, C=PN_C, v0=None):
+    """Integrated phase and time jitter between offsets f1 and f2: phi_rms = sqrt(2*int_f1^f2 L(df) ddf)
+    = sqrt(2*K*(1/f1 - 1/f2)) rad (both sidebands: S_phi = 2*L), time jitter = phi_rms/(2*pi*fosc).
+    Returns (phi_rms in rad, time jitter in s)."""
+    phi = math.sqrt(2.0 * pn_k(temp_c, R, C, v0) * (1.0 / f1 - 1.0 / f2))
+    return phi, phi / (2.0 * math.pi * fosc)
+
+
+def pn_offsets(ppd=PN_PPD, f1=PN_F1, f2=PN_F2):
+    """Offsets of the setup's DEC sweep: f1*10^(k/ppd), k = 0 .. ppd*log10(f2/f1)."""
+    n = int(round(ppd * math.log10(f2 / f1)))
+    return f1 * 10.0 ** (np.arange(n + 1) / float(ppd))
+
+
 # ======================================================================== results
 @dataclass
 class CheckResult:
@@ -385,14 +477,39 @@ def _header_tokens(path, limit=1 << 16):
 
 def _counts_note(table):
     """The header count fields of a post-file table (postfile C1), for the report: 'header counts 0001 0009 0001
-    0000 0000 2001 (independent+probes+sweeps = 11 = names)' or 'header counts: none'. Their meaning is inferred
-    from one file; no check depends on them."""
+    0000 0000 2001 (fields 1+2+3 = 11 = 11 names)' or 'header counts: none' (field 1: x and plain node signals,
+    2: typed/scalar outputs, 3: sweeps; observed on the files of postfile O6). No check depends on them."""
     c = getattr(table, "info", {}).get("header_counts") if hasattr(table, "info") else None
     if not c:
         return "header counts: none"
     s = c["independent"] + c["probes"] + c["sweeps"]
-    return "header counts %s (independent+probes+sweeps = %d %s %d names)" % (
+    return "header counts %s (fields 1+2+3 = %d %s %d names)" % (
         " ".join("%04d" % v for v in c["fields"]), s, "=" if c["matches_names"] else "!=", c["names"])
+
+
+def _widths_note(table):
+    """Per signal: complex or real as read, and which rule gave it (postfile C4): 'v(out complex [names = counts]',
+    'phnoise(db real [names; no counts]', 'x real [counts; names: complex]', 'y complex [names; counts: real]'."""
+    info = getattr(table, "info", {}) if hasattr(table, "info") else {}
+    wd = info.get("widths") or {}
+    rule = info.get("width_rule", "names")
+    kind = lambda w: "complex" if w == 2 else "real"
+    out = []
+    for n in getattr(table, "names", []):
+        if n not in wd:
+            out.append("%s ?" % n)
+            continue
+        used, by_names, by_counts = wd[n]
+        if by_counts is None:
+            how = "names; no counts"
+        elif by_names == by_counts:
+            how = "names = counts"
+        elif rule == "counts":
+            how = "counts; names: %s" % kind(by_names)
+        else:
+            how = "names; counts: %s" % kind(by_counts)
+        out.append("%s %s [%s]" % (n, kind(used), how))
+    return ", ".join(out) or "(no signals)"
 
 
 class _RunCtx(object):
@@ -1402,9 +1519,10 @@ def _evaluate_rf(workdir, results, jobs):
         def opened():
             t = hb.table("hb0")
             inf = any("layout inferred" in w for w in getattr(t, "warnings", []))
-            return ("PASS", "opened: x %r, %d points, signals %s%s" % (t.xname, t.x(0).size, " ".join(t.names),
-                                                                       " (layout inferred: no deck hint for HB)"
-                                                                       if inf else ""), None, [], files)
+            return ("PASS", "opened: x %r, %d points, signals %s; %s%s" % (t.xname, t.x(0).size, _widths_note(t),
+                                                                         _counts_note(t),
+                                                                         " (layout inferred: no deck hint for HB)"
+                                                                         if inf else ""), None, [], files)
         _guard(results, sec, hb_ids[1][0], hb_ids[1][1], "opened", "-", opened, files)
 
         def xn():
@@ -1518,8 +1636,8 @@ def _evaluate_nf(workdir, results, sec, run_state, skip_all):
            ("rf.nf.table", ".ac0 of .AC POI 1 %s SWEEP rser %g %g %g: a swept table, sweep 'rser', one point per "
                            "member" % (NF_FREQ, NF_RSER[0], NF_RSER[-1], NF_RSER[1] - NF_RSER[0])),
            ("rf.nf.forms", "stored names and type class of nfmin, nf, rn, gamma_opt, g_as, k_stability_factor "
-                           "(guide form: plain; observed form: nfmin(db ... gamma_op(mag; the phase name of "
-                           "gamma_opt(p) is not observed)"),
+                           "(guide form: plain; observed form: nfmin(db ... gamma_op(mag gamma_op(phase, the phase "
+                           "in degrees)"),
            ("rf.nf.nf", "nf = 1 + (L - 1)*T/T0 (power ratio), L = 1/Ga for a 50 Ohm source, series rser, shunt "
                         "%g Ohm, T = %.2f K, T0 = %g K" % (NF_RSHUNT, T, T0_NOISE)),
            ("rf.nf.nfmin", "nfmin <= nf at every point and nfmin = min over Zs of 1 + (1/Ga(Zs) - 1)*T/T0 (numerical "
@@ -1668,19 +1786,401 @@ def _evaluate_nf(workdir, results, sec, run_state, skip_all):
     _guard(results, sec, ids[6][0], ids[6][1], "-", "abs 2e-3 (complex difference)", gopt_check, files)
 
 
+# ======================================================================== phase-noise part (--pn)
+_PN_SEC = "phase noise"
+_DB2 = 10.0 * math.log10(2.0)               # 3.0103 dB: double sideband S_phi = 2*L
+
+
+class _OneTable(object):
+    """The data context compute.evaluate_measure needs (ctx.table(run, analysis)), holding one table."""
+
+    def __init__(self, table):
+        self._t = table
+
+    def table(self, run, analysis):
+        return self._t
+
+
+def _viewer_jitter(table, name, f1, f2, f0, label="run"):
+    """RMS time jitter by the viewer's own code path: compute.jitter_expression (the expression the Integrated
+    Jitter dialog builds) evaluated by compute.evaluate_measure (how the viewer evaluates every measurement).
+    Raises _Problem when the viewer reports an error."""
+    from .gui.viewer import compute as VC
+    expr = VC.jitter_expression(name, f1, f2, f0)
+    rows = VC.evaluate_measure(expr, _OneTable(table), table.analysis, [label])
+    if not rows or rows[0].error or rows[0].value is None:
+        raise _Problem("viewer error", ["%s -> %s" % (expr, rows[0].error if rows else "no result")])
+    return float(rows[0].value), expr
+
+
+def _pn_files_of(ctx):
+    """Every file of the run directory whose name starts with the stem (names only, sorted)."""
+    if not os.path.isdir(ctx.dir):
+        return []
+    return sorted(n for n in os.listdir(ctx.dir) if n.startswith(ctx.stem))
+
+
+def _pn_hb(ctx):
+    """(table, frequencies, complex v(out), index of the first non-zero frequency) of the .hb0 of a run."""
+    t = ctx.table("hb0")
+    w = ctx.signal(t, "v(out)")
+    f = np.asarray(w.x, dtype=float)
+    y = np.asarray(w.y)
+    rel = ctx.rel("hb0")
+    if not np.iscomplexobj(y):
+        raise _Problem("v(out) is real", ["v(out) in %s was read as one real column, expected a complex phasor; %s"
+                                          % (rel, _header_tokens(ctx.path("hb0")))], [rel])
+    pos = np.flatnonzero(f > 0)
+    if not pos.size:
+        raise _Problem("no non-zero frequency", ["frequencies in %s: %s" % (rel, " ".join(_num(v, "Hz", 6)
+                                                                                         for v in f[:12]))], [rel])
+    return t, f, y, int(pos[0])
+
+
+def _pn_data(ctx):
+    """(table, stored name of phnoise, offsets, L in the file's values) of the .pn0 of a run."""
+    t = ctx.table("pn0")
+    name = t.resolve("phnoise")
+    rel = ctx.rel("pn0")
+    if name is None:
+        raise _Problem("phnoise missing", ["no signal found for phnoise in %s; signals there: %s; %s"
+                                           % (rel, " ".join(t.names) or "(none)", _header_tokens(ctx.path("pn0")))],
+                       [rel])
+    w = ctx.signal(t, name)
+    x = np.asarray(w.x, dtype=float)
+    y = np.asarray(w.y)
+    return t, name, x, (y.real if np.iscomplexobj(y) else y).astype(float)
+
+
+def _pn_at(x, y, fq):
+    """y at offset fq: the stored point when one is within 1e-6, else linear in log10(f) (dB values)."""
+    k = int(np.argmin(np.abs(x - fq)))
+    if abs(x[k] - fq) <= 1e-6 * fq:
+        return float(y[k])
+    if not (x.min() <= fq <= x.max()):
+        raise _Problem("%s outside the offsets" % _num(fq, "Hz"), ["offsets %s ... %s" % (_num(x.min(), "Hz"),
+                                                                                       _num(x.max(), "Hz"))])
+    o = np.argsort(x)
+    return float(np.interp(math.log10(fq), np.log10(x[o]), y[o]))
+
+
+def _amp_findings(got, want):
+    r = got / want if want else float("nan")
+    for fac, txt in ((1 / math.sqrt(2.0), "stored as RMS (peak/sqrt(2))"), (math.sqrt(2.0), "stored as sqrt(2) x peak"),
+                     (0.5, "stored as half the peak amplitude (two-sided spectrum)")):
+        if abs(r / fac - 1.0) <= 1e-2:
+            return ["got/expected = %.5f: %s" % (r, txt)]
+    return ["got/expected = %.5f" % r]
+
+
+def _evaluate_pn(workdir, results, jobs):
+    """Phase noise of the van der Pol oscillator osc_pn.sp (--pn): .HBOSC + .PHASENOISE at 27 and 125 C. Nothing of
+    it has run on HSPICE yet, so every line says what the files hold, also on FAIL."""
+    sec = _PN_SEC
+    part = os.path.join(workdir, "pn")
+    setup = make_pn_setup(os.path.join(part, PN_STEM + ".sp"))
+    ctxs = [_RunCtx(workdir, part, PN_STEM, e, None) for e in _expectations(setup)]
+    eps = vdp_eps()
+    fosc = vdp_fosc(eps=eps)
+    v0 = vdp_amplitude()
+    off = pn_offsets()
+    for c in ctxs:
+        _run_check(results, sec, c, jobs.get(("pn", c.label)), "pn.run.%s" % c.label)
+
+    for c in ctxs:
+        def files(c=c):
+            want = [c.file(s) for s in ("hb0", "pn0", "lis")]
+            have = _pn_files_of(c)
+            missing = [n for n in want if n not in have]
+            got = ("all present" if not missing else "missing " + " ".join(missing)) + \
+                "; files of %s: %s" % (c.stem, " ".join(have) or "(none)")
+            return _ok(not missing), got, None, (["run directory: %s" % os.path.relpath(c.dir, workdir)]
+                                                 if missing else []), [os.path.relpath(c.dir, workdir)]
+        _guard(results, sec, "pn.files.%s" % c.label, "result files of %s: %s (the line lists every file of the "
+               "run directory that starts with %s)" % (c.label, " ".join(c.file(s) for s in ("hb0", "pn0", "lis")),
+                                                       c.stem), "all present", "-", files)
+
+    def summarize(rows):
+        """'answer in all n runs' / 'answer in <runs>; ...' of [(ctx, answer or None, problem or None)]."""
+        answers = OrderedDict()
+        for c, a, p in rows:
+            answers.setdefault(a if p is None else p.got, []).append(c.label)
+        got = "; ".join("%s in %s" % (k, "all %d runs" % len(v) if len(v) == len(rows) else " ".join(v))
+                        for k, v in answers.items())
+        det, fl = [], []
+        for c, a, p in rows:
+            if p is not None:
+                det += p.details
+                fl += p.files
+        return got, det, fl
+
+    def hb_open():
+        rows, ok = [], True
+        for c in ctxs:
+            try:
+                t = c.table("hb0")
+                f = t.x(0)
+                inf = any("layout inferred" in w for w in getattr(t, "warnings", []))
+                rows.append((c, "x %r, %d points (%s), %d member(s), signals %s; %s%s" % (
+                    t.xname, f.size, " ".join(_num(v, "Hz", 5) for v in f[:4]) + (" ..." if f.size > 4 else ""),
+                    t.n_members(), _widths_note(t), _counts_note(t),
+                    " (layout inferred: no deck hint for HB)" if inf else ""), None))
+            except _Problem as p:
+                rows.append((c, None, p))
+                ok = False
+        got, det, fl = summarize(rows)
+        return _ok(ok), got, None, det, fl or [c.rel("hb0") for c in ctxs]
+    _guard(results, sec, "pn.hb.open", ".hb0 of .HBOSC opens with the post-file reader (independent variable, "
+           "signals, points, header count fields)", "opened in every run", "-", hb_open)
+
+    for c in ctxs:
+        fl = [c.rel("hb0")]
+
+        def fosc_check(c=c, fl=fl):
+            t, f, y, k = _pn_hb(c)
+            got = f[k]
+            tone = parse_eng(PN_TONE)
+            ok = abs(got / fosc - 1.0) <= 2e-3
+            det = [] if ok else ["frequencies in %s: %s" % (c.rel("hb0"), " ".join(_num(v, "Hz", 6) for v in f[:9])),
+                                 "f/fosc(file) = %s" % " ".join("%.4f" % (v / got) for v in f[:9])]
+            return _ok(ok), "%s (first non-zero of %d frequencies; TONE guess %s, fosc/TONE - 1 = %.2e)" % (
+                _num(got, "Hz", 7), f.size, PN_TONE, got / tone - 1.0), _num(fosc, "Hz", 7), det, fl
+        _guard(results, sec, "pn.fosc.%s" % c.label, "fundamental of %s = f0*(1 - eps^2/16), f0 = 1/(2*pi*sqrt(L*C)) "
+               "= %s, eps = gn*sqrt(L/C) = %.4g, gn = gneg - 1/R" % (c.file("hb0"), _num(1.0 / (2 * math.pi * math.sqrt(
+                   PN_L * PN_C)), "Hz", 6), eps), "-", "rel 2e-3", fosc_check, fl)
+
+    for c in ctxs:
+        fl = [c.rel("hb0")]
+
+        def amp(c=c, fl=fl):
+            t, f, y, k = _pn_hb(c)
+            a = abs(complex(y[k]))
+            ok = abs(a / v0 - 1.0) <= 0.01
+            det = [] if ok else _amp_findings(a, v0) + ["|v(out)| of harmonics 0..%d: %s" % (
+                f.size - 1, " ".join("%.4g" % abs(v) for v in y[:9]))]
+            return _ok(ok), "%s @ %s" % (_num(a, "V"), _num(f[k], "Hz", 6)), _num(v0, "V"), det, fl
+        _guard(results, sec, "pn.amp.%s" % c.label, "|v(out)| at the fundamental = V0 = 2*sqrt(gn/(3*gcub)) (peak "
+               "phasor)", "-", "rel 1 %", amp, fl)
+
+    want_h3 = vdp_h3_ratio(eps)
+    for c in ctxs:
+        fl = [c.rel("hb0")]
+
+        def h3(c=c, fl=fl):
+            t, f, y, k = _pn_hb(c)
+            j = int(np.argmin(np.abs(f - 3.0 * f[k])))
+            if abs(f[j] - 3.0 * f[k]) > 1e-6 * f[j]:
+                raise _Problem("no third harmonic", ["frequencies in %s: %s" % (c.rel("hb0"), " ".join(
+                    _num(v, "Hz", 6) for v in f[:9]))], fl)
+            r = abs(complex(y[j])) / abs(complex(y[k]))
+            ok = abs(r / want_h3 - 1.0) <= 0.1
+            det = [] if ok else ["|v(out)| of harmonics 0..%d: %s" % (f.size - 1, " ".join("%.4g" % abs(v)
+                                                                                         for v in y[:9]))]
+            return _ok(ok), "%.5f (|V3| = %s)" % (r, _num(abs(complex(y[j])), "V")), "%.5f" % want_h3, det, fl
+        _guard(results, sec, "pn.h3.%s" % c.label, "|V3|/|V1| of v(out) = eps/8 (first order in eps)", "-",
+               "rel 10 %", h3, fl)
+
+    def pn_open():
+        rows, ok = [], True
+        for c in ctxs:
+            try:
+                t = c.table("pn0")
+                x = t.x(0)
+                nm = t.resolve("phnoise")
+                spelled = ("phnoise -> %r" % nm) if nm is not None else "phnoise NOT FOUND"
+                joined = t.info.get("joined_names") or []
+                rows.append((c, "%s; x %r [%s], %d points (%s ... %s), %d member(s), signals %s; units %s; %s%s" % (
+                    spelled, t.xname, t.xunit or "-", x.size, _num(x[0], "Hz", 5) if x.size else "-",
+                    _num(x[-1], "Hz", 5) if x.size else "-", t.n_members(), _widths_note(t),
+                    " ".join("%s [%s]" % (n, t.units.get(n) or "-") for n in t.names), _counts_note(t),
+                    "; joined across header line breaks: %s" % " ".join(joined) if joined else ""), None))
+                if nm is None:
+                    ok = False
+            except _Problem as p:
+                rows.append((c, None, p))
+                ok = False
+        got, det, fl = summarize(rows)
+        if not ok:
+            for c, a, p in rows:
+                if p is None and "NOT FOUND" in a:
+                    det.append("%s: %s" % (c.rel("pn0"), _header_tokens(c.path("pn0"))))
+                    fl.append(c.rel("pn0"))
+        return _ok(ok), got, None, det, fl or [c.rel("pn0") for c in ctxs]
+    _guard(results, sec, "pn.open", ".pn0 of .PHASENOISE opens and holds phnoise (reader lookup, also a typed or cut "
+           "spelling such as phnoise(db); the line names the stored spelling, x, units, header count fields)",
+           "phnoise found in every run", "-", pn_open)
+
+    def hb_amp(c):
+        try:
+            t, f, y, k = _pn_hb(c)
+            return abs(complex(y[k])), f[k]
+        except Exception:
+            return None, None
+
+    for c in ctxs:
+        fl = [c.rel("pn0")]
+
+        def level(c=c, fl=fl):
+            t, name, x, L = _pn_data(c)
+            T = c.exp.temp
+            want = pn_level(x, T, v0=v0)
+            err = np.abs(L - want)
+            k = _worst(err)
+            ok = bool(x.size) and err[k] <= 0.5
+            det = []
+            if not ok and x.size:
+                d = L - want
+                det.append("mean got - expected = %+.3f dB, spread (max - min) %.3f dB over %d points" % (
+                    float(np.nanmean(d)), float(np.nanmax(d) - np.nanmin(d)), x.size))
+                if np.all(np.abs(d - _DB2) <= 0.5):
+                    det.append("finding: the values equal the closed form + 3.01 dB at every point: the double-"
+                               "sideband phase spectrum S_phi(f) = 2*L(f) is written, not the single-sideband L(f)")
+                if np.all(L > 0):
+                    lin = 10.0 * np.log10(L)
+                    hit = np.all(np.abs(lin - want) <= 0.5) or np.all(np.abs(lin - want - _DB2) <= 0.5)
+                    det.append("finding: the values are positive, linear ratios rather than dB%s" % (
+                        " (10*log10 of them matches the closed form%s)" % (
+                            "" if np.all(np.abs(lin - want) <= 0.5) else " + 3.01 dB") if hit else
+                        "; 10*log10 of them deviates by up to %.2f dB" % float(np.nanmax(np.abs(lin - want)))))
+                a1, f1 = hb_amp(c)
+                if a1 is not None and a1 > 0 and abs(a1 / v0 - 1.0) > 1e-3:
+                    ws = pn_level(x, T, v0=a1)
+                    if np.all(np.abs(L - ws) <= 0.5):
+                        det.append("finding: the values match the closed form with the simulated amplitude |V1| = %s "
+                                   "of %s instead of V0 = %s (see pn.amp)" % (_num(a1, "V"), c.file("hb0"),
+                                                                              _num(v0, "V")))
+                for other in PN_TEMPS:
+                    if other != T and np.all(np.abs(L - pn_level(x, other, v0=v0)) <= 0.1):
+                        det.append("finding: the values match the closed form at %g C, not at the run temperature "
+                                   "%g C" % (other, T))
+                if x.size != off.size or not np.allclose(x, off, rtol=1e-5):
+                    det.append("x (%s): %d points %s ... %s, expected the %d offsets of %s" % (
+                        t.xname, x.size, _num(x[0], "Hz", 6), _num(x[-1], "Hz", 6), off.size, PN_SWEEP))
+                    fo = f1 if f1 is not None else fosc
+                    if x.size == off.size:
+                        if np.allclose(x - fo, off, rtol=1e-3, atol=0.0):
+                            det.append("finding: the x axis is the absolute frequency fosc + df, not the offset")
+                        elif np.allclose(fo - x, off, rtol=1e-3, atol=0.0):
+                            det.append("finding: the x axis is the absolute frequency fosc - df, not the offset")
+                        elif np.allclose(x / (2 * math.pi), off, rtol=1e-5):
+                            det.append("finding: the x axis is the offset in rad/s, not in Hz")
+                        if np.all(np.abs(L - pn_level(off, T, v0=v0)) <= 0.5):
+                            det.append("finding: the values match the closed form at the setup's offsets: the x "
+                                       "axis is not the offset frequency")
+            return (_ok(ok), "%.3f dBc/Hz @ %s, signal %s" % (L[k], _num(x[k], "Hz"), name) if x.size else "no points",
+                    "%.3f dBc/Hz (worst of %d points; %.2f dBc/Hz at 10 kHz)" % (
+                        want[k] if x.size else float("nan"), x.size, float(pn_level(PN_DF_TEMP, T, v0=v0))), det, fl)
+        _guard(results, sec, "pn.level.%s" % c.label, "phnoise = L(df) = k*T/(R*C^2*V0^2*(2*pi*df)^2) in dBc/Hz "
+               "(single sideband), R = %s, C = %s, V0 = %s, T = %.2f K, at every offset" % (
+                   _num(PN_R, "Ohm"), _num(PN_C, "F"), _num(v0, "V"), c.exp.temp + T_KELVIN), "-", "abs 0.5 dB",
+               level, fl)
+
+    for c in ctxs:
+        fl = [c.rel("pn0")]
+
+        def slope(c=c, fl=fl):
+            t, name, x, L = _pn_data(c)
+            sel = (x > 0) & np.isfinite(L)
+            if np.count_nonzero(sel) < 2:
+                raise _Problem("%d usable points" % np.count_nonzero(sel), ["offsets %s" % " ".join(
+                    _num(v, "Hz", 4) for v in x[:8])], fl)
+            lx, ly = np.log10(x[sel]), L[sel]
+            s = float(np.polyfit(lx, ly, 1)[0])
+            ok = abs(s + 20.0) <= 0.2
+            det = []
+            if not ok:
+                for lo in (lx.min(), lx.max() - 1.0):
+                    m = (lx >= lo - 1e-9) & (lx <= lo + 1.0 + 1e-9)
+                    if np.count_nonzero(m) >= 2:
+                        det.append("slope from %s to %s: %.3f dB/decade" % (_num(10 ** lo, "Hz"), _num(10 ** (lo + 1),
+                                                                                                    "Hz"),
+                                                                       float(np.polyfit(lx[m], ly[m], 1)[0])))
+                if np.all(ly > 0):
+                    det.append("the values are positive: linear ratios rather than dB (see pn.level)")
+            return _ok(ok), "%.3f dB/decade (%d points, %s ... %s)" % (s, lx.size, _num(x[sel][0], "Hz"),
+                                                                     _num(x[sel][-1], "Hz")), "-20 dB/decade", det, fl
+        _guard(results, sec, "pn.slope.%s" % c.label, "least-squares slope of phnoise against log10(df) = -20 "
+               "dB/decade (1/df^2 phase diffusion)", "-", "abs 0.2 dB/decade", slope, fl)
+
+    by_t = sorted(ctxs, key=lambda c: c.exp.temp)
+    lo, hi = by_t[0], by_t[-1]
+    t1, t2 = lo.exp.temp + T_KELVIN, hi.exp.temp + T_KELVIN
+    want_dt = 10.0 * math.log10(t2 / t1)
+    fl_t = [lo.rel("pn0"), hi.rel("pn0")]
+
+    def temp():
+        a = _pn_at(*_pn_data(lo)[2:], PN_DF_TEMP)
+        b = _pn_at(*_pn_data(hi)[2:], PN_DF_TEMP)
+        d = b - a
+        ok = abs(d - want_dt) <= 0.1
+        det = []
+        if not ok and a > 0 and b > 0:
+            det.append("the values are positive: linear ratios rather than dB (see pn.level); their ratio is %.5f "
+                       "(T2/T1 = %.5f)" % (b / a, t2 / t1))
+        elif not ok and abs(d) <= 0.01:
+            det.append("finding: both runs give the same value: the temperature does not enter the noise of r1 (or "
+                       "the same results were read twice)")
+        return _ok(ok), "%.4f dB (L = %.3f dBc/Hz at %g C, %.3f dBc/Hz at %g C)" % (d, a, lo.exp.temp, b, hi.exp.temp), \
+            "%.4f dB" % want_dt, det, fl_t
+    _guard(results, sec, "pn.temp", "L(10 kHz) at %g C - L(10 kHz) at %g C = 10*log10(T2/T1), T in K (ideal R, no "
+           "tempco)" % (hi.exp.temp, lo.exp.temp), "-", "abs 0.1 dB", temp, fl_t)
+
+    for c in ctxs:
+        fl = [c.rel("pn0")]
+
+        def jitter(c=c, fl=fl):
+            t, name, x, L = _pn_data(c)
+            a1, f_sim = hb_amp(c)
+            det = []
+            if f_sim is None:
+                f_use = fosc
+                det.append("fosc of %s not available: the closed-form fosc %s is used" % (c.file("hb0"),
+                                                                                         _num(fosc, "Hz", 7)))
+            else:
+                f_use = f_sim
+            got, expr = _viewer_jitter(t, name, PN_F1, PN_F2, f_use, c.label)
+            phi, want = pn_jitter(PN_F1, PN_F2, f_use, c.exp.temp, v0=v0)
+            ok = abs(got / want - 1.0) <= 0.02
+            if not ok:
+                sel = (x >= PN_F1 * (1 - 1e-9)) & (x <= PN_F2 * (1 + 1e-9))
+                det.append("expression: %s" % expr)
+                det.append("got/expected = %.5f (%+.3f dB in L)" % (got / want, 20.0 * math.log10(got / want)
+                                                                    if got > 0 else float("nan")))
+                if abs(got / want / math.sqrt(2.0) - 1.0) <= 0.02:
+                    det.append("finding: got = sqrt(2) x expected, as from a phnoise 3.01 dB above L (see pn.level)")
+                try:
+                    from .results.dataset import ResultTable
+                    ex = ResultTable.from_arrays(t.analysis, t.xname, "Hz", x, {"phnoise": pn_level(x, c.exp.temp,
+                                                                                                    v0=v0)})
+                    g_ex, _ = _viewer_jitter(ex, "phnoise", PN_F1, PN_F2, f_use, c.label)
+                    det.append("the same function on the exact L at the file's %d offsets in the band: %s, error "
+                               "%.2e (integration error of the function alone)" % (int(np.count_nonzero(sel)),
+                                                                                    _num(g_ex, "s"), g_ex / want - 1.0))
+                except Exception as e:
+                    det.append("integration error of the function not determined: %s: %s" % (type(e).__name__, e))
+            return _ok(ok), "%s (phi_rms %.4g rad, fosc %s)" % (_num(got, "s"), got * 2 * math.pi * f_use,
+                                                                _num(f_use, "Hz", 7)), \
+                "%s (phi_rms %.4g rad)" % (_num(want, "s"), phi), det, fl
+        _guard(results, sec, "pn.jitter.%s" % c.label, "viewer jitter function (compute.jitter_expression + "
+               "evaluate_measure, the Integrated Jitter dialog's path) on phnoise from %s to %s with the simulated "
+               "fosc = sqrt(2*K*(1/f1 - 1/f2))/(2*pi*fosc), K = k*T/(R*C^2*V0^2*4*pi^2)" % (
+                   _num(PN_F1, "Hz"), _num(PN_F2, "Hz")), "-", "rel 2 %", jitter, fl)
+
+
 # ======================================================================== evaluate and report
-def evaluate(workdir, mc=False, rf=False, job_results=None):
+def evaluate(workdir, mc=False, rf=False, job_results=None, pn=False):
     """All checks on the output layout of a selfcheck work directory -> [CheckResult]. Never raises for bad or
     missing results (each becomes a FAIL line). job_results: {(part, run label): runner.JobResult}, optional."""
     workdir = os.path.abspath(str(workdir))
     jobs = job_results or {}
     results = []
     for name, fn, wanted, flag in (("main", _evaluate_main, True, ""), ("mc", _evaluate_mc, mc, "--mc"),
-                                   ("rf", _evaluate_rf, rf, "--rf")):
+                                   ("rf", _evaluate_rf, rf, "--rf"), ("pn", _evaluate_pn, pn, "--pn")):
         if not wanted:
-            results.append(CheckResult("SKIP", name, {"mc": "Monte Carlo checks", "rf": "RF checks (HB, .LIN)"}[name],
+            results.append(CheckResult("SKIP", name, {"mc": "Monte Carlo checks", "rf": "RF checks (HB, .LIN)",
+                                                      "pn": "phase-noise checks (HBOSC, PHASENOISE)"}[name],
                                        "not requested", "-", "-", ["run with %s to include them" % flag], [],
-                                       {"mc": "Monte Carlo", "rf": "RF"}[name]))
+                                       {"mc": "Monte Carlo", "rf": "RF", "pn": _PN_SEC}[name]))
             continue
         try:
             fn(workdir, results, jobs)
@@ -1759,7 +2259,7 @@ def format_report(results, header=()):
 
 
 # ======================================================================== work directory, decks, simulation
-_OWNED = ("output", "mc", "hb", "lin", "nf", NETLIST, NETLIST + ".hspicetool.json", REPORT)
+_OWNED = ("output", "mc", "hb", "lin", "nf", "pn", NETLIST, NETLIST + ".hspicetool.json", REPORT)
 
 
 def claim_workdir(workdir):
@@ -1789,7 +2289,7 @@ def claim_workdir(workdir):
 
 @dataclass
 class Part:
-    key: str                     # main | mc | hb | lin | nf
+    key: str                     # main | mc | hb | lin | nf | pn
     dir: str
     netlist: str
     setup: object
@@ -1820,7 +2320,7 @@ def _copy_example(name, dest_dir):
     return dst
 
 
-def prepare(workdir, command="hspice", jobs=1, mc=False, rf=False):
+def prepare(workdir, command="hspice", jobs=1, mc=False, rf=False, pn=False):
     """Claim the work directory, copy the example netlists, save the setups and write every deck -> [Part]."""
     from .deck import expand_runs, build_deck, write_run, job_label
     from .netlist import scan
@@ -1832,6 +2332,8 @@ def prepare(workdir, command="hspice", jobs=1, mc=False, rf=False):
         specs.append(("hb", os.path.join(workdir, "hb"), HB_STEM + ".sp", make_hb_setup))
         specs.append(("lin", os.path.join(workdir, "lin"), LIN_STEM + ".sp", make_lin_setup))
         specs.append(("nf", os.path.join(workdir, "nf"), NF_STEM + ".sp", make_nf_setup))
+    if pn:
+        specs.append(("pn", os.path.join(workdir, "pn"), PN_STEM + ".sp", make_pn_setup))
     parts = []
     for key, d, name, builder in specs:
         nl_path = _copy_example(name, d)
@@ -1902,7 +2404,7 @@ def _clean_results(parts):
     return n
 
 
-def run(workdir="hspicetool_selfcheck", command="hspice", jobs=1, mc=False, rf=False, keep=False, out=None):
+def run(workdir="hspicetool_selfcheck", command="hspice", jobs=1, mc=False, rf=False, keep=False, out=None, pn=False):
     """The whole selfcheck; prints the report and writes <workdir>/selfcheck_report.txt.
     Returns 0 on PASS, 1 on FAIL, 2 when it cannot start."""
     out = out or sys.stdout
@@ -1914,7 +2416,7 @@ def run(workdir="hspicetool_selfcheck", command="hspice", jobs=1, mc=False, rf=F
         lines.append(s)
 
     try:
-        parts = prepare(workdir, command, jobs, mc, rf)
+        parts = prepare(workdir, command, jobs, mc, rf, pn)
     except (SelfcheckError, OSError) as e:
         print("selfcheck: %s" % e, file=sys.stderr)
         return 2
@@ -1942,6 +2444,13 @@ def run(workdir="hspicetool_selfcheck", command="hspice", jobs=1, mc=False, rf=F
         % (NETLIST, R_NOM, r_alt, C_NOM, " ".join("%g" % t for t in TEMPS)))
     say("expected conventions: vp in degrees; onoise/inoise one-sided in V/sqrt(Hz); HB phasors in peak "
         "amplitude; k = %.6e J/K, T = temp + 273.15 K" % K_B)
+    if pn:
+        say("phase-noise case (--pn) %s.sp: l1 out 0 10u; c1 out 0 1n; r1 out 0 2k; g1 out 0 cur='-gneg*v(out)+"
+            "gcub*v(out)*v(out)*v(out)' (gneg = 1m, gcub = 0.6666667m; van der Pol, eps = %.3g); one deck per run with .HBOSC "
+            "TONE=%s and .PHASENOISE v(out) %s method=0 at %s C; expected fosc = %s, V0 = %s (peak), |V3|/|V1| = "
+            "%.5f, L(10 kHz) = %.2f dBc/Hz at 27 C (single sideband), -20 dB/decade" % (
+                PN_STEM, vdp_eps(), PN_TONE, PN_SWEEP, " ".join("%g" % t for t in PN_TEMPS), _num(vdp_fosc(), "Hz", 6),
+                _num(vdp_amplitude(), "V"), vdp_h3_ratio(), float(pn_level(PN_DF_TEMP, 27.0))))
     pre = []
     for p in parts:
         if p.problems:
@@ -1960,7 +2469,7 @@ def run(workdir="hspicetool_selfcheck", command="hspice", jobs=1, mc=False, rf=F
     except ValueError as e:                                  # e.g. unbalanced quotes in --hspice
         print("selfcheck: %s" % e, file=sys.stderr)
         return 2
-    results = pre + evaluate(workdir, mc=mc, rf=rf, job_results=job_results)
+    results = pre + evaluate(workdir, mc=mc, rf=rf, job_results=job_results, pn=pn)
     passed = not any(r.status == "FAIL" for r in results)
     body = format_report(results)
     summary = body.pop()                                     # the summary is the last line

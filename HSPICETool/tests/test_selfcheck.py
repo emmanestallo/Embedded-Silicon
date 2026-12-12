@@ -27,6 +27,8 @@ from hspicetool.results import synth  # noqa: E402
 from hspicetool.results.touchstone import write_touchstone  # noqa: E402
 from hspicetool.setup import Setup, default_setup_path  # noqa: E402
 from hspicetool.netlist import scan  # noqa: E402
+from hspicetool.units import parse_eng  # noqa: E402
+from hspicetool import cli  # noqa: E402
 
 LAUNCHER = os.path.join(ROOT, "hspice.py")
 FAKE_CMD = "%s %s" % (shlex.quote(sys.executable), shlex.quote(os.path.join(HERE, "fake_hspice.py")))
@@ -246,6 +248,78 @@ def write_nf(workdir, form="observed", phase=True, nf_db=False, t0_as_t=False):
     synth.write_lis(os.path.join(d, "nf_lin.lis"), "concluded")
 
 
+# --------------------------------------------------------------- phase-noise case (van der Pol oscillator)
+PN_RUNS = (("rnom_27C", 27.0), ("rnom_125C", 125.0))
+_VDP = {}
+
+
+def vdp_numeric():
+    """Steady state of osc_pn.sp by RK4 of the circuit equations (independent of the closed forms in selfcheck.py):
+    C v' = -(v/R + iL - gneg*v + gcub*v^3), L iL' = v, in the time s = t/sqrt(L*C) with j = iL*sqrt(L/C); 150
+    periods of 256 steps from v = 0.1 V. Returns (fosc in Hz, complex peak phasors of harmonics 0..7 of v(out)),
+    from the zero crossings and an FFT over the last full period. Cached (about 0.4 s)."""
+    if "r" in _VDP:
+        return _VDP["r"]
+    L, C, R, gneg, gcub = 10e-6, 1e-9, 2e3, 1e-3, 0.6666667e-3
+    z = math.sqrt(L / C)
+
+    def fn(y):
+        v, j = y
+        return np.array([-(v / R * z + j - gneg * z * v + gcub * z * v ** 3), v])
+    n = 256
+    h = 2 * math.pi / n
+    y = np.array([0.1, 0.0])
+    N = n * 150
+    vs = np.empty(N)
+    for k in range(N):
+        k1 = fn(y)
+        k2 = fn(y + h / 2 * k1)
+        k3 = fn(y + h / 2 * k2)
+        k4 = fn(y + h * k3)
+        y = y + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        vs[k] = y[0]
+    s = (np.arange(N) + 1) * h
+    idx = np.flatnonzero((vs[:-1] < 0) & (vs[1:] >= 0))
+    idx = idx[idx > N - n * 60]
+    tc = s[idx] - vs[idx + 1] * h / (vs[idx + 1] - vs[idx])
+    per = float(np.mean(np.diff(tc)))
+    m = 1024
+    vv = np.interp(tc[-2] + np.arange(m) / m * per, s, vs)
+    c = np.fft.rfft(vv)[:8] / m * 2
+    c[0] /= 2
+    _VDP["r"] = (1.0 / (per * math.sqrt(L * C)), c)
+    return _VDP["r"]
+
+
+def isf_level(df, temp_c, v0=1.0, R=2e3, C=1e-9):
+    """L(df) from the impulse-sensitivity form (Hajimiri-Lee), written independently of selfcheck.pn_level:
+    L = 10*log10(Gamma_rms^2 * (i_n^2/df) / (2 * q_max^2 * (2*pi*df)^2)), Gamma_rms^2 = 1/2, i_n^2/df = 4kT/R,
+    q_max = C*v0."""
+    df = np.asarray(df, dtype=float)
+    return 10 * np.log10(0.5 * (4 * KB * (temp_c + 273.15) / R) / (2 * (C * v0) ** 2 * (2 * math.pi * df) ** 2))
+
+
+def write_pn(workdir, form="typed", name=None, offset_db=0.0, linear=False, amp_scale=1.0, pn_amp_scale=1.0,
+             slope=-20.0, drop=(), same_as_27=False, x_absolute=False, runs=PN_RUNS, hb_counts=None):
+    """Synthetic results of the --pn case per run: .hb0 from the RK4 steady state (vdp_numeric; amp_scale scales
+    every phasor, a planted wrong amplitude), .pn0 from isf_level at the DEC 20 offsets (form/name of
+    synth.write_phasenoise_post) and a concluded listing. Planted faults: offset_db added to L (3.0103: S_phi
+    instead of L), linear (10^(L/10) written instead of dB), pn_amp_scale (L of an oscillator of that amplitude),
+    slope (dB/decade, pivot at 10 kHz), drop {(suffix, label)} files not written, same_as_27 (the 125 C .pn0 holds
+    the 27 C values), x_absolute (x = fosc + offset). hb_counts: header count fields of the .hb0 (not observed)."""
+    fosc, ph = vdp_numeric()
+    off = 1e3 * 10.0 ** (np.arange(41) / 20.0)
+    for label, temp in runs:
+        d = os.path.join(workdir, "pn", "output", label)
+        if ("hb0", label) not in drop:
+            synth.write_hbosc_post(os.path.join(d, "osc_pn.hb0"), fosc, ph * amp_scale, counts=hb_counts)
+        lev = isf_level(1e4, 27.0 if same_as_27 else temp, v0=pn_amp_scale) + slope * np.log10(off / 1e4) + offset_db
+        if ("pn0", label) not in drop:
+            synth.write_phasenoise_post(os.path.join(d, "osc_pn.pn0"), off + (fosc if x_absolute else 0.0),
+                                        10 ** (lev / 10) if linear else lev, form=form, name=name)
+        synth.write_lis(os.path.join(d, "osc_pn.lis"), "concluded")
+
+
 def fails(results):
     return set(r.id for r in results if r.status == "FAIL")
 
@@ -264,8 +338,8 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def prepared(self, mc=False, rf=False, **faults):
-        parts = SC.prepare(self.w, "true", 1, mc=mc, rf=rf)
+    def prepared(self, mc=False, rf=False, pn=False, **faults):
+        parts = SC.prepare(self.w, "true", 1, mc=mc, rf=rf, pn=pn)
         for p in parts:
             self.assertEqual(p.problems, [], p.key)
         write_main(self.w, **faults)
@@ -274,6 +348,8 @@ class Base(unittest.TestCase):
         if rf:
             write_rf(self.w)
             write_nf(self.w)
+        if pn:
+            write_pn(self.w)
         return parts
 
 
@@ -297,7 +373,11 @@ class ExampleFiles(unittest.TestCase):
         nfl = scan(os.path.join(SC.EXAMPLE_DIR, SC.NF_STEM + ".sp"))
         self.assertEqual(sorted(p.port for p in nfl.ports()), [1, 2])
         self.assertEqual(float(nfl.params["rshunt"].value), SC.NF_RSHUNT)
-        for name in (SC.NETLIST, SC.HB_STEM + ".sp", SC.LIN_STEM + ".sp", SC.NF_STEM + ".sp"):
+        osc = scan(os.path.join(SC.EXAMPLE_DIR, SC.PN_STEM + ".sp"))
+        self.assertEqual(sorted(i.letter for i in osc.instances), ["c", "g", "l", "r"])
+        self.assertTrue(np.allclose([parse_eng(osc.params[k].value) for k in ("lval", "cval", "rval", "gneg", "gcub")],
+                                    [SC.PN_L, SC.PN_C, SC.PN_R, SC.PN_GNEG, SC.PN_GCUB], rtol=1e-12, atol=0))
+        for name in (SC.NETLIST, SC.HB_STEM + ".sp", SC.LIN_STEM + ".sp", SC.NF_STEM + ".sp", SC.PN_STEM + ".sp"):
             with open(os.path.join(SC.EXAMPLE_DIR, name)) as fh:
                 text = fh.read().lower()
             for word in (".lib", ".include", ".tran", ".ac ", ".option", " nmos", " pmos"):
@@ -347,14 +427,14 @@ class TwoPortNoise(Base):
         return res, dict((r.id, r) for r in res if r.id.startswith("rf.nf."))
 
     def test_observed_form_with_phase(self):
-        """Variant 1: the observed form (nfmin(db ... gamma_op(mag) plus the assumed gamma_op(phase: all PASS."""
+        """Variant 1: the observed form (nfmin(db ... gamma_op(mag gamma_op(phase, postfile O4/O5): all PASS."""
         self.prepared(rf=True)
         res, nf = self.nf_results()
         self.assertEqual(sorted(nf), self.NF_IDS)
         self.assertEqual([r.line() for r in nf.values() if r.status != "PASS"], [])
         self.assertIn("header names: HERTZ nfmin(db nf(db rn(mag gamma_op(mag gamma_op(phase g_as(mag s21(db s11(db "
                       "s22(db k_stabil(mag rser", nf["rf.nf.table"].got)
-        self.assertIn("header counts 0001 0010 0001 0000 0000 2001 (independent+probes+sweeps = 12 = 12 names)",
+        self.assertIn("header counts 0001 0010 0001 0000 0000 2001 (fields 1+2+3 = 12 = 12 names)",
                       nf["rf.nf.table"].got)
         self.assertIn("gamma_opt: gamma_op(mag [magnitude], gamma_op(phase [phase, degrees]", nf["rf.nf.forms"].got)
         self.assertIn("nfmin: nfmin(db [dB]", nf["rf.nf.forms"].got)
@@ -424,15 +504,235 @@ class TwoPortNoise(Base):
         self.assertTrue(all(r.status == "SKIP" for r in res if r.id.startswith("rf.nf.")))
 
 
+PN_IDS = sorted(["pn.hb.open", "pn.open", "pn.temp"] + ["%s.%s" % (p, l) for p in (
+    "pn.run", "pn.files", "pn.fosc", "pn.amp", "pn.h3", "pn.level", "pn.slope", "pn.jitter") for l, _ in PN_RUNS])
+
+
+def pn_per_run(prefixes, labels=tuple(l for l, _ in PN_RUNS)):
+    return set("%s.%s" % (p, l) for p in prefixes for l in labels)
+
+
+class PhaseNoise(Base):
+    def pn(self):
+        res = SC.evaluate(self.w, pn=True)
+        return res, dict((r.id, r) for r in res if r.id.startswith("pn."))
+
+    def test_closed_form_numbers(self):
+        """The numbers of the brief, the formulas against each other and against the RK4 steady state."""
+        self.assertAlmostEqual(SC.vdp_eps(), 0.05, places=12)
+        f0 = 1 / (2 * math.pi * math.sqrt(SC.PN_L * SC.PN_C))
+        self.assertAlmostEqual(f0, 1.59155e6, delta=1.0)
+        self.assertAlmostEqual(SC.vdp_fosc() / f0, 1 - 0.05 ** 2 / 16, places=14)
+        self.assertAlmostEqual(SC.vdp_amplitude(), 1.0000, places=4)
+        self.assertAlmostEqual(SC.vdp_h3_ratio(), 0.00625, places=12)
+        self.assertAlmostEqual(float(SC.pn_level(1e4, 27.0)), -152.80, delta=0.005)
+        self.assertAlmostEqual(float(SC.pn_level(1e4, 125.0) - SC.pn_level(1e4, 27.0)), 1.227, delta=5e-4)
+        self.assertAlmostEqual(float(SC.pn_level(1e5, 27.0) - SC.pn_level(1e4, 27.0)), -20.0, places=10)
+        x = SC.pn_offsets()
+        self.assertEqual(x.size, 41)
+        self.assertAlmostEqual(x[20], 1e4, places=6)
+        self.assertAlmostEqual(x[-1], 1e5, places=5)
+        for T in SC.PN_TEMPS:                                     # ISF form, written independently
+            self.assertLess(float(np.max(np.abs(SC.pn_level(x, T) - isf_level(x, T, SC.vdp_amplitude())))), 1e-9)
+        # integrated jitter: closed form against a fine numerical integral of 2*L (log grid, trapezoid)
+        f = np.logspace(3, 5, 200001)
+        s = 2 * 10 ** (SC.pn_level(f, 27.0) / 10)
+        phi_num = math.sqrt(float(np.sum((s[1:] + s[:-1]) / 2 * np.diff(f))))
+        phi, tj = SC.pn_jitter(1e3, 1e5, SC.vdp_fosc(), 27.0)
+        self.assertAlmostEqual(phi / phi_num, 1.0, places=6)
+        self.assertAlmostEqual(tj, phi / (2 * math.pi * SC.vdp_fosc()), places=25)
+        self.assertAlmostEqual(tj, 1.0196e-12, delta=1e-16)
+        self.assertAlmostEqual(SC.pn_k(27.0) / 1e8, 10 ** (float(SC.pn_level(1e4, 27.0)) / 10), delta=1e-25)
+        # the RK4 steady state of the circuit equations
+        fosc, ph = vdp_numeric()
+        self.assertAlmostEqual(fosc / SC.vdp_fosc(), 1.0, places=6)
+        self.assertAlmostEqual(abs(ph[1]) / SC.vdp_amplitude(), 1.0, delta=1e-3)
+        self.assertAlmostEqual(abs(ph[3]) / abs(ph[1]) / SC.vdp_h3_ratio(), 1.0, delta=0.02)
+
+    def test_viewer_jitter_integration_error(self):
+        """The viewer's jitter function on the exact K/df^2 curve at DEC 20: the power-law interpolation of psd2rms
+        is exact for 1/df^2, the error is at rounding level (far below the 0.5 % limit; DEC 20 is kept)."""
+        from hspicetool.results.dataset import ResultTable
+        for ppd in (SC.PN_PPD, 5):
+            x = SC.pn_offsets(ppd)
+            for T in SC.PN_TEMPS:
+                t = ResultTable.from_arrays("pn", "HERTZ", "Hz", x, {"phnoise": SC.pn_level(x, T)})
+                got, expr = SC._viewer_jitter(t, "phnoise", SC.PN_F1, SC.PN_F2, SC.vdp_fosc())
+                want = SC.pn_jitter(SC.PN_F1, SC.PN_F2, SC.vdp_fosc(), T)[1]
+                self.assertLess(abs(got / want - 1), 1e-12, (ppd, T))
+                self.assertTrue(expr.startswith("sqrt(2)*psd2rms(10^(phnoise/10), 1000, 100000)/(2*pi*"), expr)
+
+    def test_pn_setup_deck(self):
+        """One deck per run holding exactly one .HBOSC and one .PHASENOISE (the split rule keeps them together)."""
+        parts = SC.prepare(self.w, "true", 1, pn=True)
+        pn = [p for p in parts if p.key == "pn"][0]
+        self.assertEqual(pn.problems, [])
+        self.assertEqual([(r.label, os.path.basename(p)) for r, p in pn.decks],
+                         [("rnom_27C", "osc_pn.sp"), ("rnom_125C", "osc_pn.sp")])
+        for run, path in pn.decks:
+            with open(path) as fh:
+                lines = fh.read().splitlines()
+            code = [ln for ln in lines if ln.startswith(".") and ln.split()[0] in (".HBOSC", ".PHASENOISE", ".PROBE",
+                                                                                   ".TEMP", ".HB", ".OPTION")]
+            self.assertEqual(code, [".TEMP %g" % run.temp, ".OPTION POST=2 POST_VERSION=2001 PROBE=1",
+                                    ".HBOSC TONE=1.59MEG NHARMS=7 PROBENODE=out,0,1 FSPTS=20,1.4MEG,1.8MEG",
+                                    ".PHASENOISE v(out) DEC 20 1k 100k method=0 carrierindex=1",
+                                    ".PROBE HB v(out)", ".PROBE PHASENOISE phnoise"])
+            self.assertIn("g1 out 0 cur='-gneg*v(out)+gcub*v(out)*v(out)*v(out)'", lines)
+
+    def test_all_pass_both_forms(self):
+        for form, name, spelled in (("typed", None, "phnoise(db"), ("plain", None, "phnoise"),
+                                    ("plain", "PHNOISE", "PHNOISE"), ("typed", "phnoise(dbc", "phnoise(dbc")):
+            self.prepared(pn=True)
+            write_pn(self.w, form=form, name=name, hb_counts=(2, 0, 0, 0, 0, 2001) if form == "typed" else None)
+            res, pn = self.pn()
+            self.assertEqual(sorted(pn), PN_IDS)
+            self.assertEqual([r.line() for r in pn.values() if r.status != "PASS"], [], form)
+            self.assertIn("phnoise -> %r" % spelled, pn["pn.open"].got)
+            self.assertIn("in all 2 runs", pn["pn.open"].got)
+            self.assertIn("[dBc/Hz]", pn["pn.open"].got)
+            self.assertIn("x 'HERTZ'", pn["pn.hb.open"].got)
+            if form == "typed":
+                self.assertIn("header counts 0001 0001 0000 0000 0000 2001", pn["pn.open"].got)
+                self.assertIn("signals %s real [names = counts]" % spelled, pn["pn.open"].got)
+                self.assertIn("v(out) complex [names = counts]; header counts 0002 0000 0000", pn["pn.hb.open"].got)
+                self.assertIn("joined across header line breaks: phno+ise(", pn["pn.open"].got)
+            else:
+                self.assertIn("signals %s real [names; no counts]" % spelled, pn["pn.open"].got)
+                self.assertIn("v(out) complex [names; no counts]; header counts: none", pn["pn.hb.open"].got)
+            self.assertIn("files of osc_pn: osc_pn.hb0 osc_pn.lis osc_pn.pn0 osc_pn.sp", pn["pn.files.rnom_27C"].got)
+            self.assertIn("signal %s" % spelled, pn["pn.level.rnom_125C"].got)
+        out = os.environ.get("SELFCHECK_PN_REPORT_COPY")       # for the hand-over notes (scratch only)
+        if out:
+            with open(out, "w") as fh:
+                fh.write("\n".join(SC.format_report(res)) + "\n")
+
+    def test_double_sideband(self):
+        self.prepared(pn=True)
+        write_pn(self.w, offset_db=10 * math.log10(2))
+        res, pn = self.pn()
+        self.assertEqual(fails(res), pn_per_run(("pn.level", "pn.jitter")))
+        det = " ".join(pn["pn.level.rnom_27C"].details)
+        self.assertIn("finding: the values equal the closed form + 3.01 dB at every point: the double-sideband", det)
+        self.assertIn("mean got - expected = +3.010 dB", det)
+        det = " ".join(pn["pn.jitter.rnom_27C"].details)
+        self.assertIn("got = sqrt(2) x expected", det)
+        self.assertIn("integration error of the function alone", det)
+
+    def test_linear_instead_of_db(self):
+        self.prepared(pn=True)
+        write_pn(self.w, linear=True)
+        res, pn = self.pn()
+        self.assertEqual(fails(res), pn_per_run(("pn.level", "pn.slope", "pn.jitter")) | {"pn.temp"})
+        self.assertIn("finding: the values are positive, linear ratios rather than dB (10*log10 of them matches the "
+                      "closed form)", pn["pn.level.rnom_27C"].details)
+        self.assertIn("linear ratios rather than dB", " ".join(pn["pn.slope.rnom_27C"].details))
+        self.assertIn("linear ratios rather than dB", " ".join(pn["pn.temp"].details))
+
+    def test_wrong_amplitude(self):
+        self.prepared(pn=True)
+        write_pn(self.w, amp_scale=0.9)                      # .hb0 only: the phase noise still matches V0
+        res, pn = self.pn()
+        self.assertEqual(fails(res), pn_per_run(("pn.amp",)))
+        self.assertRegex(" ".join(pn["pn.amp.rnom_27C"].details), r"got/expected = 0\.(8999|9000)")
+        write_pn(self.w, amp_scale=0.8, pn_amp_scale=0.8)    # an oscillator at 0.8 V: L is 1.94 dB higher
+        res, pn = self.pn()
+        self.assertEqual(fails(res), pn_per_run(("pn.amp", "pn.level", "pn.jitter")))
+        self.assertIn("finding: the values match the closed form with the simulated amplitude |V1| = 799.98 mV",
+                      " ".join(pn["pn.level.rnom_125C"].details))
+        write_pn(self.w, amp_scale=1 / math.sqrt(2))         # RMS phasors
+        res, pn = self.pn()
+        self.assertIn("stored as RMS", " ".join(pn["pn.amp.rnom_27C"].details))
+
+    def test_wrong_slope(self):
+        self.prepared(pn=True)
+        write_pn(self.w, slope=-30.0)
+        res, pn = self.pn()
+        self.assertIn("pn.slope.rnom_27C", fails(res))
+        self.assertTrue(fails(res) <= pn_per_run(("pn.slope", "pn.level", "pn.jitter")), fails(res))
+        self.assertTrue(pn["pn.slope.rnom_27C"].got.startswith("-30.000 dB/decade (41 points"))
+        self.assertIn("slope from 1 kHz to 10 kHz: -30.000 dB/decade", pn["pn.slope.rnom_27C"].details)
+
+    def test_missing_pn0(self):
+        self.prepared(pn=True)
+        os.unlink(os.path.join(self.w, "pn", "output", "rnom_125C", "osc_pn.pn0"))
+        res, pn = self.pn()
+        self.assertEqual(fails(res), pn_per_run(("pn.files", "pn.level", "pn.slope", "pn.jitter"), ("rnom_125C",)) |
+                         {"pn.open", "pn.temp"})
+        self.assertEqual(pn["pn.files.rnom_125C"].got, "missing osc_pn.pn0; files of osc_pn: osc_pn.hb0 osc_pn.lis "
+                                                       "osc_pn.sp")
+        self.assertIn("file missing in rnom_125C", pn["pn.open"].got)
+        self.assertIn("phnoise -> 'phnoise(db'", pn["pn.open"].got)
+        self.assertEqual(pn["pn.level.rnom_125C"].got, "file missing")
+
+    def test_unexpected_suffix_listed(self):
+        self.prepared(pn=True)
+        d = os.path.join(self.w, "pn", "output", "rnom_27C")
+        os.rename(os.path.join(d, "osc_pn.pn0"), os.path.join(d, "osc_pn.printpn0"))
+        res, pn = self.pn()
+        r = pn["pn.files.rnom_27C"]
+        self.assertEqual(r.status, "FAIL")
+        self.assertEqual(r.got, "missing osc_pn.pn0; files of osc_pn: osc_pn.hb0 osc_pn.lis osc_pn.printpn0 osc_pn.sp")
+
+    def test_125C_equals_27C(self):
+        self.prepared(pn=True)
+        write_pn(self.w, same_as_27=True, runs=PN_RUNS[1:])
+        res, pn = self.pn()
+        self.assertEqual(fails(res), {"pn.temp", "pn.level.rnom_125C", "pn.jitter.rnom_125C"})
+        self.assertIn("both runs give the same value", " ".join(pn["pn.temp"].details))
+        self.assertTrue(pn["pn.temp"].got.startswith("0.0000 dB"), pn["pn.temp"].got)
+        self.assertIn("finding: the values match the closed form at 27 C, not at the run temperature 125 C",
+                      pn["pn.level.rnom_125C"].details)
+
+    def test_x_axis_absolute_frequency(self):
+        self.prepared(pn=True)
+        write_pn(self.w, x_absolute=True)
+        res, pn = self.pn()
+        det = pn["pn.level.rnom_27C"].details
+        self.assertEqual(pn["pn.level.rnom_27C"].status, "FAIL")
+        self.assertIn("finding: the x axis is the absolute frequency fosc + df, not the offset", det)
+        self.assertIn("finding: the values match the closed form at the setup's offsets: the x axis is not the offset "
+                      "frequency", det)
+
+    def test_run_error_and_no_results(self):
+        """A listing with an error and no waveform files: FAIL lines with the listing's first error line, the
+        files present, and 'file missing' -- never a Python error."""
+        self.prepared(pn=True)
+        d = os.path.join(self.w, "pn", "output", "rnom_27C")
+        for s in ("hb0", "pn0"):
+            os.unlink(os.path.join(d, "osc_pn." + s))
+        synth.write_lis(os.path.join(d, "osc_pn.lis"), "error")
+        res, pn = self.pn()
+        self.assertEqual(sorted(pn), PN_IDS)
+        self.assertEqual(fails(res), pn_per_run(("pn.run", "pn.files", "pn.fosc", "pn.amp", "pn.h3", "pn.level",
+                                                 "pn.slope", "pn.jitter"), ("rnom_27C",)) |
+                         {"pn.hb.open", "pn.open", "pn.temp"})
+        self.assertIn("**error** (deck.sp:20) synthetic error number 1", " ".join(pn["pn.run.rnom_27C"].details))
+        self.assertEqual(pn["pn.files.rnom_27C"].got, "missing osc_pn.hb0 osc_pn.pn0; files of osc_pn: osc_pn.lis "
+                                                      "osc_pn.sp")
+
+    def test_other_cases_unchanged(self):
+        """--pn adds only pn.* checks (and replaces the pn SKIP line); every other check id stays the same."""
+        self.prepared(mc=True, rf=True, pn=True)
+        without = [r.id for r in SC.evaluate(self.w, mc=True, rf=True)]
+        with_pn = [r.id for r in SC.evaluate(self.w, mc=True, rf=True, pn=True)]
+        self.assertEqual([i for i in without if i != "pn"], [i for i in with_pn if not i.startswith("pn.")])
+        self.assertEqual(sorted(i for i in with_pn if i.startswith("pn.")), PN_IDS)
+        self.assertEqual(without[-1], "pn")
+
+
 class Evaluate(Base):
     def test_all_pass(self):
-        self.prepared(mc=True, rf=True)
-        res = SC.evaluate(self.w, mc=True, rf=True)
+        self.prepared(mc=True, rf=True, pn=True)
+        res = SC.evaluate(self.w, mc=True, rf=True, pn=True)
         self.assertEqual([r.line() for r in res if r.status != "PASS"], [])
         n = len(res)
         self.assertGreater(n, 90)
         lines = SC.format_report(res)
         self.assertEqual(lines[-1], "SELFCHECK PASS: %d checks" % n)
+        hb = next(r for r in res if r.id == "rf.hb.open")
+        self.assertIn("signals v(out) complex [names; no counts], v(in) complex [names; no counts]; header counts: none",
+                      hb.got)
         for r in res:
             self.assertTrue(r.line().startswith("PASS  %s  " % r.id))
             self.assertIn("  got ", r.line())
@@ -447,8 +747,11 @@ class Evaluate(Base):
         self.prepared()
         res = SC.evaluate(self.w)
         self.assertEqual(fails(res), set())
-        self.assertEqual(sorted(r.id for r in res if r.status == "SKIP"), ["mc", "rf"])
-        self.assertTrue(SC.summary_line(res).endswith("checks, 2 skipped"))
+        self.assertEqual(sorted(r.id for r in res if r.status == "SKIP"), ["mc", "pn", "rf"])
+        self.assertTrue(SC.summary_line(res).endswith("checks, 3 skipped"))
+        r = next(x for x in res if x.id == "pn")
+        self.assertEqual(r.details, ["run with --pn to include them"])
+        self.assertEqual(r.section, "phase noise")
 
     def test_c_off_by_5_percent(self):
         self.prepared(c_scale=1.05)
@@ -633,7 +936,7 @@ class Evaluate(Base):
         write_rf(self.w, hb_status="error")
         res = SC.evaluate(self.w, mc=True, rf=True)
         self.assertEqual(fails(res), {"mc.rows", "mc.order", "mc.mean"})
-        skipped = [r for r in res if r.status == "SKIP"]
+        skipped = [r for r in res if r.status == "SKIP" and r.id != "pn"]
         self.assertEqual([r.id for r in skipped], ["rf.hb.run", "rf.hb.open", "rf.hb.x", "rf.hb.vin", "rf.hb.vout",
                                                    "rf.hb.phase"])
         self.assertIn("**error** (deck.sp:20) synthetic error number 1", skipped[0].details[0])
@@ -641,8 +944,10 @@ class Evaluate(Base):
 
     def test_empty_layout_never_raises(self):
         os.makedirs(self.w)
-        res = SC.evaluate(self.w, mc=True, rf=True)
+        res = SC.evaluate(self.w, mc=True, rf=True, pn=True)
         self.assertTrue(fails(res))
+        self.assertFalse([r.line() for r in res if r.id.endswith(".evaluate")])
+        self.assertEqual(sum(1 for r in res if r.id.startswith("pn.")), 19)
         self.assertTrue(all(r.status == "SKIP" for r in res if r.id.startswith("rf.")))
         self.assertTrue(SC.summary_line(res).startswith("SELFCHECK FAIL: "))
 
@@ -681,6 +986,36 @@ class RunAndCli(Base):
         self.assertIn("PASS  run.rnom_27C", p.stdout)                # the fake writes a concluded listing
         self.assertTrue(os.path.isfile(os.path.join(self.w, SC.REPORT)))
         self.assertTrue(os.path.isfile(os.path.join(self.w, SC.MARKER)))
+
+    def test_cli_pn_option(self):
+        a = cli.build_parser().parse_args(["--selfcheck", "--pn"])
+        self.assertTrue(a.pn)
+        self.assertFalse(cli.build_parser().parse_args(["--selfcheck"]).pn)
+        self.assertFalse(cli.build_parser().parse_args(["--selfcheck", "--rf"]).pn)
+        got = {}
+        with mock.patch.object(SC, "run", lambda *a, **k: got.update(k) or 0):
+            self.assertEqual(cli.main(["--selfcheck", "--pn", "--workdir", self.w]), 0)
+        self.assertTrue(got["pn"])
+        self.assertFalse(got["rf"])
+
+    def test_cli_pn_with_fake_hspice(self):
+        """--selfcheck --pn with the fake simulator (listings only, no waveform files): runs through without a
+        Python error; deck.pn and pn.run PASS, the file checks FAIL naming what is present."""
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        p = subprocess.run([sys.executable, LAUNCHER, "--selfcheck", "--pn", "--hspice", FAKE_CMD, "--workdir", self.w,
+                            "-j", "4"], cwd=self.d, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=300, env=env)
+        out = p.stdout
+        self.assertEqual(p.returncode, 1, out[-2000:] + p.stderr)
+        self.assertNotIn("Traceback", out + p.stderr)
+        self.assertNotIn(".evaluate", out)
+        self.assertIn("PASS  deck.pn  decks of the pn setup written without problems  got 2 deck(s)", out)
+        self.assertIn("phase-noise case (--pn) osc_pn.sp", out)
+        self.assertIn("---- phase noise ----", out)
+        self.assertIn("PASS  pn.run.rnom_125C", out)
+        self.assertIn("FAIL  pn.files.rnom_27C", out)
+        self.assertIn("got missing osc_pn.hb0 osc_pn.pn0; files of osc_pn: osc_pn.console.log osc_pn.lis osc_pn.sp", out)
+        self.assertEqual(sum(1 for ln in out.splitlines() if ln.split()[1:2] and ln.split()[1].startswith("pn.")), 19)
 
     def test_workdir_safety(self):
         os.makedirs(self.w)

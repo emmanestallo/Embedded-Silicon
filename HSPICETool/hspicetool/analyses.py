@@ -512,7 +512,8 @@ def _defs():
              "the .ac# file of HSPICE 2020 or newer holds them in dB (nfmin(db, nf(db; observed), the 2008 guide "
              "describes power ratios; G_AS is a power ratio (g_as(mag). A plain GAMMA_OPT probe writes only "
              "|Gamma_opt| (gamma_op(mag; observed), so the entry probes gamma_opt(m) and gamma_opt(p) "
-             "(typed forms of the 2008 guide; the name written for the phase is not observed). The viewer and "
+             "(typed forms of the 2008 guide, accepted and written gamma_op(mag and gamma_op(phase, the phase in "
+             "degrees; observed 2026-12-13). The viewer and "
              "the self-check read either form through results/linparams.py. The noise factor is "
              "F = 1 + Na/(Ga*k*T0*df) with the fixed reference T0 = 290 K, independent of the simulation "
              "temperature. To plot NFmin against bias, sweep an independent source by its name (SWEEP vg 0.3 "
@@ -1752,12 +1753,12 @@ PROBE_TEMPLATES = {
         ("Maximum gain (.LIN)", "g_max", ""),
         ("Optimum source reflection (.LIN)", "gamma_opt(m) gamma_opt(p)",
          "Magnitude and phase of GAMMA_OPT: a plain gamma_opt writes only |Gamma_opt| in the .ac# of HSPICE 2020 "
-         "or newer (observed) (unchecked: typed forms (M) (P) taken from the 2008 guide; the name written for "
-         "the phase is not observed)"),
+         "or newer (observed); the typed forms (M) (P) of the 2008 guide are written gamma_op(mag and "
+         "gamma_op(phase, the phase in degrees (observed 2026-12-13)"),
         ("Two-port noise set (.LIN noisecalc=1)", "nfmin nf rn gamma_opt(m) gamma_opt(p) g_as",
          "The .ac# of HSPICE 2020 or newer holds NFMIN and NF in dB (observed; the 2008 guide describes power "
-         "ratios), G_AS as a power ratio, RN in ohms (unchecked: typed forms (M) (P) of GAMMA_OPT taken from the "
-         "2008 guide; the name written for the phase is not observed)"),
+         "ratios), G_AS as a power ratio, RN in ohms; GAMMA_OPT(M) GAMMA_OPT(P) are written gamma_op(mag and "
+         "gamma_op(phase, the phase in degrees (observed 2026-12-13)"),
         ("AC mismatch total", "acm_total", ".ACMATCH result [sa p.572]."),
     ],
     "NOISE": [
@@ -2023,9 +2024,11 @@ def unchecked_report():
                "step form; DATA= or MONTE= with a typed second sweep")
     out.append("Measure-file suffixes of SN, SNFD, SNAC, SNNOISE, HBTR, ENV, ACPHASENOISE are not stated "
                "(the run-directory cleaning matches every <stem>.* file, so this does not matter there)")
-    out.append("LINNF default probes gamma_opt(m) gamma_opt(p): typed .LIN output forms taken from the 2008 guide "
-               "(R I M P PD PR DB); a plain gamma_opt writes only gamma_op(mag (observed 2026-12-13); whether the "
-               "typed forms are accepted and the name written for the phase are not observed")
+    out.append("Self-check --pn netlist osc_pn.sp: the G element with an expression, g1 out 0 cur='-gneg*v(out)+"
+               "gcub*v(out)*v(out)*v(out)' (form of the HSPICE simulation and analysis guide examples such as "
+               "g1 1 2 cur='v(1,2)*0.001', current from n+ through the source to n-; 2008-2010 editions, "
+               "version-dependent), is not observed in an .HBOSC/.PHASENOISE run on the installed HSPICE; nor are "
+               ".PHASENOISE method=0 carrierindex=1, the .pn0 header and the name written for phnoise")
     out.append(".OPTION SAMPLING_METHOD (Monte Carlo sampling setting of the setup): option name from "
                "general knowledge, not in the reference")
     out.append("Monte Carlo split runs: 'MONTE=n firstrun=k' per chunk is documented for .DC/.AC/.TRAN; the "

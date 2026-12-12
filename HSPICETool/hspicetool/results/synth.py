@@ -14,6 +14,9 @@ write_post     ASCII waveform file in the layout GMIDTool/gmid_char.py::read_sw0
                header starts with six 4-digit fields without separators, followed directly by the title.
 lin_noise_signals  names and columns of the .LIN noisecalc=1 outputs in the guide form or the observed form
                (see there); write_lin_noise_post writes them as a swept .ac# file.
+write_hbosc_post, write_phasenoise_post  the .hb0 (peak harmonic phasors at k*fosc) and the .pn0 (phnoise in
+               dBc/Hz against the offset) of an .HBOSC + .PHASENOISE deck; the .pn0 header is the tool's model, not
+               observed (see there).
 write_measure  measure file (.mt#/.ms#/.ma#): `$DATA1` line, `.TITLE` line, names and rows in 16-character
                fields, 4 per line, rows wrapped; `failed` for a failed measure; several sections allowed.
 write_lis      listing with the pieces the lis scanner looks for (status: concluded, error, warning,
@@ -27,7 +30,8 @@ import os
 import numpy as np
 
 __all__ = ["format_value", "write_post", "write_measure", "write_lis", "write_deck", "demo_run", "demo_output",
-           "quantize", "lin_noise_signals", "write_lin_noise_post", "LIN_NOISE_FORMS", "OBSERVED_PHASE_WORD"]
+           "quantize", "lin_noise_signals", "write_lin_noise_post", "LIN_NOISE_FORMS", "OBSERVED_PHASE_WORD",
+           "write_hbosc_post", "write_phasenoise_post", "PHASENOISE_FORMS"]
 
 
 def format_value(v, digits=7):
@@ -185,8 +189,8 @@ def write_post(path, xname, names, tables, sweep_names=(), digits=7, per_line=6,
 
 # ------------------------------------------------------------------------- .LIN noisecalc=1 outputs
 LIN_NOISE_FORMS = ("guide", "observed")
-# The word written after `gamma_op(` for a phase request is NOT observed: this is the tool's assumption (any word
-# starting with 'ph', and p, pd, is read as a phase in degrees by linparams.type_class).
+# The word written after `gamma_op(` for the phase request gamma_opt(p): `phase`, in degrees (observed on the third
+# server run, 2026-12-13, postfile O5; linparams.type_class reads p, pd and every word starting with 'ph' as degrees).
 OBSERVED_PHASE_WORD = "phase"
 
 
@@ -202,8 +206,7 @@ def lin_noise_signals(values, form="observed", phase=True, phase_word=OBSERVED_P
             dB (10*log10), rn(mag in ohms, gamma_op(mag = |Gamma_opt|, g_as(mag a linear ratio, s21(db s11(db
             s22(db, k_stabil(mag. Observed facts: the names, the cut, the unclosed parenthesis, dB for nf/nfmin,
             one column per signal. phase=True adds the phase of Gamma_opt in degrees as `gamma_op(<phase_word>`
-            after the magnitude (what `.PROBE AC gamma_opt(m) gamma_opt(p)` is meant to give): the name written
-            for the phase is the tool's ASSUMPTION, not observed.
+            after the magnitude, as `.PROBE AC gamma_opt(m) gamma_opt(p)` gives it (observed, postfile O5).
     """
     v = dict((k, np.asarray(a)) for k, a in values.items())
     db20 = lambda a: 20.0 * np.log10(np.abs(a))
@@ -245,6 +248,46 @@ def write_lin_noise_post(path, sweep_name, sweep_values, freqs, members, form="o
     else:
         write_post(path, "HERTZ", names, tables, sweep_names=[sweep_name], title=title)
     return names
+
+
+# ------------------------------------------------------------------------- .HBOSC and .PHASENOISE outputs
+PHASENOISE_FORMS = ("plain", "typed")
+
+
+def write_hbosc_post(path, fosc, phasors, name="v(out)", title="HSPICETool synthetic .HBOSC data", record=None,
+                     counts=None):
+    """The .hb0 of an .HBOSC with `.PROBE HB v(out)`: x HERTZ = k*fosc for k = 0 .. len(phasors) - 1, the signal
+    one complex column pair of PEAK phasors (the convention the self-check observed for .HB on 2026-12-13; for
+    .HBOSC it is the tool's assumption). phasors: complex harmonic amplitudes, index k = harmonic k. record/counts
+    as write_post (the header model of the observed .ac0). Returns the frequencies written."""
+    ph = np.asarray(phasors, dtype=complex)
+    f = np.arange(ph.size, dtype=float) * float(fosc)
+    write_post(path, "HERTZ", [name], [((), f, {name: ph})], title=title, record=record, counts=counts)
+    return f
+
+
+def write_phasenoise_post(path, offsets, level_db, form="plain", name=None, xname="HERTZ",
+                          title="HSPICETool synthetic .PHASENOISE data"):
+    """The .pn0 of a `.PHASENOISE ...` with `.PROBE PHASENOISE phnoise`: x = the offset frequency, the signal the
+    phase noise in dBc/Hz (one real column). The real .pn0 header has NOT been observed; this is the tool's model
+    of it in two forms:
+        plain   free-form header (write_post), the name `phnoise` as requested;
+        typed   the header model of the observed .ac0 (postfile O3/O4): six count fields glued to the title, lines
+                of 80 characters with the name cut by a line break, and the name written with a type word after an
+                unclosed parenthesis, `phnoise(db` (by analogy with nfmin(db; not observed for phnoise).
+    name overrides the stored name (e.g. 'PHNOISE' or 'phnoise(dbc'). Returns the stored name."""
+    if form not in PHASENOISE_FORMS:
+        raise ValueError("write_phasenoise_post: form must be one of %s" % ", ".join(PHASENOISE_FORMS))
+    x = np.asarray(offsets, dtype=float)
+    y = np.asarray(level_db, dtype=float)
+    if form == "plain":
+        n = name or "phnoise"
+        write_post(path, xname, [n], [((), x, {n: y})], title=title)
+    else:
+        n = name or "phnoise(db"
+        write_post(path, xname, [n], [((), x, {n: y})], title=title, codes=[1, 1], record=80,
+                   straddle=(n, min(4, len(n) - 1)), counts=(1, 1, 0, 0, 0, 2001))
+    return n
 
 
 def _mfield(v, fmt):

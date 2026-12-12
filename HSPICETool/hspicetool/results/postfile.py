@@ -42,9 +42,18 @@ Observed on the second server run (2026-12-13, same setup, `--selfcheck --rf`):
       without separators `0001 0009 0001 0000 0000 2001` followed directly by the title, then title, date and
       copyright text, the number of sweep members (10), 10 integer type codes (HERTZ and one per signal, none
       for the sweep name), the 11 names, `$&%#`; header lines of 80 characters; 13-character numbers, 6 per line.
-Still not observed: what HSPICE writes for a typed request such as gamma_opt(p) (the phase name; O4 shows only
-the magnitude); how a complex signal enters the count fields (C1); `VOLTS`-like names for current-source or
-parameter DC sweeps; the other HSPICE RF files (A8); Monte Carlo files.
+Observed on the third server run (2026-12-13, `--selfcheck --rf`, 118 checks, 0 failed; engineer's report):
+  O5  the typed probes `gamma_opt(m) gamma_opt(p)` are accepted and written `gamma_op(mag` and `gamma_op(phase`,
+      the phase in degrees;
+  O6  header count fields (first three) and names: rc.tr0 and rc.sw0 `0004 0000 0000` (4 names: TIME/VOLTS v(in
+      v(out i(vin); swept rc__p2.tr0 `0004 0000 0001` (5 names, the sweep name last); rc.ac0 `0002 0004 0000`
+      (HERTZ v(out vdb(out vp(out onoise(mag inoise(mag; v(out complex, the other four real); nf_lin.ac0 `0001 0010
+      0001` (12 names, all 10 signals real). The first field counts the independent variable and the plain node
+      voltages/currents, the second the typed/scalar outputs; in the two frequency-domain files seen the first
+      group is complex and the second real (columns per row = 1 + 2*(first - 1) + second). Seen on two .ac0 files
+      only; the counts of .hb0 and .pn0 are not observed.
+Still not observed: `VOLTS`-like names for current-source or parameter DC sweeps; the other HSPICE RF files
+(A8, the count fields of .hb# and .pn# included); Monte Carlo files.
 What this module adds (the tool's own inference -- to be confirmed on a real run):
   A1  the transient independent variable is named `time` (observed, O1);
   A2  the name list starts after the last integer-looking header token (the independent-variable
@@ -82,15 +91,23 @@ What this module adds (the tool's own inference -- to be confirmed on a real run
       guide's (plain names, NFMIN NF G_AS power ratios, GAMMA_OPT complex) and the observed one (O4). The reader
       converts nothing; results/linparams.py gives every consumer the canonical value of either form.
 
-Header count fields (C1-C3, from the engineer's description of one file, O4; their meaning is inferred):
-  C1  a header that starts with 24 digits is read as six 4-digit fields: independent variables, probe signals,
-      sweep parameters, two fields seen as 0000, post version (`info["header_counts"]`, None without them);
-  C2  the counts are used only when independent + probes + sweeps equals the number of header names (tokens after
-      the last integer token) of the tokenisation in use; column widths are never derived from them (how a
-      complex signal enters the counts is not observed);
+Header count fields (C1-C4, from the engineer's description of the files of O4 and O6):
+  C1  a header that starts with 24 digits is read as six 4-digit fields: (1) the independent variable and the
+      plain node voltages/currents, (2) the typed and scalar outputs, (3) sweep parameters, two fields seen as
+      0000, post version (`info["header_counts"]`, None without them; its keys 'independent' and 'probes' hold
+      fields 1 and 2 under their first, narrower names);
+  C2  the counts are used only when fields 1 + 2 + 3 equal the number of header names (tokens after the last
+      integer token) of the tokenisation in use;
   C3  they are a preference, never a reason to reject: when several layouts fit (no deck hint, or the B2 tie),
       the one whose sweep count is the third field is taken ("layout inferred" warning naming it); a deck hint
-      that disagrees with the third field is kept, with a warning naming both numbers.
+      that disagrees with the third field is kept, with a warning naming both numbers;
+  C4  column widths of a frequency-domain file come from the names (A3/R6); only when that rule gives no fitting
+      layout for the candidate the counts describe (x the first name, the third field as sweep count) are the
+      widths taken from the counts: the field-1 signals complex, the next field-2 signals real (O6, seen on two
+      .ac0 files). info['width_rule'] says which rule gave the widths ('names' or 'counts') and info['widths']
+      {signal: (columns used, name rule, count rule or None)}; a warning names the signals whose width differs.
+      When both rules fit and disagree, the name rule is kept and a warning says so. Time-domain files: one
+      column per signal, the counts are not used for widths.
 
 Header tokenisation (because of O3):
   H1  the header keeps its physical lines; it is "fixed-record" when it has at least two lines before
@@ -746,7 +763,8 @@ class _Reader(object):
 
 
 # ------------------------------------------------------------------------------------- layout choice
-_Layout = namedtuple("_Layout", "xpos n_sweep names widths ncols flat n_inner relaxed")
+_Layout = namedtuple("_Layout", "xpos n_sweep names widths ncols flat n_inner relaxed width_rule name_widths "
+                                 "count_widths width_note", defaults=("names", None, None, ""))
 
 
 def _monotonic(x, strict, increasing_only):
@@ -776,8 +794,22 @@ def _harmonic_list_ok(xs):
     return n >= 2 and all(np.array_equal(x[:n], xs[0][:n]) for x in xs[1:]) and len(set(xs[0][:n].tolist())) > 1
 
 
+def _count_widths(rd, xpos, s, names):
+    """C4: column widths from the header count fields, or None when they do not apply. Applies only to the
+    candidate the counts describe (x = the first name, sweep count = third field) when the fields sum to the number
+    of header names: the first field counts x and the plain node voltages/currents (complex in a frequency-domain
+    file), the second the typed and scalar outputs (one real column each), in this order."""
+    c = getattr(rd, "header_counts", None)
+    if c is None or xpos != rd.first_name or s != c[2] or _count_sweeps(c, rd.tok) is None:
+        return None
+    if c[0] < 1 or len(names) != c[0] - 1 + c[1]:
+        return None
+    return [2] * (c[0] - 1) + [1] * c[1]
+
+
 def _fits(rd, heads, xpos, s, kind):
-    """Accept or reject one candidate -> (_Layout or None, reason)."""
+    """Accept or reject one candidate -> (_Layout or None, reason). Column widths of a frequency-domain file: the
+    name rule (_ac_width) first; the header count fields (C4) only when the name rule does not fit."""
     toks = rd.tokens
     L = len(toks)
     kw = [k for k in range(xpos + 1, L) if toks[k].lower() == "sweep"]
@@ -791,6 +823,32 @@ def _fits(rd, heads, xpos, s, kind):
     xname = toks[xpos].lower()
     freq = kind in _FREQ_KINDS or xname == "hertz"
     widths = [_ac_width(n) if freq else 1 for n in names]
+    cw = _count_widths(rd, xpos, s, names) if freq else None
+    lay, why = _fits_widths(rd, heads, xpos, s, kind, names, widths)
+    if cw is None or cw == widths:
+        return (lay._replace(name_widths=widths, count_widths=cw) if lay is not None else None), why
+    kinds = lambda ws: ["complex" if w == 2 else "real" for w in ws]
+    diff = ", ".join("%s (names: %s, counts: %s)" % (n, a, b) for n, a, b in zip(names, kinds(widths), kinds(cw))
+                     if a != b)
+    fields = " ".join("%04d" % v for v in rd.header_counts)
+    if lay is not None:
+        lay_c, _ = _fits_widths(rd, heads, xpos, s, kind, names, cw)
+        note = ("the name rule and the header count fields (%s) both give a layout that fits and they disagree for "
+                "%s; the name rule is used" % (fields, diff)) if lay_c is not None else ""
+        return lay._replace(name_widths=widths, count_widths=cw, width_note=note), why
+    lay_c, why_c = _fits_widths(rd, heads, xpos, s, kind, names, cw)
+    if lay_c is None:
+        return None, "%s; with the column widths of the header count fields: %s" % (why, why_c)
+    note = ("column widths from the header count fields %s (C4: the first field counts x and the complex plain "
+            "signals, the second the real typed/scalar outputs) because the name rule does not fit (%s); they differ "
+            "from the name rule for %s" % (fields, why, diff))
+    return lay_c._replace(width_rule="counts", name_widths=widths, count_widths=cw, width_note=note), ""
+
+
+def _fits_widths(rd, heads, xpos, s, kind, names, widths):
+    """One candidate with given column widths -> (_Layout or None, reason)."""
+    toks = rd.tokens
+    xname = toks[xpos].lower()
     ncols = 1 + sum(widths)
     strict = xname in ("time", "hertz")
     inc_only = xname == "time"
@@ -962,6 +1020,8 @@ def _choose(rd, heads, kind, xname, n_sweep):
             rd.warnings.append("layout inferred: independent variable %r, %d sweep value(s) per table%s%s"
                                % (toks[lay.xpos], lay.n_sweep, ", one flat table split in segments" if lay.flat else "",
                                   ("; other layouts that fit: " + "; ".join(alts)) if alts else ""))
+        if lay.width_note:
+            rd.warnings.append(lay.width_note)
         if lay.relaxed:
             rd.warnings.append("%s is not increasing in every table (harmonic / mixing-product order of a %s "
                                "spectrum); accepted because it is non-decreasing or the same list in every sweep "
@@ -1169,6 +1229,9 @@ def _make_table(rd, kind, lay, xname, heads):
         "header_record_length": rd.record_length, "terminator_cut": rd.terminator_cut,
         "joined_names": [t for i, t in rd.tok.merged if i >= rd.first_name],
         "header_counts": _counts_info(rd),
+        "width_rule": lay.width_rule,
+        "widths": OrderedDict((st, (w, nw, cw)) for st, w, nw, cw in zip(
+            stored, lay.widths, lay.name_widths or lay.widths, lay.count_widths or [None] * len(stored))),
     }
     tab = PostTable(kind, xname, unit_of(xname), stored, units, sweep_name, sweep_values, blocks,
                     aliases=aliases, warnings=warnings, info=info)

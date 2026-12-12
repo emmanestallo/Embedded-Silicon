@@ -8,7 +8,7 @@ cli.py -- command line of HSPICETool (argparse); the GUI is imported only when i
                                          run passes only when all its parts pass)
   hspice.py --view <file-or-dir>...      open only the waveform viewer
   hspice.py --unchecked                  list the syntax not confirmed by the HSPICE reference
-  hspice.py --selfcheck [--hspice "<command>"] [--workdir DIR] [-j N] [--mc] [--rf] [--keep]
+  hspice.py --selfcheck [--hspice "<command>"] [--workdir DIR] [-j N] [--mc] [--rf] [--pn] [--keep]
                                          run the generic RC check on the installed HSPICE and compare
                                          what the tool reads back with closed-form answers (PASS/FAIL)
 Options: --setup <file.json> (default <netlist>.hspicetool.json), --theme dark|light, --version
@@ -57,6 +57,9 @@ def build_parser():
     sc.add_argument("--mc", action="store_true", help="--selfcheck: add the Monte Carlo check (30 samples)")
     sc.add_argument("--rf", action="store_true",
                     help="--selfcheck: add the HB and .LIN checks (needs the HSPICE RF licence)")
+    sc.add_argument("--pn", action="store_true",
+                    help="--selfcheck: add the phase-noise check (.HBOSC + .PHASENOISE of a van der Pol LC "
+                         "oscillator at 27 and 125 C; needs the HSPICE RF licence)")
     sc.add_argument("--keep", action="store_true",
                     help="--selfcheck: keep the waveform and measure files after a PASS (always kept after a FAIL)")
     return p
@@ -207,7 +210,7 @@ def _cmd_selfcheck(args):
         print("hspice.py: error: --selfcheck takes no netlist (it uses examples/rc_check/rc.sp)", file=sys.stderr)
         return 2
     return run(args.workdir, command=args.hspice, jobs=args.jobs if args.jobs and args.jobs > 0 else 1,
-               mc=args.mc, rf=args.rf, keep=args.keep)
+               mc=args.mc, rf=args.rf, keep=args.keep, pn=args.pn)
 
 
 class _PipeGuard(object):

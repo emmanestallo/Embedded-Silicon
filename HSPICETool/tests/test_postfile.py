@@ -730,6 +730,79 @@ class PostFileTest(unittest.TestCase):
         self.assertTrue(any("the deck gives 2 sweep value(s) per table, the header count fields of the file 1" in w
                             for w in tab.warnings), tab.warnings)
 
+    def test_count_widths_fallback(self):
+        """C4: an unknown real scalar in the second count group: the name rule (two columns) does not fit, the count
+        rule (one real column) reads it, records the rule and warns; counts that do not sum to the names leave the
+        behaviour unchanged (no layout fits, as without counts)."""
+        f = np.arange(1, 12) * 1e3
+        cols = {"v(out)": f * (1 + 0.5j) / 1e3, "myscal": f / 1e4}
+        p = self.path("scal.ac0")
+        synth.write_post(p, "HERTZ", list(cols), [((), f, cols)], counts=(2, 1, 0, 0, 0, 2001))
+        for kw in ({}, {"kind": "ac", "xname": "hertz", "n_sweep": 0}):
+            tab = open_post(p, **kw)[0]
+            self.assertEqual(tab.info["width_rule"], "counts")
+            self.assertEqual(dict(tab.info["widths"]), {"v(out)": (2, 2, 2), "myscal": (1, 2, 1)})
+            self.assertEqual(tab.info["complex"], ["v(out)"])
+            np.testing.assert_allclose(tab.wave("myscal").y, q(cols["myscal"]))
+            np.testing.assert_allclose(tab.wave("v(out)").y, q(cols["v(out)"]))
+            warn = [w for w in tab.warnings if "column widths from the header count fields" in w]
+            self.assertEqual(len(warn), 1, tab.warnings)
+            self.assertIn("myscal (names: complex, counts: real)", warn[0])
+            self.assertNotIn("v(out) (names", warn[0])
+        for counts in ((2, 2, 0, 0, 0, 2001), None):                      # counts do not sum to the 3 names / none
+            synth.write_post(p, "HERTZ", list(cols), [((), f, cols)], counts=counts)
+            with self.assertRaises(ResultError) as cm:
+                open_post(p, kind="ac", xname="hertz", n_sweep=0)
+            self.assertIn("no layout fits", str(cm.exception))
+        # a time-domain file is not affected: one column per signal whatever the counts say
+        t = self.path("t.tr0")
+        synth.write_post(t, "TIME", ["v(a", "v(b"], [((), np.arange(5) * 1e-9, {"v(a": np.ones(5), "v(b": np.zeros(5)})],
+                         counts=(3, 0, 0, 0, 0, 2001))
+        tab = open_post(t)[0]
+        self.assertEqual((tab.info["ncols"], tab.info["width_rule"]), (3, "names"))
+        self.assertEqual(dict(tab.info["widths"]), {"v(a": (1, 1, None), "v(b": (1, 1, None)})
+
+    def test_count_widths_both_fit_disagree(self):
+        """C4: when the name rule and the count rule both fit and disagree, the name rule is kept with a warning."""
+        v = np.arange(1, 21, dtype=float)                 # rows of 4 (x, re, im, real) or of 5: x increases in both
+        cols = {"aa": v[1::4] + 1j * v[2::4], "bb": v[3::4]}
+        p = self.path("both.ac0")
+        synth.write_post(p, "HERTZ", list(cols), [((), v[0::4], cols)], counts=(2, 1, 0, 0, 0, 2001))
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=0)[0]
+        self.assertEqual(tab.info["width_rule"], "names")
+        self.assertEqual(tab.info["ncols"], 5)
+        self.assertEqual(dict(tab.info["widths"]), {"aa": (2, 2, 2), "bb": (2, 2, 1)})
+        warn = [w for w in tab.warnings if "both give a layout that fits" in w]
+        self.assertEqual(len(warn), 1, tab.warnings)
+        self.assertIn("bb (names: complex, counts: real); the name rule is used", warn[0])
+
+    def test_count_widths_observed_shapes(self):
+        """O6: the two observed .ac0 shapes (rc.ac0 0002 0004 0000, nf_lin.ac0 0001 0010 0001) give the same widths
+        under both rules, no width warning, and the same values as the same files without count fields."""
+        f = 1e3 * 10.0 ** (np.arange(0, 21) / 10.0)
+        h = 1 / (1 + 1j * f / 1.59e5)
+        names = ["v(out", "vdb(out", "vp(out", "onoise(mag", "inoise(mag"]
+        cols = {"v(out": h, "vdb(out": 20 * np.log10(np.abs(h)), "vp(out": np.degrees(np.angle(h)),
+                "onoise(mag": 4e-9 * np.abs(h), "inoise(mag": 4e-9 * np.ones(f.size)}
+        a, b = self.path("rc_counts.ac0"), self.path("rc_plain.ac0")
+        synth.write_post(a, "HERTZ", names, [((), f, cols)], record=80, straddle=("inoise(mag", 8),
+                         counts=(2, 4, 0, 0, 0, 2001))
+        synth.write_post(b, "HERTZ", names, [((), f, cols)], record=80, straddle=("inoise(mag", 8))
+        ta, tb = open_post(a, kind="ac", xname="hertz", n_sweep=0)[0], open_post(b, kind="ac", xname="hertz",
+                                                                                 n_sweep=0)[0]
+        self.assertEqual(ta.info["width_rule"], "names")
+        self.assertEqual([w for _, w in ta.info["widths"].items()], [(2, 2, 2)] + [(1, 1, 1)] * 4)
+        self.assertEqual(ta.info["header_counts"]["fields"], [2, 4, 0, 0, 0, 2001])
+        self.assertFalse([w for w in ta.warnings if "count fields" in w], ta.warnings)
+        for n in ta.names:
+            np.testing.assert_array_equal(ta.wave(n).y, tb.wave(n).y)
+        p, members = self.observed_nf()                       # write_lin_noise_post: counts 1 9 1 (O4/O6 form)
+        with open(p) as fh:
+            self.assertTrue(fh.read().startswith("000100090001"))
+        tab = open_post(p, kind="ac", xname="hertz", n_sweep=1)[0]
+        self.assertEqual(tab.info["width_rule"], "names")
+        self.assertTrue(all(w == (1, 1, 1) for w in tab.info["widths"].values()), tab.info["widths"])
+
     def test_benchmark_40mb(self):
         """~40 MB ASCII .tr0: prints MB/s and peak memory; fails only above 5 s or 400 MB peak RSS."""
         nsig, nb, per_line = 8, 3000, 6
