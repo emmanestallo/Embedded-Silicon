@@ -72,6 +72,7 @@ class WaveViewer(QtWidgets.QMainWindow):
         self._spec = {}
         self._eye = {}
         self._pending = set()
+        self._freq_wait = None              # status readout of frequency_vs_sweep waiting for background results
         self._meas_rows = {}
         self._sig = None
         self._closing = False
@@ -592,7 +593,7 @@ class WaveViewer(QtWidgets.QMainWindow):
                 self._pending.add(ck)
                 self.runner.submit(lambda cancel: self._compute(graph, t),
                                    lambda res, ck=ck, key=key, g=graph: self._bg_result(ck, key, res, g),
-                                   lambda msg, ck=ck: self._pending.discard(ck), "computing %s" % t.label)
+                                   lambda msg, ck=ck: self._bg_failed(ck, msg), "computing %s" % t.label)
             return pend
         res = self._compute(graph, t)
         self._cache[ck] = (key, res)
@@ -611,6 +612,11 @@ class WaveViewer(QtWidgets.QMainWindow):
             if isinstance(v, GraphView) and v.graph.xrange is None:
                 v.fit()
         self._sync_table()
+        self._frequency_arrived(ck)
+
+    def _bg_failed(self, ck, msg):
+        self._pending.discard(ck)
+        self._frequency_arrived(ck, msg)
 
     def _heavy(self, graph, t):
         """True when the data must come from a large file not yet in memory, or the FFT is large."""
@@ -938,14 +944,18 @@ class WaveViewer(QtWidgets.QMainWindow):
 
     def _f0_note(self, dataset, analysis):
         """'f0 = 1 GHz · 87 harmonics' (compute.harmonic_summary; the first tooltip line when the short text is empty,
-        e.g. 'f0 per member: …') of a harmonic table, '' otherwise."""
+        e.g. 'f0 per member: …') of a harmonic table, '' otherwise; for a swept one the frequency-vs-sweep action is
+        named ('… · Plot Frequency vs vcont… in the context menu', compute.frequency_action_text)."""
         try:
-            s = C.harmonic_summary(self.ctx.table(dataset, analysis), load=True)
+            tab = self.ctx.table(dataset, analysis)
+            s = C.harmonic_summary(tab, load=True)
+            action = C.frequency_action_text(tab)
         except Exception:                     # the note is informative only
             return ""
         if s is None:
             return ""
-        return s[0] or s[1].split("\n")[0]
+        note = s[0] or s[1].split("\n")[0]
+        return "%s · %s in the context menu" % (note, action) if action else note
 
     def drop_signals(self, gview, where, payload):
         try:
@@ -1233,6 +1243,117 @@ class WaveViewer(QtWidgets.QMainWindow):
         v.fit()
         return g
 
+    def frequency_vs_sweep(self, dataset, analysis, harmonic=None):
+        """Frequency of harmonic k (1 = the fundamental f0, 2 = the second harmonic …) of a swept harmonic table
+        against its sweep variable (compute.frequency_action_text says when it is offered): one 'hfreq' trace 'H<k>'
+        per run in the graph 'Frequency vs <sweep>' of the table, all harmonics in one strip. harmonic None asks in a
+        dialog (1 … the highest n0 of the table). Every visible run with the same analysis swept over the same
+        variable gets a curve (run colour, line style per harmonic); the others are named in the status line. A
+        harmonic already plotted for a run is not added again. Status line: lowest and highest frequency over the
+        sweep with their sweep values (compute.frequency_readout). Returns the graph or None."""
+        tab = self.ctx.table(dataset, analysis)
+        if C.frequency_action_text(tab) is None:
+            self.status("%s of %s: the frequency vs sweep needs swept harmonic results with the index column n0 "
+                        "(.HBOSC, .SNOSC or .HB with a SWEEP)" % (analysis, dataset), error=True)
+            return None
+        top = C.highest_harmonic(tab, load=True)
+        if top is None or top < 1:
+            self.status("%s of %s: no harmonic above DC (highest n0 %s)" % (analysis, dataset, top), error=True)
+            return None
+        if harmonic is None:
+            r = D.HarmonicFrequencyDialog(self, "%s · %s" % (graph_title(analysis), dataset), tab.sweep_name,
+                                          top).run()
+            if r is None:
+                return None
+            harmonic = r["harmonic"]
+        k = int(harmonic)
+        if not 1 <= k <= top:
+            self.status("Harmonic %d is not available in %s of %s: choose 1 … %d (the highest harmonic index n0)"
+                        % (k, analysis, dataset, top), error=True)
+            return None
+        sweep = tab.sweep_name or ""
+        runs, skipped = [dataset], []
+        for lb in self.ctx.labels():
+            if lb == dataset or lb in self.session.hidden_runs:
+                continue
+            other = self.ctx.table(lb, analysis)
+            if other is None:
+                skipped.append("%s (no %s results)" % (lb, analysis))
+            elif C.frequency_action_text(other) is None:
+                skipped.append("%s (not swept, or no n0)" % lb)
+            elif (other.sweep_name or "").strip().lower() != sweep.strip().lower():
+                skipped.append("%s (swept over %s)" % (lb, other.sweep_name))
+            else:
+                runs.append(lb)
+        multi = len(runs) > 1
+        title = "Frequency vs %s" % (sweep or "sweep")
+        g = self.session.find_graph("sweep", analysis=analysis, title=title) or self.session.add_graph(
+            "sweep", analysis, title, "sweep:%s" % (sweep or "member"))
+        traces = []
+        for lb in runs:
+            t = next((x for x in g.traces() if x.kind == "hfreq" and x.dataset == lb
+                      and int(x.opts.get("harmonic", 0)) == k), None)
+            if t is None:
+                src = self.ctx.table(lb, analysis).resolve("n0") or "n0"
+                t = Trace(dataset=lb, analysis=analysis, source=src, kind="hfreq", opts={"harmonic": k}, markers=True,
+                          run_color=multi, dash=("solid", "dashed", "dotted")[(k - 1) % 3] if multi else "auto")
+                self.session.add_trace(g, t, 0 if g.strips else "new")
+            traces.append(t)
+        self.select_trace(traces[0].id, render=False)
+        v = self._show_graph(g)
+        v.fit()
+        w = {"graph": g.id, "ids": [t.id for t in traces], "k": k, "sweep": sweep, "unit": C.table_sweep_unit(tab),
+             "multi": multi, "title": title, "skipped": skipped, "failed": {}}
+        self._freq_wait = None
+        self._frequency_status(w)
+        return g
+
+    def _frequency_status(self, w):
+        """Status line of frequency_vs_sweep from the current results of its traces (w: graph id, trace ids, harmonic,
+        sweep name and unit, multi, title, skipped runs, failed {trace id: message}): the min/max/range readout of
+        the computed series (compute.frequency_readout), the runs still computed in the background, notes, skipped
+        runs. While a result is pending, w is kept in self._freq_wait and the line is rewritten when it arrives."""
+        g = self.session.graph(w["graph"])
+        series, notes, pending = [], [], []
+        for tid in w["ids"]:
+            t = g.find(tid) if g is not None else None
+            if t is None:
+                continue
+            if tid in w["failed"]:
+                notes.append("%s: %s" % (t.dataset, w["failed"][tid]))
+                continue
+            res = self.result(g, t)
+            if res.status == "pending":
+                pending.append(t.dataset)
+            elif res.ok:
+                series.append((t.dataset, res.curves[0].x, res.curves[0].y))
+            if res.message and res.status != "pending":
+                notes.append(res.message)
+        parts = [w["title"]]
+        if series:
+            parts.append(C.frequency_readout(w["k"], series, w["sweep"], w["unit"], multi=w["multi"]))
+        if pending:
+            parts.append("loading in the background: %s" % ", ".join(pending))
+        parts += notes
+        if w["skipped"]:
+            parts.append("skipped: %s" % ", ".join(w["skipped"]))
+        w["text"] = " · ".join(parts)
+        self.status(w["text"])
+        self._freq_wait = w if pending else None
+
+    def _frequency_arrived(self, ck, error=None):
+        """A background result of trace ck arrived (or failed with error): rewrite the frequency readout of
+        frequency_vs_sweep if it waits for this trace and its line has not been replaced by another message."""
+        w = self._freq_wait
+        if w is None or ck[0] != w["graph"] or ck[1] not in w["ids"]:
+            return
+        if self.status_label.text() != w["text"]:
+            self._freq_wait = None
+            return
+        if error is not None:
+            w["failed"][ck[1]] = "computing failed: %s" % error
+        self._frequency_status(w)
+
     def carrier_of(self, dataset):
         """Default carrier of the jitter dialog: a scalar named in CARRIER_KEYS, else the f0 column of the first
         harmonic table (HARMONIC_KINDS: the oscillation frequency of .HBOSC / .SNOSC; member 0 when swept)."""
@@ -1511,8 +1632,9 @@ class WaveViewer(QtWidgets.QMainWindow):
         res = self.result(g, t)
         cplx = res.ok and res.curves and res.curves[0].is_complex and not res.curves[0].xy
         base = analysis_base(t.analysis)
+        hfreq = t.kind == "hfreq"                    # a frequency in Hz per member: no spectrum modes or actions
         ratio = (not cplx) and C.power_ratio(t.source, t.analysis, self.ctx.table(t.dataset, t.analysis))
-        if cplx or base in STEM_KINDS or ratio:
+        if (cplx or base in STEM_KINDS or ratio) and not hfreq:
             grp = QtWidgets.QActionGroup(menu) if hasattr(QtWidgets, "QActionGroup") else QtGui.QActionGroup(menu)
             modes = ("db20", "mag", "phase", "real", "imag", "gd") if cplx else ()
             if base in STEM_KINDS:
@@ -1537,7 +1659,7 @@ class WaveViewer(QtWidgets.QMainWindow):
             for k in range(len(g.strips)):
                 if k != i:
                     sub.addAction("Strip %d" % (k + 1), lambda k=k: self.move_trace(tid, k))
-        if self._members(t) > 1:
+        if self._members(t) > 1 and not hfreq:
             menu.addAction("Family Members…", lambda: self.family_members(tid))
             if g.kind == "sweep" and base not in STEM_KINDS and "@" not in t.analysis:
                 menu.addAction("Plot vs Sweep at Frequency…", lambda: self.vs_sweep_at_dialog(
@@ -1550,13 +1672,16 @@ class WaveViewer(QtWidgets.QMainWindow):
             menu.addAction("Smith Chart", lambda: self.rf_plot([self._payload(t)], "smith"))
             menu.addAction("Polar", lambda: self.rf_plot([self._payload(t)], "polar"))
         if base in STEM_KINDS:
-            if base in RECON_KINDS:              # not for the SN spectrum: its time waveform is in the .sn#
+            if base in RECON_KINDS and not hfreq:    # not for the SN spectrum: its time waveform is in the .sn#
                 a = menu.addAction("Reconstruct Time Waveform", lambda: self.reconstruct(tid))
                 a.setToolTip("x(t) = Re Σ A_k·exp(j2π·f_k·t), the DC term taken once, over two periods of the lowest "
                              "non-zero frequency. Assumes the A_k are peak amplitudes (compute.hb_reconstruct).")
                 menu.setToolTipsVisible(True)
-            if self._members(t) > 1:
+            if self._members(t) > 1 and not hfreq:
                 menu.addAction("Plot Harmonic vs Sweep…", lambda: self.harmonic_vs_sweep(tid))
+            fa = C.frequency_action_text(self.ctx.table(t.dataset, t.analysis))
+            if fa:
+                menu.addAction(fa, lambda: self.frequency_vs_sweep(t.dataset, t.analysis))
         menu.addSeparator()
         menu.addAction("Delete", lambda: self.delete_trace(tid))
 
@@ -1612,6 +1737,9 @@ class WaveViewer(QtWidgets.QMainWindow):
                         "x(t) = Re Σ A_k·exp(j2π·f_k·t), DC once; A_k taken as peak amplitudes")
                 if tab is not None and tab.n_members() > 1:
                     menu.addAction("Plot Harmonic vs Sweep…", lambda: self.harmonic_vs_sweep(payload=[p0]))
+                fa = C.frequency_action_text(tab)
+                if fa:
+                    menu.addAction(fa, lambda: self.frequency_vs_sweep(p0["dataset"], p0["analysis"]))
             if not cplx and base not in STEM_KINDS:
                 menu.addAction("Spectrum…", lambda: self.spectrum_dialog(payload=[p0]))
                 menu.addAction("Eye Diagram…", lambda: self.eye_dialog(payload=[p0]))
@@ -1626,6 +1754,9 @@ class WaveViewer(QtWidgets.QMainWindow):
                 menu.addAction("LNA Noise Summary", lambda: self.lna_summary(d["dataset"], d["analysis"]))
                 menu.addAction("Noise Circles on Smith Chart…",
                                lambda: self.noise_circles_dialog(d["dataset"], d["analysis"]))
+            fa = C.frequency_action_text(tab)
+            if fa:
+                menu.addAction(fa, lambda: self.frequency_vs_sweep(d["dataset"], d["analysis"]))
         elif typ == "scalar":
             if d.get("swept"):
                 menu.addAction("Histogram", lambda: self.histogram_scalar(d["dataset"], d["name"]))

@@ -769,5 +769,106 @@ class HarmonicKindsTest(unittest.TestCase):
         self.assertIsNone(C.harmonic_f0(ResultTable.from_arrays("snf", "HERTZ", "Hz", x, {"v(out)": x + 0j})))
 
 
+VCONT = [0.0, 0.2, 0.4, 0.8]
+F0S = [1e9 + 2e8 * v for v in VCONT]              # 1, 1.04, 1.08, 1.16 GHz: a synthetic tuning curve
+
+
+def swept_harmonic_table(kind="snf", f0s=F0S, vcont=VCONT, nh=(6, 6, 6, 6), sweep_name="vcont"):
+    """A swept harmonic table as the reader gives it: per member x = k*f0 for k = 0 .. nh-1, v(out) complex, n0 = k,
+    f0 = f0 of the member; sweep unit V (vcont is a voltage source)."""
+    blocks = []
+    for f, n in zip(f0s, nh):
+        k = np.arange(n, dtype=float)
+        blocks.append((k * f, {"v(out)": (0.5 / (1 + k * k)) + 0j, "n0": k, "f0": np.full(n, f)}))
+    tab = ResultTable.from_arrays(kind, "HERTZ", "Hz", None, None, sweep_name=sweep_name, sweep_values=list(vcont),
+                                  blocks=blocks, names=["v(out)", "n0", "f0"])
+    tab.sweep_unit = "V"
+    return tab
+
+
+class HarmonicFrequencyTest(unittest.TestCase):
+    """Frequency of a chosen harmonic against the sweep (trace kind 'hfreq'): offered for swept harmonic tables with
+    n0; the value is the x of the row whose n0 equals the harmonic (k*f0 for a single tone); gaps where a member
+    lacks the row; the min/max/range readout."""
+
+    def test_offered(self):
+        self.assertEqual(C.frequency_action_text(swept_harmonic_table("snf")), "Plot Frequency vs vcont…")
+        self.assertEqual(C.frequency_action_text(swept_harmonic_table("hbosc")), "Plot Frequency vs vcont…")
+        self.assertEqual(C.frequency_action_text(swept_harmonic_table("hb#1")), "Plot Frequency vs vcont…")
+        noname = swept_harmonic_table(sweep_name=None)
+        self.assertEqual(C.frequency_action_text(noname), "Plot Frequency vs Sweep…")
+        x = np.arange(4.0) * 1e9
+        unswept = ResultTable.from_arrays("snf", "HERTZ", "Hz", x, {"v(out)": x + 0j, "n0": np.arange(4.0),
+                                                                   "f0": np.full(4, 1e9)})
+        self.assertIsNone(C.frequency_action_text(unswept))
+        self.assertIsNone(C.frequency_action_text(swept_harmonic_table("tran")))            # not a harmonic kind
+        self.assertIsNone(C.frequency_action_text(swept_harmonic_table("snac")))
+        no_n0 = ResultTable.from_arrays("snf", "HERTZ", "Hz", None, None, sweep_name="vcont", sweep_values=[0, 1],
+                                        blocks=[(x, {"v(out)": x + 0j}), (x, {"v(out)": x + 0j})])
+        self.assertIsNone(C.frequency_action_text(no_n0))
+        self.assertIsNone(C.frequency_action_text(None))
+
+    def test_row_frequency_and_highest(self):
+        tab = swept_harmonic_table(nh=(6, 6, 6, 4))
+        self.assertEqual(C.highest_harmonic(tab), 5)
+        for m, f in enumerate(F0S):
+            self.assertEqual(C.harmonic_row_frequency(tab, m, 1), f)
+            self.assertEqual(C.harmonic_row_frequency(tab, m, 2), 2 * f)        # exactly k*f0 for one tone
+            self.assertEqual(C.harmonic_row_frequency(tab, m, 3), 3 * f)
+        self.assertTrue(np.isnan(C.harmonic_row_frequency(tab, 3, 5)))          # member 3 holds n0 = 0 .. 3 only
+        # two tones: the row of harmonic k of tone 0 has n1 = 0 (a mixing product n0 = 1, n1 = 1 is not it)
+        x = np.array([0.0, 1e9, 1.1e9, 2e9, 2.1e9])
+        hb = ResultTable.from_arrays("hb", "HERTZ", "Hz", None, None, sweep_name="p", sweep_values=[0, 1], blocks=[
+            (x, {"n0": np.array([0, 1, 0, 2, 1.0]), "n1": np.array([0, 0, 1, 0, 1.0]), "f0": np.full(5, 1e9)}),
+            (x[[0, 4, 1, 2, 3]], {"n0": np.array([0, 1, 1, 0, 2.0]), "n1": np.array([0, 1, 0, 1, 0.0]),
+                                  "f0": np.full(5, 1e9)})], names=["n0", "n1", "f0"])
+        self.assertEqual([C.harmonic_row_frequency(hb, m, 1) for m in (0, 1)], [1e9, 1e9])
+        self.assertEqual([C.harmonic_row_frequency(hb, m, 2) for m in (0, 1)], [2e9, 2e9])
+
+    def test_trace_evaluation(self):
+        tab = swept_harmonic_table(nh=(6, 6, 6, 4))
+        ds = Dataset("tt", None, [tab])
+        ctx = C.DataContext([ds])
+        for k in (1, 2):
+            t = M.Trace(dataset="tt", analysis="snf", source="n0", kind="hfreq", opts={"harmonic": k})
+            self.assertEqual(t.label, "H%d" % k)
+            res = C.evaluate_trace(t, ctx)
+            self.assertTrue(res.ok, res.message)
+            c = res.curves[0]
+            np.testing.assert_array_equal(c.x, VCONT)
+            np.testing.assert_array_equal(c.y, [k * f for f in F0S])
+            self.assertEqual((c.unit, c.xname, c.xunit), ("Hz", "vcont", "V"))
+            self.assertEqual(res.message, "")
+        res = C.evaluate_trace(M.Trace(dataset="tt", analysis="snf", source="n0", kind="hfreq",
+                                       opts={"harmonic": 5}), ctx)
+        self.assertTrue(res.ok)
+        np.testing.assert_array_equal(res.curves[0].y[:3], [5 * f for f in F0S[:3]])
+        self.assertTrue(np.isnan(res.curves[0].y[3]))                          # a gap, not a made-up point
+        self.assertIn("missing in 1 of 4 members", res.message)
+        self.assertIn("vcont=0.8", res.message)
+        res = C.evaluate_trace(M.Trace(dataset="tt", analysis="snf", source="n0", kind="hfreq",
+                                       opts={"harmonic": 9}), ctx)
+        self.assertEqual(res.status, "missing")
+        self.assertEqual(C.evaluate_trace(M.Trace(dataset="nope", analysis="snf", source="n0", kind="hfreq"),
+                                          ctx).status, "pending")
+        # descending sweep values are drawn in sweep order
+        rev = swept_harmonic_table(vcont=VCONT[::-1], f0s=F0S[::-1])
+        c = C.evaluate_trace(M.Trace(dataset="r", analysis="snf", source="n0", kind="hfreq", opts={"harmonic": 1}),
+                             C.DataContext([Dataset("r", None, [rev])])).curves[0]
+        np.testing.assert_array_equal(c.x, VCONT)
+        np.testing.assert_array_equal(c.y, F0S)
+
+    def test_state_and_readout(self):
+        t = M.Trace(dataset="tt", analysis="snf", source="n0", kind="hfreq", opts={"harmonic": 2}, markers=True)
+        back = M.Trace.from_dict(json.loads(json.dumps(t.to_dict())))
+        self.assertEqual((back.kind, back.opts, back.label), ("hfreq", {"harmonic": 2}, "H2"))
+        txt = C.frequency_readout(2, [("tt", VCONT, [2 * f for f in F0S])], "vcont", "V")
+        self.assertEqual(txt, "H2: 2 GHz at vcont = 0 V … 2.32 GHz at vcont = 800 mV (range 320 MHz)")
+        txt = C.frequency_readout(1, [("ss", VCONT, [0.9 * f for f in F0S]), ("ff", VCONT, [1.1 * f for f in F0S])],
+                                  "vcont", "V")
+        self.assertEqual(txt, "H1: 900 MHz at vcont = 0 V (ss) … 1.276 GHz at vcont = 800 mV (ff) (range 376 MHz)")
+        self.assertEqual(C.frequency_readout(3, [("tt", [0, 1], [np.nan, np.nan])], "vcont"), "H3: no frequency found")
+
+
 if __name__ == "__main__":
     unittest.main()

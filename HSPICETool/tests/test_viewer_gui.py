@@ -1,7 +1,8 @@
 """GUI tests of the waveform viewer, offscreen, on the closed-form demo data (no simulator, no design data).
 
 Run: PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_viewer_gui -v
-The tests assert on the model and on computed values, not on pixels. Qt messages, uncaught exceptions in
+The tests assert on the model and on computed values, not on pixels, except GridBelowDataTest (grid painted below
+the data: pixel colours of a grabbed strip, positions found in the images). Qt messages, uncaught exceptions in
 slots and Python warnings are collected for the whole run and must be empty (last test). Two performance
 numbers are printed (8 × 1 M point redraw, 500-member Monte Carlo family).
 """
@@ -1287,6 +1288,468 @@ class SnSpectrumGuiTest(ViewerTestBase):
         e = self.win.current_graph().traces()[-1]
         c = self.win.result(self.win.current_graph(), e).curves[0]
         np.testing.assert_array_equal(c.y, np.full(88, self.F0))
+
+
+VCONT = [0.0, 0.2, 0.4, 0.8]
+F0S = [1e9 + 2e8 * v for v in VCONT]              # 1, 1.04, 1.08, 1.16 GHz: a synthetic tuning curve
+
+
+def _swept_harmonic(kind, f0s=F0S, sweep_name="vcont", nh=6):
+    """Swept harmonic table as the reader gives it: x = k*f0 (k = 0 .. nh-1), v(out), n0 = k, f0; sweep unit V."""
+    from hspicetool.results.dataset import ResultTable
+    k = np.arange(nh, dtype=float)
+    blocks = [(k * f, {"v(out)": (0.5 / (1 + k * k)) + 0j, "n0": k.copy(), "f0": np.full(nh, f)}) for f in f0s]
+    tab = ResultTable.from_arrays(kind, "HERTZ", "Hz", None, None, sweep_name=sweep_name, sweep_values=list(VCONT),
+                                  blocks=blocks, names=["v(out)", "n0", "f0"])
+    tab.sweep_unit = "V"
+    return tab
+
+
+def _osc_run(label, scale=1.0, sweep_name="vcont"):
+    """A run with a swept SN spectrum and HB oscillator table, an unswept HB table and a transient."""
+    from hspicetool.results.dataset import Dataset, ResultTable
+    k = np.arange(4.0)
+    hb = ResultTable.from_arrays("hb", "HERTZ", "Hz", k * 1e9, {"v(in)": k + 0j, "n0": k, "f0": np.full(4, 1e9)})
+    t = np.linspace(0, 1e-8, 11)
+    tran = ResultTable.from_arrays("tran", "TIME", "s", t, {"v(a)": t})
+    ds = Dataset(label, None, [_swept_harmonic("snf", [scale * f for f in F0S], sweep_name),
+                               _swept_harmonic("hbosc", [scale * f for f in F0S], sweep_name), hb, tran])
+    ds.info = {"status": "ok"}
+    return ds
+
+
+class FrequencyVsSweepGuiTest(ViewerTestBase):
+    """'Plot Frequency vs <sweep>…': the frequency of a chosen harmonic (row where n0 = k) of a swept harmonic table
+    against the sweep variable; offered from the table item, a signal and a trace; one graph per table, one curve
+    per harmonic (and run); min/max/range readout; survives save/restore and reload; end to end from a .snf0 file."""
+
+    ACTION = "Plot Frequency vs vcont…"
+
+    def _open(self, *runs):
+        self.win.open_datasets(list(runs) or [_osc_run("tt")])
+        self.win.runner.wait(5000)
+        pump()
+
+    def _menu_texts(self, fill, *args):
+        m = QtWidgets.QMenu()
+        fill(m, *args)
+        out = [a.text() for a in m.actions()]
+        m.deleteLater()
+        return out
+
+    def _analysis_item(self, dataset, analysis):
+        for i in self.win.browser._iter_items():
+            d = i.data(0, 256)
+            if isinstance(d, dict) and d.get("type") == "analysis" and d["dataset"] == dataset and \
+                    d["analysis"] == analysis:
+                return i
+        return None
+
+    def _graphs(self):
+        return [g for g in self.win.session.graphs if g.title == "Frequency vs vcont"]
+
+    def test_offered_where_and_only_where(self):
+        self._open()
+        w = self.win
+        for an, offered in (("snf", True), ("hbosc", True), ("hb", False), ("tran", False)):
+            d = {"type": "analysis", "dataset": "tt", "analysis": an}
+            self.assertEqual(self.ACTION in self._menu_texts(w.browser_menu, [], d), offered, an)
+            self.assertEqual(self.ACTION in self._analysis_item("tt", an).toolTip(0), offered, an)
+            name = {"tran": "v(a)", "hb": "v(in)"}.get(an, "v(out)")
+            p = {"dataset": "tt", "analysis": an, "name": name}
+            self.assertEqual(self.ACTION in self._menu_texts(w.browser_menu, [p], dict(p, type="signal")), offered, an)
+            t = w.plot_signals([p], "new")[0]
+            self.assertEqual(self.ACTION in self._menu_texts(w.trace_menu, t.id), offered, an)
+            if an == "snf":                             # the status note names the action
+                self.assertIn("f0 per member: 1 GHz … 1.16 GHz", w.status_label.text())
+                self.assertIn("· %s in the context menu" % self.ACTION, w.status_label.text())
+            if an == "hb":
+                self.assertNotIn("Plot Frequency", w.status_label.text())
+        # the menu action runs the dialog and plots the chosen harmonic
+        from hspicetool.gui.viewer import dialogs as D
+        orig = D.HarmonicFrequencyDialog.run
+        D.HarmonicFrequencyDialog.run = lambda dlg: {"harmonic": 2}
+        try:
+            m = QtWidgets.QMenu()
+            w.browser_menu(m, [], {"type": "analysis", "dataset": "tt", "analysis": "snf"})
+            next(a for a in m.actions() if a.text() == self.ACTION).trigger()
+            m.deleteLater()
+        finally:
+            D.HarmonicFrequencyDialog.run = orig
+        g = w.current_graph()
+        self.assertEqual(g.title, "Frequency vs vcont")
+        self.assertEqual([t.label for t in g.traces()], ["H2"])
+        # the trace of the frequency graph offers the action again, no spectrum modes or harmonic actions
+        texts = self._menu_texts(w.trace_menu, g.traces()[0].id)
+        self.assertIn(self.ACTION, texts)
+        for x in ("dB20 (dBV)", "Plot Harmonic vs Sweep…", "Family Members…"):
+            self.assertNotIn(x, texts)
+
+    def test_harmonics_values_one_graph_and_readout(self):
+        self._open()
+        w = self.win
+        g = w.frequency_vs_sweep("tt", "snf", 1)
+        self.assertEqual((g.kind, g.title, g.xkey), ("sweep", "Frequency vs vcont", "sweep:vcont"))
+        h1 = g.traces()[0]
+        self.assertEqual((h1.kind, h1.label, h1.markers), ("hfreq", "H1", True))
+        c = w.result(g, h1).curves[0]
+        np.testing.assert_array_equal(c.x, VCONT)
+        np.testing.assert_array_equal(c.y, F0S)                                  # H1 = f0 of each member
+        self.assertEqual(list(c.y), self.C.harmonic_f0(w.ctx.table("tt", "snf")))
+        self.assertEqual((c.unit, c.xname, c.xunit), ("Hz", "vcont", "V"))
+        self.assertIn("H1: 1 GHz at vcont = 0 V … 1.16 GHz at vcont = 800 mV (range 160 MHz)", w.status_label.text())
+        g2 = w.frequency_vs_sweep("tt", "snf", 2)
+        self.assertIs(g2, g)
+        self.assertEqual(len(g.strips), 1, "all harmonics in one strip")
+        self.assertEqual([t.label for t in g.traces()], ["H1", "H2"])
+        c2 = w.result(g, g.traces()[1]).curves[0]
+        np.testing.assert_array_equal(c2.y, [2 * f for f in F0S])               # exactly 2*f0 per member
+        self.assertIn("H2: 2 GHz at vcont = 0 V … 2.32 GHz at vcont = 800 mV (range 320 MHz)", w.status_label.text())
+        self.assertNotEqual(g.traces()[0].slots, g.traces()[1].slots, "one run: a colour per harmonic")
+        w.frequency_vs_sweep("tt", "snf", 1)                                     # again: no duplicate
+        self.assertEqual([t.label for t in g.traces()], ["H1", "H2"])
+        self.assertEqual(len(self._graphs()), 1)
+        pump()
+        v = self.view(g)
+        xs, ys = v.strips[0].items[h1.id][0].getData()
+        np.testing.assert_array_equal(xs, VCONT)
+        np.testing.assert_array_equal(ys, F0S)
+        self.assertIn("Hz", v.strips[0].pi.getAxis("left").labelText)
+        # above the highest harmonic index (n0 = 0 .. 5): refused with a clear message, nothing added
+        self.assertIsNone(w.frequency_vs_sweep("tt", "snf", 6))
+        self.assertIn("Harmonic 6 is not available", w.status_label.text())
+        self.assertIn("choose 1 … 5", w.status_label.text())
+        self.assertIsNone(w.frequency_vs_sweep("tt", "snf", 0))
+        self.assertEqual(len(g.traces()), 2)
+        from hspicetool.gui.viewer import dialogs as D
+        top = self.C.highest_harmonic(w.ctx.table("tt", "snf"))
+        dlg = D.HarmonicFrequencyDialog(w, "SN spectrum · tt", "vcont", top)
+        self.assertEqual((dlg.spin.minimum(), dlg.spin.maximum(), dlg.spin.value()), (1, 5, 1))
+        dlg.spin.setValue(9)
+        self.assertEqual(dlg.collect(), {"harmonic": 5})
+        dlg.deleteLater()
+        # not offered: the method refuses an unswept table
+        self.assertIsNone(w.frequency_vs_sweep("tt", "hb", 1))
+        self.assertIn("swept harmonic results", w.status_label.text())
+
+    def test_member_without_the_harmonic_is_a_gap(self):
+        from hspicetool.results.dataset import Dataset
+        tab = _swept_harmonic("snf")
+        short = _swept_harmonic("snf", nh=4)                    # member 3 written with n0 = 0 .. 3 only
+        tab._blocks[3] = short._blocks[3]
+        self._open(Dataset("tt", None, [tab]))
+        g = self.win.frequency_vs_sweep("tt", "snf", 5)
+        c = self.win.result(g, g.traces()[0]).curves[0]
+        np.testing.assert_array_equal(c.y[:3], [5 * f for f in F0S[:3]])
+        self.assertTrue(np.isnan(c.y[3]))
+        st = self.win.status_label.text()
+        self.assertIn("H5: 5 GHz at vcont = 0 V … 5.4 GHz at vcont = 400 mV (range 400 MHz)", st)
+        self.assertIn("harmonic 5 (n0 = 5) missing in 1 of 4 members of tt: @ vcont=0.8", st)
+
+    def test_several_runs(self):
+        self._open(_osc_run("tt"), _osc_run("ss", 0.9), _osc_run("vdd_run", 1.0, "vdd"))
+        w = self.win
+        g = w.frequency_vs_sweep("tt", "snf", 1)
+        ts = g.traces()
+        self.assertEqual([(t.dataset, t.label) for t in ts], [("tt", "H1"), ("ss", "H1")])
+        self.assertEqual(g.xkey, "sweep:vcont")
+        for t, s in zip(ts, (1.0, 0.9)):
+            c = w.result(g, t).curves[0]
+            np.testing.assert_array_equal(c.x, VCONT)                             # against vcont, not the run index
+            np.testing.assert_allclose(c.y, [s * f for f in F0S], rtol=1e-15)
+            self.assertTrue(t.run_color)
+            self.assertEqual(t.slots, [w.session.run_slot(t.dataset)])
+        pump()
+        chips = self.view(g).strips[0].chips
+        self.assertEqual([chips[t.id].text for t in ts], ["H1 · tt", "H1 · ss"])
+        st = w.status_label.text()
+        self.assertIn("H1: 900 MHz at vcont = 0 V (ss) … 1.16 GHz at vcont = 800 mV (tt) (range 260 MHz)", st)
+        self.assertIn("skipped: vdd_run (swept over vdd)", st)
+        w.frequency_vs_sweep("tt", "snf", 1)
+        self.assertEqual(len(g.traces()), 2)
+        w.frequency_vs_sweep("ss", "snf", 2)                                     # from the other run: same graph
+        self.assertEqual([(t.dataset, t.label) for t in g.traces()],
+                         [("tt", "H1"), ("ss", "H1"), ("ss", "H2"), ("tt", "H2")])
+        self.assertEqual(g.traces()[2].dash, "dashed")                           # line style per harmonic
+        self.assertEqual(len(self._graphs()), 1)
+
+    def test_state_round_trip_and_reload(self):
+        self._open()
+        w = self.win
+        g = w.frequency_vs_sweep("tt", "snf", 1)
+        w.frequency_vs_sweep("tt", "snf", 2)
+        d1 = json.loads(json.dumps(w.state()))
+        from hspicetool.gui.viewer import WaveViewer
+        w2 = WaveViewer()
+        try:
+            w2.restore_state(d1)
+            g2 = w2.session.graphs[-1]
+            self.assertEqual(g2.title, "Frequency vs vcont")
+            self.assertEqual(w2.result(g2, g2.traces()[0]).status, "pending")
+            self.assertEqual(json.loads(json.dumps(w2.state())), d1)
+            w2.open_datasets([_osc_run("tt")])
+            w2.runner.wait(5000)
+            for t, k in zip(g2.traces(), (1, 2)):
+                self.assertEqual((t.kind, t.label), ("hfreq", "H%d" % k))
+                np.testing.assert_array_equal(w2.result(g2, t).curves[0].y, [k * f for f in F0S])
+        finally:
+            w2.close()
+            w2.deleteLater()
+            pump()
+        w.reload()
+        w.runner.wait(5000)
+        pump()
+        self.assertEqual([t.label for t in g.traces()], ["H1", "H2"])
+        np.testing.assert_array_equal(w.result(g, g.traces()[1]).curves[0].y, [2 * f for f in F0S])
+
+    def test_readout_after_background_results(self):
+        """Results computed in the background (window._heavy true: a large file not yet in memory, here forced for the
+        'hfreq' traces): the status line first names the runs loading, then shows the same min/max/range readout as
+        the synchronous case once the results arrive; a newer status message is not overwritten; a failure is named."""
+        self._open(_osc_run("tt"), _osc_run("ss", 0.9))
+        w = self.win
+        w._heavy = lambda graph, t: t.kind == "hfreq"
+        g = w.frequency_vs_sweep("tt", "snf", 1)
+        self.assertEqual(w.status_label.text(), "Frequency vs vcont · loading in the background: tt, ss")
+        self.assertTrue(w.runner.wait(5000))
+        pump()
+        self.assertEqual(w.status_label.text(), "Frequency vs vcont · H1: 900 MHz at vcont = 0 V (ss) … 1.16 GHz at "
+                                                "vcont = 800 mV (tt) (range 260 MHz)")
+        np.testing.assert_array_equal(self.view(g).strips[0].items[g.traces()[0].id][0].getData()[1], F0S)
+        # H2 in the background, but another message replaces the line before the results arrive: kept
+        w.frequency_vs_sweep("tt", "snf", 2)
+        self.assertIn("loading in the background: tt, ss", w.status_label.text())
+        w.status("something else")
+        self.assertTrue(w.runner.wait(5000))
+        pump()
+        self.assertEqual(w.status_label.text(), "something else")
+        self.assertIsNone(w._freq_wait)
+        # a background computation that fails is named instead of 'loading' for ever
+        orig = w._compute
+
+        def boom(graph, t):
+            if t.kind == "hfreq" and t.dataset == "ss":
+                raise ValueError("synthetic failure")
+            return orig(graph, t)
+        w._compute = boom
+        w.frequency_vs_sweep("tt", "snf", 3)
+        self.assertTrue(w.runner.wait(5000))
+        pump()
+        st = w.status_label.text()
+        self.assertIn("H3: 3 GHz at vcont = 0 V (tt) … 3.48 GHz at vcont = 800 mV (tt) (range 480 MHz)", st)
+        self.assertIn("ss: computing failed: ValueError: synthetic failure", st)
+        self.assertNotIn("loading", st)
+
+    def test_swept_snf0_file_end_to_end(self):
+        from hspicetool.results import synth, collect
+        td = tempfile.TemporaryDirectory(prefix="viewer_snf_sweep_")
+        try:
+            run = os.path.join(td.name, "osc_run")
+            k = np.arange(88, dtype=float)
+            phs = [0.5 / (1 + k * k) * (np.cos(k + v) - 1j * np.sin(k)) for v in VCONT]
+            synth.write_snosc_post(os.path.join(run, "osc.snf0"), F0S, phs, form="voltage", sweep_name="vcont",
+                                   sweep_values=VCONT)
+            synth.write_deck(os.path.join(run, "osc.sp"), ["vcont ctrl 0 0.4", "* .snosc ... sweep vcont"])
+            ds = collect.load_run(run, "osc")
+            tab = ds.table("snf")
+            self.assertIsNotNone(tab, ds.warnings)
+            self.assertEqual((tab.sweep_name, tab.sweep_values, tab.sweep_unit), ("vcont", VCONT, "V"))
+            self.assertEqual(tab.info["index_values"]["f0"], F0S)                # f0 per member read at open
+            self.win.open_datasets([ds])
+            self.win.runner.wait(5000)
+            pump()
+            d = {"type": "analysis", "dataset": "osc_run", "analysis": "snf"}
+            self.assertIn(self.ACTION, self._menu_texts(self.win.browser_menu, [], d))
+            g = self.win.frequency_vs_sweep("osc_run", "snf", 2)
+            c = self.win.result(g, g.traces()[0]).curves[0]
+            np.testing.assert_array_equal(c.x, VCONT)
+            np.testing.assert_allclose(c.y, [2 * f for f in F0S], rtol=1e-6)    # 6 significant digits in the file
+            self.assertEqual((c.unit, c.xunit), ("Hz", "V"))
+            self.assertIn("H2: 2 GHz at vcont = 0 V … 2.32 GHz at vcont = 800 mV (range 320 MHz)",
+                          self.win.status_label.text())
+            self.assertEqual(self.C.highest_harmonic(tab), 87)
+        finally:
+            td.cleanup()
+
+
+class GridBelowDataTest(ViewerTestBase):
+    """The grid is painted below everything that shows data. Pixel tests on the grabbed viewport of a strip, in both
+    themes, with linear and log x: one opaque 6 px red curve along the major grid line y = 0, a cursor label box
+    lying across a vertical grid line. Grid positions are found in the images (grid on against grid off), the curve
+    and the label box from the plot geometry; nothing depends on fonts or on hard-coded pixel numbers."""
+
+    RED = (255, 0, 0)
+
+    def tearDown(self):
+        self.style.apply(APP, "dark", persist=False)        # the theme the other tests expect
+        super(GridBelowDataTest, self).tearDown()
+
+    def _strip(self, theme, logx):
+        from hspicetool.results.dataset import Dataset, ResultTable
+        self.style.apply(APP, theme, persist=False)
+        pump()
+        x = np.linspace(1.0, 1e4, 2001)                     # positive: the same curve on a log x axis
+        tab = ResultTable.from_arrays("tran", "TIME", "s", x, {"v(flat)": np.zeros_like(x)})
+        ds = Dataset("grid", None, [tab])
+        ds.info = {"status": "ok"}
+        self.win.open_datasets([ds])
+        self.win.runner.wait(5000)
+        pump()
+        t = self.win.plot_signals([{"dataset": "grid", "analysis": "tran", "name": "v(flat)"}], "new")[0]
+        self.win.select_trace(None)                         # not highlighted: the width stays 6 px
+        self.win.apply_style(t.id, {"color": "#FF0000", "width": 6.0, "dash": "solid"})
+        v = self.view()
+        if logx:
+            v.set_logx(True)
+        sw = v.strips[0]
+        v.set_view({"x": [1.0, 1e4], "y": {sw.model.id: [-1.0, 1.0]}})     # y = 0 is a major tick
+        pump()
+        self.assertTrue(v.graph.grid, "graphs start with the grid on")
+        return v, sw
+
+    def _grab(self, sw):
+        pump()
+        img = sw.viewport().grab().toImage()               # viewport pixels = QGraphicsView.mapFromScene coordinates
+        self.assertEqual(img.devicePixelRatio(), 1.0, "offscreen grab at device pixel ratio 1")
+        return img
+
+    @staticmethod
+    def _rgb(img, x, y):
+        c = img.pixelColor(int(x), int(y))
+        return c.red(), c.green(), c.blue()
+
+    @staticmethod
+    def _vp(sw, xv, yv):
+        """Viewport position (float) of view coordinates (xv, yv)."""
+        return sw.viewportTransform().map(sw.vb.mapViewToScene(QtCore.QPointF(xv, yv)))
+
+    def _plot_rect(self, sw):
+        r = sw.viewportTransform().mapRect(sw.vb.sceneBoundingRect())
+        return int(math.ceil(r.left())), int(math.ceil(r.top())), int(math.floor(r.right())), \
+            int(math.floor(r.bottom()))
+
+    def _grid_columns(self, on, off, sw, yc):
+        """(row, columns) of the vertical grid lines: in the rows above the curve, the row where grid-on and grid-off
+        images differ in the fewest (but some) columns lies between horizontal grid lines; its differing columns
+        are the vertical grid lines (edges of the plot area left out)."""
+        x0, y0, x1, _ = self._plot_rect(sw)
+        best = None
+        for row in range(y0 + 3, int(yc) - 12):
+            cols = [c for c in range(x0 + 3, x1 - 3) if on.pixelColor(c, row) != off.pixelColor(c, row)]
+            if cols and (best is None or len(cols) < len(best[1])):
+                best = (row, cols)
+        self.assertIsNotNone(best, "no grid line found: is the grid painted at all?")
+        self.assertGreaterEqual(len(best[1]), 3, "at least 3 vertical grid lines in the plot")
+        return best
+
+    def _check_strip(self, theme, logx):
+        tag = "%s, %s x" % (theme, "log" if logx else "linear")
+        v, sw = self._strip(theme, logx)
+        bg = QtGui.QColor(self.style.c("plotBG"))
+        bgt = (bg.red(), bg.green(), bg.blue())
+        on = self._grab(sw)
+        v.set_grid(False)
+        off = self._grab(sw)
+        v.set_grid(True)
+        self.assertEqual(self._grab(sw), on, "%s: grid on again gives the same image" % tag)
+        yc = self._vp(sw, 0.0, 0.0).y()
+        row, cols = self._grid_columns(on, off, sw, yc)
+        # 3. the grid is visible where nothing is drawn over it, and grid off leaves the background
+        for c in cols:
+            self.assertNotEqual(self._rgb(on, c, row), bgt, "%s: grid line at column %d visible" % (tag, c))
+            self.assertEqual(self._rgb(off, c, row), bgt, "%s: grid off leaves the background at %d" % (tag, c))
+        x0, y0, x1, y1 = self._plot_rect(sw)
+        for img, name in ((on, "grid on"), (off, "grid off")):        # axis lines and tick labels stay visible
+            self.assertTrue(any(self._rgb(img, c, row) != bgt for c in range(x0 - 3, x0 + 1)),
+                            "%s, %s: left axis line" % (tag, name))
+            self.assertTrue(any(self._rgb(img, (x0 + x1) // 2, r) != bgt for r in range(y1 - 1, y1 + 3)),
+                            "%s, %s: bottom axis line" % (tag, name))
+            self.assertTrue(any(self._rgb(img, c, r) != bgt for c in range(0, x0 - 8) for r in range(y0, y1, 2)),
+                            "%s, %s: tick labels of the left axis" % (tag, name))
+        # 1. the 6 px opaque curve covers the grid: its three core rows (fully inside the stroke, so antialiasing
+        # does not touch them) are pure red at every grid crossing and between the crossings
+        core = [int(math.floor(yc)) + d for d in (-1, 0, 1)]
+        between = [(a + b) // 2 for a, b in zip(cols, cols[1:]) if b - a > 2]
+        for r in core:
+            for c in between:
+                self.assertEqual(self._rgb(off, c, r), self.RED, "%s: curve core at (%d, %d), grid off" % (tag, c, r))
+        bad = [(c, r, self._rgb(on, c, r)) for r in core for c in cols + between if self._rgb(on, c, r) != self.RED]
+        self.assertEqual(bad, [], "%s: the curve must be painted over the grid; differing pixels (x, y, rgb): %s"
+                         % (tag, bad[:6]))
+        png = v.grab_image(1.0)                             # PNG export and copy: the scene rendered the same way
+        o = sw.viewport().mapTo(v.splitter, QtCore.QPoint(0, 0))
+        bad = [(c, r) for r in core for c in cols if self._rgb(png, c + o.x(), r + o.y()) != self.RED]
+        self.assertEqual(bad, [], "%s: PNG export, grid over the curve at %s" % (tag, bad[:6]))
+        # 2. a cursor label box (fill plotBG at alpha 0.85) across a vertical grid line: inside the box, the grid line
+        # may show only through the fill (15 % of the grid colour from below), not on top of it
+        strength = lambda c: sum(abs(a - b) for a, b in zip(self._rgb(on, c, row), bgt))
+        cg = max(cols[len(cols) // 4:], key=strength)       # a major line, away from the left edge
+        sx = sw.vb.mapSceneToView(sw.viewportTransform().inverted()[0].map(QtCore.QPointF(cg - 14.5, yc)))
+        v.place_cursor("A", v.dx(sx.x()))
+        pump()
+        self.assertTrue(sw.clabels, "%s: cursor label created" % tag)
+        ti = sw.clabels[0]
+        box = sw.viewportTransform().mapRect(ti.textItem.mapRectToScene(ti.textItem.boundingRect()))
+        self.assertTrue(box.left() + 3 < cg < box.right() - 3,
+                        "%s: grid column %d inside the label box %s" % (tag, cg, box))
+        lab = self._grab(sw)
+        near = lambda c: any(abs(c - g) <= 1 for g in cols)
+        nb = next(c for c in (cg + 2, cg - 2, cg + 3, cg - 3, cg + 4, cg - 4) if not near(c))
+        r = int(math.ceil(box.top())) + 2                    # inside the border, above the text (document margin)
+        self.assertLess(r, core[0] - 3, "%s: sample row above the curve" % tag)
+        for c in (cg, nb):
+            under = self._rgb(on, c, r)                      # the same pixel without the label (grid and background)
+            want = tuple(0.85 * b + 0.15 * u for b, u in zip(bgt, under))
+            got = self._rgb(lab, c, r)
+            self.assertTrue(all(abs(g - w) <= 2.0 for g, w in zip(got, want)),
+                            "%s: label box at (%d, %d): %s, expected 0.85 plotBG + 0.15 %s = %s (grid below the fill)"
+                            % (tag, c, r, got, under, tuple(round(w, 1) for w in want)))
+        diff = max(abs(a - b) for a, b in zip(self._rgb(lab, cg, r), self._rgb(lab, nb, r)))
+        lim = 0.15 * max(abs(a - b) for a, b in zip(self._rgb(on, cg, r), self._rgb(on, nb, r))) + 2
+        self.assertLessEqual(diff, lim, "%s: grid line through the label box %d counts (allowed %.1f)"
+                             % (tag, diff, lim))
+        v.clear_cursors()
+
+    def test_grid_below_curves_and_labels_dark_linear(self):
+        self._check_strip("dark", False)
+
+    def test_grid_below_curves_and_labels_dark_log(self):
+        self._check_strip("dark", True)
+
+    def test_grid_below_curves_and_labels_light_linear(self):
+        self._check_strip("light", False)
+
+    def test_grid_below_curves_and_labels_light_log(self):
+        self._check_strip("light", True)
+
+    def test_axes_stack_below_the_view_box(self):
+        """The mechanism the pixel tests rely on: pyqtgraph 0.14 paints the grid lines in the AxisItems, so the axes
+        of every strip must stack below the ViewBox (which has no background of its own), also after rebuilds, log
+        axes, grid toggles and a theme switch. Smith/polar grids are items in the ViewBox below the curves."""
+        self.win.open_demo(mc=False)
+        self.win.plot_signals([{"dataset": "tt_27", "analysis": "tran", "name": "v(out)"}], "new")
+        self.win.plot_signals([{"dataset": "tt_27", "analysis": "tran", "name": "v(in)"}], "new")
+        v = self.view()
+        v.set_logx(True)
+        v.set_grid(False)
+        v.set_grid(True)
+        self.style.apply(APP, "light", persist=False)
+        pump()
+        self.style.apply(APP, "dark", persist=False)
+        pump()
+        g = self.win.rf_plot([{"dataset": "load_rl", "analysis": "sparam", "name": "s11"}], "smith")
+        for sw in self.view(self.win.session.graphs[0]).strips:
+            self.assertIsNone(sw.vb.state["background"], "a filled ViewBox would hide the grid below it")
+            for side in ("left", "bottom"):
+                ax = sw.pi.getAxis(side)
+                self.assertIsNot(ax.grid, False, "the grid is drawn by the AxisItem (pyqtgraph 0.14)")
+                self.assertLess(ax.zValue(), sw.vb.zValue(),
+                                "%s axis z %g must be below ViewBox z %g, else pyqtgraph paints the grid over the data "
+                                "(pyqtgraph changed its stacking?)" % (side, ax.zValue(), sw.vb.zValue()))
+        rv = self.view(g)
+        self.assertTrue(rv.grid_items and rv.items)
+        self.assertLess(max(it.zValue() for it in rv.grid_items), min(it.zValue() for it in rv.items),
+                        "Smith grid below curves, markers and labels")
 
 
 @unittest.skipUnless(HAVE_QT, "Qt not available")

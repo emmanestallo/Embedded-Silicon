@@ -25,7 +25,7 @@ COMPLEX_MODES = ("db20", "mag", "phase", "real", "imag", "gd", "dbm", "db10", "r
 MODE_LABELS = {"db10": "dB10", "ratio": "Ratio", "db20": "dB20", "mag": "Magnitude", "phase": "Phase", "real": "Real", "imag": "Imaginary",
                "gd": "Group delay", "dbm": "dBm"}
 GRAPH_KINDS = ("sweep", "xy", "smith", "polar", "histogram", "eye", "spectrum")
-TRACE_KINDS = ("signal", "expr", "measure", "recon", "harmonic")
+TRACE_KINDS = ("signal", "expr", "measure", "recon", "harmonic", "hfreq")
 STORED_KINDS = ("signal", "recon", "harmonic")   # kinds whose source is a stored signal name (shown by display_name)
 MAX_FAMILY_TRACES = 12           # more members: one bundle curve
 ZOOM_STEPS = 50
@@ -90,6 +90,9 @@ class Trace(object):
     kind 'signal': source is a stored signal name; 'expr': a calculator expression; 'measure': a
     scalar expression evaluated per sweep member (x = sweep value) or per run (x = run index) of
     `runs`. x_source (optional) makes an X-Y curve yvsy(source, x_source). members: None = all.
+    kind 'harmonic': one harmonic (opts['index'] of the frequency list) of a stored signal across the sweep members;
+    'hfreq': the frequency of harmonic opts['harmonic'] of a harmonic table (the x of the row whose index column
+    `source`, n0, equals it) across the sweep members, labelled 'H<k>' (compute._evaluate_hfreq_trace).
     A stored name (kinds 'signal', 'recon', 'harmonic') is shown in its display form (`v(op` as `v(op)`,
     dataset.display_name) but kept as stored in source, key() and to_dict(); expressions are shown as typed.
     """
@@ -126,6 +129,8 @@ class Trace(object):
             return "time(%s)" % src
         if self.kind == "harmonic":
             return "%s [H%s]" % (src, self.opts.get("index", "?"))
+        if self.kind == "hfreq":
+            return "H%s" % self.opts.get("harmonic", "?")
         return src
 
     def key(self):

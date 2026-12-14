@@ -1,6 +1,7 @@
 """
 dialogs.py -- small dialogs of the viewer: trace style, family members, spectrum, eye diagram, plot against,
-harmonic vs sweep, integrated jitter and CSV export. Each returns plain values; the window applies them.
+harmonic vs sweep, frequency of a harmonic vs sweep, integrated jitter and CSV export. Each returns plain values;
+the window applies them.
 """
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
@@ -347,6 +348,28 @@ class HarmonicDialog(_Dialog):
 
     def collect(self):
         return {"index": self.combo.currentData(), "mode": self.mode.currentData()}
+
+
+class HarmonicFrequencyDialog(_Dialog):
+    """The harmonic whose frequency is plotted against the sweep: an integer 1 … highest (0 = DC is not offered)."""
+
+    def __init__(self, parent, table_label, sweep_name, highest, harmonic=1):
+        super(HarmonicFrequencyDialog, self).__init__(parent, "Frequency vs %s — %s" % (sweep_name or "sweep",
+                                                                                         table_label))
+        self.highest = max(1, int(highest))
+        self.spin = QtWidgets.QSpinBox()
+        self.spin.setRange(1, self.highest)
+        self.spin.setValue(min(max(1, int(harmonic)), self.highest))
+        self.form.addRow("Harmonic", self.spin)
+        self.finish(hint="One point per sweep member: the frequency of the row whose harmonic index n0 equals the "
+                         "chosen harmonic (1 = the fundamental f0, 2 = the second harmonic …; at most %d, the highest "
+                         "n0 of the results)." % self.highest)
+
+    def collect(self):
+        k = int(self.spin.value())
+        if not 1 <= k <= self.highest:
+            raise ValueError("the harmonic must be 1 … %d" % self.highest)
+        return {"harmonic": k}
 
 
 # ============================================================================ integrated jitter

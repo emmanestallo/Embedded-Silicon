@@ -49,6 +49,20 @@ def add_item(pi, it):
         it.setDownsampling(auto=True, method="peak")
 
 
+def grid_below_data(pi):
+    """Stack the axes of PlotItem pi below its ViewBox, so that the grid is painted below the data.
+
+    pyqtgraph (0.14) draws the grid lines in the AxisItems (the ticks extended across the view) and stacks the axes
+    above the ViewBox (axis z 0.5, ViewBox z -100): every curve, marker and label box inside the ViewBox, whatever
+    its own z, would lie under the grid. The ViewBox has no background (the plot background is the widget's), so
+    the grid below it stays visible. The axes and the ViewBox do not overlap in their mouse shapes (AxisItem.shape
+    excludes the grid lines), so dragging and wheel zoom on the axes are unchanged; tick labels and axis lines are
+    drawn in the axis area, where the ViewBox (clipping its children) paints nothing. No cost per frame."""
+    z = pi.vb.zValue() - 1.0
+    for side in ("left", "bottom", "right", "top"):
+        pi.getAxis(side).setZValue(z)
+
+
 def eng(v, unit="", digits=4):
     """Display text of a value: SI prefix with a unit, a plain number without (units.format_value)."""
     if v is None or (isinstance(v, float) and not math.isfinite(v)):
@@ -340,6 +354,7 @@ class StripWidget(pg.PlotWidget):
         self.pi = self.getPlotItem()
         self.pi.hideButtons()
         self.pi.setMenuEnabled(False)
+        grid_below_data(self.pi)
         vb.disableAutoRange()
         self.setAcceptDrops(True)
         self.setMinimumHeight(60)

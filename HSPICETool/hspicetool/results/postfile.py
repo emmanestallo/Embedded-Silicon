@@ -82,7 +82,10 @@ of a .snf0, names below with a generic node name):
       probe (`HERTZ v(out) n0 f0`, counts 0004) reads under both rules alike. The deck gives no hint for the RF
       kinds (collect.hints_from_deck reads .TRAN .AC .DC only), so the table carries the same "layout inferred"
       warning as the .hb0 of O7. NOT observed: .SN without an oscillator (driven SN),
-      a parameter sweep (several tables), more than one tone (n1 f1 ...), the SNFD probe of a current, three-digit
+      the byte layout of a parameter sweep (a swept .snf0 is read into one member per sweep value on the server:
+      engineer's report of 2026-12-14, the viewer shows one stem plot per sweep value; the file itself was not
+      described, and the swept file of the synthetic writer, results/synth.py write_snosc_post, is by analogy),
+      more than one tone (n1 f1 ...), the SNFD probe of a current, three-digit
       exponents in this format, POST_VERSION=2001 for this file (expected: six count fields as in O6/O7).
 Still not observed: `VOLTS`-like names for current-source or parameter DC sweeps; the other HSPICE RF files
 (A8); .printpn0; Monte Carlo files.

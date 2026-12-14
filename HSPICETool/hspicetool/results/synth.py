@@ -18,7 +18,8 @@ write_hbosc_post, write_phasenoise_post  the .hb0 (peak harmonic phasors at k*fo
                (nlp_l(f) or phnoise in dBc/Hz against the offset) of an .HBOSC + .PHASENOISE deck, by default in
                the shapes the server wrote (postfile O7; see there).
 write_snosc_post  the .snf0 of an .SNOSC with SNFD probes (harmonic phasors at k*fosc, par(hertz) as a complex pair,
-               n0 f0) in the layout the engineer described (postfile O8): five count fields, 11-character numbers.
+               n0 f0) in the layout the engineer described (postfile O8): five count fields, 11-character numbers;
+               with sweep_name/sweep_values a swept file (one table per member led by its sweep value; assumed).
 write_measure  measure file (.mt#/.ms#/.ma#): `$DATA1` line, `.TITLE` line, names and rows in 16-character
                fields, 4 per line, rows wrapped; `failed` for a failed measure; several sections allowed.
 write_lis      listing with the pieces the lis scanner looks for (status: concluded, error, warning,
@@ -297,7 +298,8 @@ def field11(v):
     return s
 
 
-def write_snosc_post(path, fosc, phasors, name="v(out)", form="observed", title="HSPICETool synthetic .SNOSC data"):
+def write_snosc_post(path, fosc, phasors, name="v(out)", form="observed", title="HSPICETool synthetic .SNOSC data",
+                     sweep_name=None, sweep_values=None):
     """The .snf0 of an .SNOSC with SNFD probes, in the layout the engineer described (postfile O8): x HERTZ = k*fosc
     for k = 0 .. len(phasors) - 1, the voltage one complex pair of the given harmonic phasors, n0 = k and f0 = fosc
     (real). Forms:
@@ -308,25 +310,46 @@ def write_snosc_post(path, fosc, phasors, name="v(out)", form="observed", title=
     title, date and copyright placeholders, the member count 0, one integer type code per name (placeholders), the
     names in 16-character fields and `$&%#`; data numbers of 11 characters (field11), one row per line, the end marker
     `1.00000e+30` alone on the last line. The placeholders and the line structure of the data are the tool's model;
-    the observed facts are the names, the count fields, the widths and the number format. Returns the frequencies
-    written (as read back)."""
+    the observed facts are the names, the count fields, the widths and the number format.
+
+    Swept (sweep_name given, e.g. an .SNOSC ... SWEEP vcont): fosc and phasors are sequences with one entry per value
+    of sweep_values (the oscillation frequency and the harmonic phasors of each member). The file then holds one
+    table per member, each led by its sweep value on a line of its own and ended by its own end marker; the sweep
+    name is the last header name (no type code for it), the third count field is 1 and the member count is the
+    number of members -- the way the swept .tr# (O1, O6) and .ac# (O4) files are written and the reader handles
+    them (R5). This swept .snf# layout is NOT observed on a server: it is assumed by analogy with those files (the
+    placement of the sweep value on its own line in particular is the tool's model). The engineer reports that a swept
+    .snf0 is read on the server (one stem plot per member, 2026-12-14), without describing its layout.
+    Returns the frequencies written (as read back); swept: one array per member."""
     if form not in SNOSC_FORMS:
         raise ValueError("write_snosc_post: form must be one of %s" % ", ".join(SNOSC_FORMS))
-    ph = np.asarray(phasors, dtype=complex).reshape(-1)
+    if sweep_name is None:
+        members = [(None, float(fosc), np.asarray(phasors, dtype=complex).reshape(-1))]
+    else:
+        sv, fo, phs = list(sweep_values), list(fosc), list(phasors)
+        if not (len(sv) == len(fo) == len(phs)) or not sv:
+            raise ValueError("write_snosc_post: %d sweep values, %d frequencies, %d phasor sets"
+                             % (len(sv), len(fo), len(phs)))
+        members = [(float(v), float(f), np.asarray(p, dtype=complex).reshape(-1)) for v, f, p in zip(sv, fo, phs)]
     names = ["HERTZ"] + (["par(hertz)"] if form == "observed" else []) + [name, "n0", "f0"]
-    head = (_counts_text((len(names), 0, 0, 0, 9601)) + "    " + title).ljust(88)
+    swept = [sweep_name] if sweep_name is not None else []
+    head = (_counts_text((len(names), 0, len(swept), 0, 9601)) + "    " + title).ljust(88)
     head += " synthetic date and time placeholder, synthetic copyright placeholder".ljust(99)
-    head += "0".ljust(49)
+    head += ("%d" % (len(members) if swept else 0)).ljust(49)
     head += "".join(("%3d" % c).ljust(8) for c in [2] + [1] * (len(names) - 1))
-    head += "".join(n.ljust(16) for n in names + ["$&%#"])
+    head += "".join(n.ljust(16) for n in names + swept + ["$&%#"])
     lines = [head[i:i + 80].ljust(80) for i in range(0, len(head), 80)]
-    fosc = float(fosc)
-    for k in range(ph.size):
-        row = [k * fosc] + ([0.0, 0.0] if form == "observed" else []) + [ph[k].real, ph[k].imag, float(k), fosc]
-        lines.append("".join(field11(v) for v in row))
-    lines.append(field11(1e30))
+    out = []
+    for value, fo, ph in members:
+        if value is not None:
+            lines.append(field11(value))
+        for k in range(ph.size):
+            row = [k * fo] + ([0.0, 0.0] if form == "observed" else []) + [ph[k].real, ph[k].imag, float(k), fo]
+            lines.append("".join(field11(v) for v in row))
+        lines.append(field11(1e30))
+        out.append(np.array([float(field11(k * fo)) for k in range(ph.size)]))
     _atomic_write(path, "\n".join(lines) + "\n")
-    return np.array([float(field11(k * fosc)) for k in range(ph.size)])
+    return out if swept else out[0]
 
 
 def _observed_pn_text(xname, name, x, y, title, carrier_mag):

@@ -218,7 +218,13 @@ class Browser(QtWidgets.QWidget):
         if len(shown) < len(t.names):
             tip += "\nindex columns not listed as signals (usable in expressions): %s" % ", ".join(
                 nm for nm in t.names if nm not in shown)
-        it.setToolTip(0, tip + ("\n" + facts[1] if facts is not None else ""))
+        if facts is not None:
+            tip += "\n" + facts[1]
+        fa = C.frequency_action_text(t)              # swept harmonic table: frequency of a harmonic vs the sweep
+        if fa:
+            tip += ("\n%s (context menu of this item, a signal or a trace): the frequency of a chosen harmonic in each "
+                    "member against %s" % (fa, t.sweep_name or "the sweep"))
+        it.setToolTip(0, tip)
         it.setChildIndicatorPolicy(E.ShowIndicator)
         ph = QtWidgets.QTreeWidgetItem([PLACEHOLDER])
         it.addChild(ph)

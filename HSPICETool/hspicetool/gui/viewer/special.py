@@ -192,6 +192,9 @@ class EyeGraphView(GraphView):
 
 
 # ============================================================================ Smith chart and polar plot
+GRID_Z = -50.0          # Smith/polar grid lines and labels: below the curves, markers and labels (z >= 0)
+
+
 class _RfView(QtWidgets.QWidget):
     """Common part of the Smith and polar views: one aspect-locked plot, traces of complex signals vs frequency,
     markers at cursors A/B (frequency), hover readout of the nearest sample."""
@@ -300,12 +303,14 @@ class _RfView(QtWidgets.QWidget):
         gp = style.pen(col["plotGrid"], 1)
         for x, y in lines:
             it = pg.PlotDataItem(x, y, pen=gp, connect="finite")
+            it.setZValue(GRID_Z)
             self.pi.addItem(it)
             self.grid_items.append(it)
         for txt, x, y in labels:
             ti = pg.TextItem(txt, anchor=(0.5, 0.5), color=style.qcolor(col["dimFG"]))
             ti.setFont(style.font(10))
             ti.setPos(x, y)
+            ti.setZValue(GRID_Z)
             self.pi.addItem(ti)
             self.grid_items.append(ti)
         if not self.polar:

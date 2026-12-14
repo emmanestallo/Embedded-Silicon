@@ -27,7 +27,8 @@ __all__ = ["DataContext", "Curve", "TraceResult", "evaluate_trace", "display_wav
            "series_equiv", "smith_grid", "polar_grid", "measure_matrix", "quantity", "axis_title", "fmt",
            "strip_title", "is_time_axis", "is_freq_axis_name", "catalog", "plot_vs_sweep", "infer_unit",
            "hb_reconstruct", "hb_reconstruct_wave", "harmonic_index", "harmonic_f0", "harmonic_tones",
-           "harmonic_summary", "harmonic_index_column",
+           "harmonic_summary", "harmonic_index_column", "frequency_action_text", "highest_harmonic",
+           "harmonic_row_frequency", "frequency_readout",
            "jitter_expression", "JITTER_FORMULA", "is_db_unit",
            "POWER_RATIO_NAMES", "power_ratio", "noise_factor", "noise_circles", "single_point_members",
            "lna_summary", "LNA_ITEMS", "LNA_PREFIX", "lna_names", "NOISE_CIRCLE_FORMULA", "derived_table",
@@ -264,6 +265,8 @@ def evaluate_trace(trace, ctx):
         return _evaluate_measure_trace(trace, ctx)
     if trace.kind == "harmonic":
         return _evaluate_harmonic_trace(trace, ctx)
+    if trace.kind == "hfreq":
+        return _evaluate_hfreq_trace(trace, ctx)
     ds = ctx.get(trace.dataset)
     if ds is None:
         return TraceResult("pending", "run %s is not loaded" % trace.dataset)
@@ -351,6 +354,40 @@ def _evaluate_harmonic_trace(trace, ctx):
     order = np.argsort(np.array(xs), kind="stable")
     w = Waveform(np.array(xs)[order], np.array(ys)[order], name=trace.label, unit=unit, xname=xname, xunit=xunit)
     return TraceResult("ok", "", [Curve(trace.dataset, None, "", w, w)], 1, None)
+
+
+def _evaluate_hfreq_trace(trace, ctx):
+    """'hfreq' traces: the frequency of harmonic opts['harmonic'] (harmonic_row_frequency: the x of the row whose n0
+    equals it) in each sweep member, against the sweep variable, in Hz. A member without that row has no point (nan,
+    a gap in the line); the result's message names those members. Status 'missing' when no member has the row."""
+    if ctx.get(trace.dataset) is None:
+        return TraceResult("pending", "run %s is not loaded" % trace.dataset)
+    table = ctx.table(trace.dataset, trace.analysis)
+    if table is None or table.n_members() == 0:
+        return TraceResult("missing", "run %s has no %s results" % (trace.dataset, trace.analysis))
+    k = int(trace.opts.get("harmonic", 1))
+    xs, ys, gaps = [], [], []
+    try:
+        for m in range(table.n_members()):
+            sv = _sweep_value(table, m)
+            xs.append(float(sv) if _num(sv) else float(m))
+            f = harmonic_row_frequency(table, m, k)
+            ys.append(f)
+            if not np.isfinite(f):
+                gaps.append(m)
+    except WaveError as e:
+        return TraceResult("missing", "%s of %s: %s" % (trace.analysis, trace.dataset, e))
+    if len(gaps) == len(ys):
+        return TraceResult("missing", "harmonic %d (n0 = %d) is in no member of the %s results of %s"
+                           % (k, k, trace.analysis, trace.dataset))
+    msg = ""
+    if gaps:
+        msg = "harmonic %d (n0 = %d) missing in %d of %d members of %s:%s" % (
+            k, k, len(gaps), len(ys), trace.dataset, ",".join(table.member_label(m) or " #%d" % m for m in gaps))
+    order = np.argsort(np.array(xs), kind="stable")
+    w = Waveform(np.array(xs)[order], np.array(ys)[order], name=trace.label, unit="Hz",
+                 xname=table.sweep_name or "member", xunit=table_sweep_unit(table))
+    return TraceResult("ok", msg, [Curve(trace.dataset, None, "", w, w)], 1, None)
 
 
 def sweep_unit(name):
@@ -648,6 +685,16 @@ def _index_value(table, stored, m, known, load, largest):
     return float("nan") if v is None else float(v)
 
 
+def _tone_columns(table):
+    """{tone k: {'n': stored name of n<k>, 'f': stored name of f<k>}} of a table's index columns, in tone order."""
+    tones = collections.OrderedDict()
+    for name in table.names:
+        m = _TONE_COLUMN.match(canonical_name(name))
+        if m:
+            tones.setdefault(int(m.group(2)), {})[m.group(1)] = name
+    return collections.OrderedDict((k, tones[k]) for k in sorted(tones))
+
+
 def harmonic_tones(table, load=False):
     """[(k, f<k> per sweep member or None, highest n<k> per member or None)] for every tone k of a harmonic table
     (kind in model.HARMONIC_KINDS with index columns n<k> f<k>), in tone order; None for another table. f<k> is the
@@ -662,11 +709,7 @@ def harmonic_tones(table, load=False):
     info = getattr(table, "info", None)
     info = info if isinstance(info, dict) else {}
     first, largest = info.get("index_values") or {}, info.get("index_max") or {}
-    tones = collections.OrderedDict()
-    for name in table.names:
-        m = _TONE_COLUMN.match(canonical_name(name))
-        if m:
-            tones.setdefault(int(m.group(2)), {})[m.group(1)] = name
+    tones = _tone_columns(table)
     out = []
     for k in sorted(tones):
         fn, nn = tones[k].get("f"), tones[k].get("n")
@@ -729,6 +772,66 @@ def harmonic_summary(table, load=False):
     if any(fv is not None for _, fv, _ in tones):
         lines.append(F0_MEANING + ("; f1, f2 … the further tones" if len(tones) > 1 else ""))
     return text, "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------- frequency of a harmonic vs the sweep
+def frequency_action_text(table):
+    """Menu text of the frequency-vs-sweep action of a table, 'Plot Frequency vs <sweep name>…' ('… vs Sweep…' when the
+    sweep has no name), or None when it is not offered: a table of a kind in model.HARMONIC_KINDS with the harmonic
+    index column n0 and at least 2 sweep members (an unswept table shows f0 in its tree text)."""
+    if table is None or analysis_base(table.analysis) not in HARMONIC_KINDS or table.n_members() < 2:
+        return None
+    if "n" not in _tone_columns(table).get(0, {}):
+        return None
+    return "Plot Frequency vs %s…" % (table.sweep_name or "Sweep")
+
+
+def highest_harmonic(table, load=True):
+    """Highest harmonic index of tone 0 over all sweep members (the largest n0, harmonic_tones; with load=True a
+    member whose largest n0 the reader did not see at open is loaded), or None when not known."""
+    for k, _, nv in harmonic_tones(table, load) or []:
+        if k == 0 and nv is not None:
+            fin = [v for v in nv if np.isfinite(v)]
+            return int(round(max(fin))) if fin else None
+    return None
+
+
+def harmonic_row_frequency(table, member, k):
+    """Frequency of harmonic k of tone 0 in one sweep member: the x (HERTZ) value of the first row whose n0 equals k
+    and whose further tone indices n1, n2 … (multi-tone tables) are 0; nan when the member has no such row. Reads the
+    member's block (a lazy load when it is not in memory). For a single-tone table this is k·f0 as written."""
+    cols = _tone_columns(table)
+    if "n" not in cols.get(0, {}):
+        raise WaveError("table %s has no harmonic index column n0" % table.analysis)
+    x = np.asarray(table.x(member), dtype=np.float64)
+    sel = np.isclose(np.real(table.wave(cols[0]["n"], member).y), float(k), rtol=0.0, atol=1e-6)
+    for j, c in cols.items():
+        if j != 0 and "n" in c:
+            sel &= np.isclose(np.real(table.wave(c["n"], member).y), 0.0, rtol=0.0, atol=1e-6)
+    hit = np.flatnonzero(sel[:x.size])
+    return float(x[hit[0]]) if hit.size else float("nan")
+
+
+def frequency_readout(k, series, sweep_name, sweep_unit="", multi=None):
+    """Status text of the frequency of harmonic k over the sweep: 'H2: 2 GHz at vcont = 0 V … 2.32 GHz at vcont =
+    800 mV (range 320 MHz)', the lowest and the highest frequency and the sweep values where they occur (the first
+    such point in series order on ties). series: [(run, sweep values, frequencies)]; with multi (default: more than
+    one series) the run name follows each point. Non-finite frequencies (members without harmonic k) are left out."""
+    pts = []
+    for run, xs, ys in series:
+        for x, y in zip(np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)):
+            if np.isfinite(y):
+                pts.append((float(y), float(x), run))
+    if not pts:
+        return "H%d: no frequency found" % k
+    lo = min(pts, key=lambda p: p[0])
+    hi = max(pts, key=lambda p: p[0])
+    multi = len(series) > 1 if multi is None else bool(multi)
+
+    def at(p):
+        return "%s at %s = %s%s" % (fmt(p[0], "Hz", 6), sweep_name or "member", fmt(p[1], sweep_unit, 4),
+                                    (" (%s)" % p[2]) if multi else "")
+    return "H%d: %s … %s (range %s)" % (k, at(lo), at(hi), fmt(hi[0] - lo[0], "Hz", 4))
 
 
 def harmonic_index(f, fq):
