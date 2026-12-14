@@ -58,7 +58,7 @@ PyQt5 is the tested binding. When `PYQTGRAPH_QT_LIB` is not set and PyQt5 is ins
 
 ## Quick start
 
-1. **Open the netlist:** `python3 hspice.py my_amp.sp`. The window title shows the netlist. The window starts with an empty setup. When a saved setup `my_amp.sp.hspicetool.json` exists, the status bar and the log name it with its modification date; **Setup > Load Saved Setup** (Ctrl+L) loads it, and `python3 hspice.py my_amp.sp --restore` loads it at start.
+1. **Open the netlist:** `python3 hspice.py my_amp.sp`. The window title shows the netlist. The window starts with an empty setup. When a saved setup `my_amp.sp.hspicetool.json` exists, the status bar and the log (**Log** button) name it with its modification date; **Setup > Load Saved Setup** (Ctrl+L) loads it, and `python3 hspice.py my_amp.sp --restore` loads it at start.
 2. **Models & Corners:** add the model library with **Add model file…**, give its default section, then add corners with **Add typical set…** or **Add** and type the temperatures (for example `-40 27 125`).
 3. **Analyses:** choose **Add ▾**, pick an analysis, fill the fields marked `*`. The statement preview shows the line that goes into the deck.
 4. **Outputs:** add probes (`v(out)`) and measures; give spec limits where the Measures view should mark pass and fail.
@@ -123,7 +123,7 @@ The viewer loads all parts of a run into one dataset (a part k ≥ 2 only when i
 | `<stem>.lis` | the HSPICE listing (judged for the run status) |
 | `<stem>.console.log` | standard output and standard error of the simulator |
 | `<stem>.tr#`, `.sw#`, `.ac#` | transient, DC and AC/noise waveforms (ASCII, read by the viewer) |
-| `<stem>.hb#`, `.hr#`, `.xf#`, `.pn#`, `.snpn#`, `.jt#`, `.sn#`, `.snf#`, `.snac#`, `.snxf#`, `.ptn#`, `.snptn#`, `.ev#`, `.fe#`, `.hl#`, `.ls#`, `.ss#`, `.snft#`, `.trnz#` | HSPICE RF waveform files, opened when they are ASCII post files |
+| `<stem>.hb#`, `.hr#`, `.xf#`, `.pn#`, `.snpn#`, `.jt#`, `.sn#`, `.snf#`, `.snac#`, `.snxf#`, `.ptn#`, `.snptn#`, `.ev#`, `.fe#`, `.hl#`, `.ls#`, `.ss#`, `.snft#`, `.trnz#` | HSPICE RF waveform files, opened when they are ASCII post files; `.snf#` is the Shooting Newton spectrum (SNFD probes of `.SN`/`.SNOSC`), shown as *SN spectrum* |
 | `<stem>.mt#`, `.ms#`, `.ma#` and the RF `.mb#`, `.mp#`, `.mpn#`, `.msnpn#`, `.msnptn#` | measure results |
 | `<stem>.sNp` | Touchstone files (`.LIN`) |
 | `.sc#`, `.print*`, `.p2d#`, `.citi#` | listed in the results tree and opened as text, not parsed |
@@ -132,7 +132,7 @@ The gm/Id tab writes into `output/gmid/<run label>/` (see [GMIDTool link](#gmidt
 
 ## Setup window
 
-The window has a menu bar (**Setup > Load Saved Setup**), a header (netlist name and path, **Rescan**, theme switch, problems badge), seven tabs and the run bar with the run table and the log below them. The setup is the single source of truth: every edit is saved, and the decks of all runs are rebuilt in the background to update the problems badge.
+The window has a menu bar (**Setup > Load Saved Setup**), a header (netlist name and path, **Rescan**, theme switch, problems badge), seven tabs and the run bar with the run table below them. The log is a separate window (see [Run bar, run table and log window](#run-bar-run-table-and-log-window)). The setup is the single source of truth: every edit is saved, and the decks of all runs are rebuilt in the background to update the problems badge.
 
 ### Analyses
 
@@ -286,6 +286,7 @@ The design variables are written as `.PARAM name=value` in the parameters block,
 - **Probes:** one row per analysis keyword and expression list, written as `.PROBE <keyword> <expressions>`; **Add from netlist…** picks nodes and instances from the hierarchy, **Template ▾** offers typical expressions per analysis.
 - **Measurements:** name, analysis keyword and body, written as `.MEASURE <keyword> <name> <body>`; **Spec min**, **Spec max** and **Unit** are not written to the deck, they set the pass/fail colouring of the viewer's Measures tab and the histogram limits.
 - A probe or measure whose analysis is not enabled is a problem. Measure names are case-insensitive and must be unique; a note warns above 16 characters.
+- In a harmonic frequency-domain probe (keywords `HB`, `HBOSC`, `SNFD`) a bare `hertz` without a harmonic index is a problem: HSPICE stored it as `par(hertz)` with 0 in every row (observed 2026-12-14). Write `hertz[1]` (not yet confirmed on the installed version) or nothing: the `.snf#` of `.SNOSC` and the `.hb#` of `.HBOSC` hold the oscillation frequency as column `f0` without a probe. An enabled `.SN` or `.SNOSC` without an `SNFD` probe gives a note: HSPICE then writes no `.snf#`, so the viewer has no SN spectrum and no `f0`.
 
 ### Options
 
@@ -314,9 +315,9 @@ The design variables are written as `.PARAM name=value` in the parameters block,
 
 The gm/Id tab is a front-end for GMIDTool's characterization of a gm/Id testbench netlist; see [GMIDTool link](#gmidtool-link).
 
-### Run bar, run table and log
+### Run bar, run table and log window
 
-![Finished run: run table and log](docs/screenshots/setup_run.png)
+![Finished run: run bar and run table](docs/screenshots/setup_run.png)
 
 | Control | Action |
 |---|---|
@@ -326,16 +327,21 @@ The gm/Id tab is a front-end for GMIDTool's characterization of a gm/Id testbenc
 | **Deck…** (Ctrl+D) | show the deck of any run exactly as written (without the time line), with its rewrite report; a run with several decks shows them one after another, each under a `* ==== deck k of n: <file> ====` header |
 | **Waveforms** (Ctrl+W) | open the viewer on `output/`; when a run has finished since the viewer last read the results, or the viewer was closed in between, the results are read again |
 | **Output folder** | open `output/` in the file manager |
+| **Log** | show the log window and bring it to the front |
 | *Open waveforms when the run finishes* | open or reload the viewer after the last run (remembered per user) |
 | Problems badge | **No problems** or the number of problems over all runs; click for the list, double-click a problem to go to its tab |
 | Run table | one row per simulator job: status, elapsed time, errors, warnings, first error; a run with several decks has one row per deck (`<run>` for part 1, `<run> [TRAN #2]` for part 2); double-click opens the row's listing; the context menu opens the listing, the folder, the deck or reruns the whole run |
-| Log | simulator output and every event of the window; **Clear** empties it |
+| Log window | simulator output and every event of the setup window, in a window of its own; **Clear** empties it (see below) |
 | Ctrl+S | save the setup now (it is saved automatically 500 ms after each change) |
 | **Setup > Load Saved Setup** (Ctrl+L) | replace the setup in the window by the saved setup (see [Start state of the setup window](#the-netlist)) |
 
 **Run status rule.** A run is `ok` only when the simulator exits with code 0, the listing `<stem>.lis` exists, it contains `job concluded` and it contains no `**error**` line. Otherwise the run is `failed`, and the first error line (or the missing listing) is shown. Other states: `queued`, `running`, `cancelled`, `not started`. Warnings (`**warning**` lines) are counted but do not fail a run. A run of several decks passes only when every one of its jobs is `ok`; the summary then reads `PASS: n/n runs ok (m jobs)` or `FAIL: k of n runs failed (j of m jobs failed)`. The corner summary on the Models & Corners tab gives the job count when it differs from the run count.
 
-The window geometry and the open-on-finish check box are stored per user in `QSettings('EmbeddedSilicon', 'HSPICETool')`, as is the theme.
+**Log window.** The log is a separate top-level window titled `HSPICE log — <netlist file>`, not a pane of the setup window. It opens when simulations start (**Run**, a rerun from the run table, a gm/Id characterization), without taking the keyboard focus, so Ctrl+. still stops the runs; when it is already open it comes to the front, when minimized it is restored. It does not open at start or when a run is refused for deck problems (the problems list opens instead); the **Log** button opens it at any time. On its first opening in a session it has the size of the setup window and sits beside it (right, else left; when the screen has no room, offset from the setup window's top-left corner); afterwards it keeps the size and position you give it, also after it was closed. Closing it only hides it: the text is kept and new lines keep arriving. Closing the setup window closes it too. It holds the last 5000 lines.
+
+![Log window after the demo run](docs/screenshots/setup_log.png)
+
+The setup window geometry and the open-on-finish check box are stored per user in `QSettings('EmbeddedSilicon', 'HSPICETool')`, as is the theme. The log window's size and position are kept for the session only.
 
 ## Waveform viewer
 
@@ -343,7 +349,7 @@ The viewer opens from the setup window (**Waveforms**) or alone with `python3 hs
 
 **Plots within a session and saved plots.** Within a session the plots stay through **Reload** and re-simulation. Opened from the setup window, the viewer state (graphs, traces, cursors, measurements, panels) is stored in the setup file from the first plot of the session on; opening the viewer alone changes nothing in the file. **File > Restore Saved Plots** shows the plots stored in the setup when the setup window loaded it (`--restore`, `--setup` or **Load Saved Setup**), with the spec limits of the current setup. The action is disabled when that setup holds no plots, after an empty start until **Load Saved Setup**, and in the standalone viewer.
 
-**Results browser.** The tree lists each run, its analyses, the signals grouped by instance path, a *Measures* node with the measure results and a *Files* node with the text files. The filter field takes text or wildcards (also instance paths such as `x1.x2.`); the toggles **V**, **I** and **…** show or hide voltages, currents and other signals. Double-click plots a signal; drag signals onto a strip, or below the last strip for a new one. The context menu offers *Plot in New Strip*, *Plot in Active Strip*, *Plot for All Runs*, *Plot Family Members…*, *Use as X*, *Bode*, *Smith Chart*, *Polar*, *Spectrum…*, *Eye Diagram…*, and for swept measures *Histogram* and *Values vs Sample Index*.
+**Results browser.** The tree lists each run, its analyses, the signals grouped by instance path, a *Measures* node with the measure results and a *Files* node with the text files. The filter field takes text or wildcards (also instance paths such as `x1.x2.`); the toggles **V**, **I** and **…** show or hide voltages, currents and other signals. Double-click plots a signal; drag signals onto a strip, or below the last strip for a new one. HSPICE stores signal names without the closing parenthesis (`v(out`); the viewer shows them with it (`v(out)`, a repeated name `v(out)#2`) in the tree, the trace labels and table, titles, dialogs and exported headers, and inserts that form into the calculator (by drag, completion or *Plot Against…*). Either spelling works in expressions: `v(out)` as it is, the stored `v(out` in quotes (`'v(out'`). The context menu offers *Plot in New Strip*, *Plot in Active Strip*, *Plot for All Runs*, *Plot Family Members…*, *Use as X*, *Bode*, *Smith Chart*, *Polar*, *Spectrum…*, *Eye Diagram…*, and for swept measures *Histogram* and *Values vs Sample Index*.
 
 **Values against a sweep.** A swept table whose members hold one x point each (such as `.AC POI 1 f SWEEP vg …`) is plotted as value against the sweep variable instead of a family of one-point traces. For a swept table with several points per member, *Plot vs Sweep at Frequency…* (context menu of the signal or the trace) plots the value at one x of every member against the sweep variable. The sweep variable has a unit when the deck `<stem>.sp` in the run directory shows a top-level independent source of that name (`v…`: V, `i…`: A; also the x axis of a `.DC` source sweep) or when it is `TEMP` (°C); any other sweep variable (a parameter) has none.
 
@@ -513,6 +519,10 @@ The function table is generated from `wavemath.FUNCTIONS` by `docs/make_tables.p
 **Smith chart and polar plot.** Complex signals (S-parameters from Touchstone or `.LIN` files, AC signals) can be shown on a Smith chart or a polar plot. The readout at the mouse gives f, |Γ|, ∠Γ, Z and the equivalent series L or C for the reference impedance z0 (default 50 Ω, editable). *S-Parameter Overview* plots all S-parameters of a run in dB.
 
 **HB spectrum and time reconstruction.** HB results are drawn as stems over frequency; `p(…)` signals default to dBm (10·log10(|P|/1 mW)), voltages to dBV. *Reconstruct Time Waveform* computes x(t) = Re Σ A_k·exp(j2π·f_k·t), with the DC term taken once, over two periods of the lowest non-zero frequency. This **assumes that the harmonics A_k are peak amplitudes**; the self-check with `--rf` (check `rf.hb.vin`) confirms or refutes it on the installed HSPICE. *Plot Harmonic vs Sweep…* plots one harmonic against an HB sweep.
+
+**SN spectrum.** The Shooting Newton spectrum `<stem>.snf#` (the SNFD probes of `.SNOSC`) is drawn like the HB spectrum: stems over frequency, voltages in dBV by default, `p(…)` in dBm, readout of phase and harmonic index, *Plot Harmonic vs Sweep…* for a swept table. *Reconstruct Time Waveform* is not offered for it: the peak-phasor convention is confirmed for `.hb0` only, and the SN time waveform is in `<stem>.sn#`. As for `.hb#`, the deck gives the reader no layout hint, so the table carries a "layout inferred" warning; the file with the frequency probe also carries one naming the column widths taken from the header count fields (`par(hertz)` complex). The layout is observed on one server run (O8 in `hspicetool/results/postfile.py`); not observed are `.SN` without an oscillator, a parameter sweep (several tables) and more than one tone.
+
+**Harmonic index columns.** In the HB and SN spectra (`.hb#`, `.snf#`) the columns `n0` (harmonic index) and `f0` (fundamental, the same in every row; `n1 f1 …` for further tones) are facts of the table, not signals: the results tree does not list them; the table's item shows `f0 = 1 GHz · 87 harmonics` and its tooltip gives each tone with its highest harmonic index. For `.HBOSC` and `.SNOSC`, f0 is the oscillation frequency; for a swept table the tooltip gives the range of f0 over the members. The status line repeats it when the graph opens or a trace is selected, and the jitter dialog takes f0 as the default carrier when the run stores no carrier value. The columns stay in the table: `f0` and `n0` work in calculator expressions.
 
 **Phase noise and integrated jitter.** Phase-noise results L(f) in dBc/Hz are plotted against offset frequency. HSPICE 2020 or newer writes the phase noise of `.PHASENOISE` method 0 as `nlp_l(f)` (observed); the trace keeps that name, and `phnoise` in the calculator finds it when it is the only `<method>_l(f)` signal of the table. *Integrated Jitter Between Cursors…* (Tools menu or graph context menu) adds the RMS jitter over the band f1 … f2 (default: cursors A–B) to the measurements:
 
@@ -772,7 +782,7 @@ The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a
 
 ## Verification status and limitations
 
-**Tested on synthetic data; six self-check runs against HSPICE.** All 439 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
+**Tested on synthetic data; six self-check runs against HSPICE.** All 479 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
 
 | Observed | Consequence |
 |---|---|
@@ -792,17 +802,18 @@ The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a
 | fourth run, O7: `.HBOSC` + `.PHASENOISE` (method 0) with the `cur=` source accepted and converged; `.hb0` `HERTZ v(out) n0 f0`, counts `0004 0000 0000` (all names in field 1, `n0` `f0` real); `.pn0` `HERTZ nlp_l(f)`, counts `0001 0001 0000`, member count glued to `carrier_mag:…`, numbers `1.0000000e+03` / `-1.327974e+02`; no signal `phnoise` | `phnoise` finds the one `<method>_l(f)` signal (pattern beyond `nlp_l(f)` assumed); `nlp_l(f)` one real column in dBc/Hz; C4 keeps `n<k>` `f<k>` real; `carrier_mag` kept; values single-sideband L (orchestrator's check of the engineer's file, within 0.007 dB) |
 | fifth run: all `pn.*` lines pass at 27 °C and 125 °C (level within 0.007 dB, slope −19.999 dB/decade, temperature step 1.2270 dB, jitter within 0.03 %) | `nlp_l(f)` is single-sideband L(f) in dBc/Hz, confirmed by a self-check run; the viewer's integrated jitter is confirmed on HSPICE data |
 | sixth run: Monte Carlo `.tr0` with 30 tables under the sweep name `MONTE_CARLO` (values 1 … 30), `.mt0` with 30 rows and the column `index`; table k = row k | the Monte Carlo reading (tables, rows and their order) confirmed |
+| 2026-12-14, O8 (engineer's description of a `.snf0`, POST_VERSION 9601): `.SNOSC` with SNFD voltage and frequency probes, names `HERTZ par(hertz) v(<node>) n0 f0`, five count fields `0005 0000 0000 0000 9601`, 11-character numbers, `par(hertz)` a complex pair (0 in every row), one table of 88 rows | the reader read the five count fields as no count fields and refused the file ("no layout fits"); now the five-field form is read (C1) and the count rule gives the widths (C4); the viewer shows the table as *SN spectrum* |
 
-Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for element contributions `phnoise(element)`; `.printpn0` (the deck has no `.PRINT`); positive values, three-digit exponents and sweeps in the number format of the `.pn0`; whether `.MEASURE PHASENOISE` accepts `phnoise` as the signal name; what `.MEASURE AC` returns for NFMIN (dB or ratio); the header count fields of files other than `.tr0`, `.sw0`, `.ac0`, `.hb0` and `.pn0`; and every other statement in this guide about HSPICE behaviour.
+Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for element contributions `phnoise(element)`; `.printpn0` (the deck has no `.PRINT`); positive values, three-digit exponents and sweeps in the number format of the `.pn0`; `.SN` without an oscillator, swept or multi-tone `.snf#` files; whether `.MEASURE PHASENOISE` accepts `phnoise` as the signal name; what `.MEASURE AC` returns for NFMIN (dB or ratio); the header count fields of files other than `.tr0`, `.sw0`, `.ac0`, `.hb0` and `.pn0`; and every other statement in this guide about HSPICE behaviour.
 
 | Area | Test modules | Tests |
 |---|---|---|
-| Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 90 |
+| Netlist, setup, analyses, decks, units | `test_netlist`, `test_setup`, `test_analyses`, `test_deck`, `test_units` | 97 |
 | Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 73 |
-| Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect`, `test_linparams` | 100 |
+| Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect`, `test_linparams` | 110 |
 | Calculator | `test_wavemath` | 53 |
-| Setup window and theme | `test_gui_setup`, `test_theme` | 36 |
-| Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 72 |
+| Setup window and theme | `test_gui_setup`, `test_theme` | 47 |
+| Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 84 |
 | gm/Id link | `test_gmidlink` | 5 |
 | Self-check schematics | `test_schematics` | 7 |
 | Reference check | `test_check_refs` | 3 |
@@ -821,13 +832,13 @@ Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for el
 | A8 | every HSPICE RF waveform file has the `.tr#` layout, with plain `v(`, `i(`, `p(` complex in frequency-domain files; HB and envelope spectra need not be sorted in frequency |
 | A9 | `.LIN noisecalc=1` outputs probed with `.PROBE AC` are written to the `.ac#` file (observed, O4); both the form of the 2008 guide (plain names, power ratios, complex GAMMA_OPT) and the observed form (`nfmin(db` … `gamma_op(mag`) are read, and `linparams.py` gives their canonical values |
 | N5 | a typed name is also found by its full spellings (`gamma_op(mag` as `gamma_opt(m)` or `gamma_opt(mag)`); a plain request finds it only when it is the one stored form of its base |
-| C1–C3 | a header starting with 24 digits holds six 4-digit count fields (independent, probes, sweeps, 0, 0, post version; meaning inferred from one file); when independent + probes + sweeps equals the number of header names, the third field picks among several fitting layouts; a disagreeing deck hint is kept with a warning; column widths are never taken from the counts |
+| C1–C3 | a header starting with 24 digits holds six 4-digit count fields (independent, probes, sweeps, 0, 0, post version; meaning inferred from one file); a header whose fifth 4-digit field is 9601 or 9007 holds five (independent, probes, sweeps, 0, post version; 9601 observed, O8); when independent + probes + sweeps equals the number of header names, the third field picks among several fitting layouts; a disagreeing deck hint is kept with a warning; column widths are never taken from the counts |
 
 **Header names and layout choice** (`hspicetool/results/postfile.py`, H1–H4 and B1–B3). The header is split into tokens in two ways: on every blank and line break as before, and with a line break removed where it cuts a name (non-blank characters on both sides). A header whose lines (all but the last) have one length is treated as fixed-length lines and is tried joined first; any other header is tried split first. The first way for which a layout fits is used; a warning names the tokens when it is not the first one tried. A terminator `$&%#` cut by a line break is accepted. The x column is the first name after the integer codes, with the sweep count from the deck; when several sweep counts fit, a strictly monotonic x wins, then (one table only) 0 sweep values. The real layout of the header before the names is not known.
 
 When nothing fits there, the layout is inferred from the data and a "layout inferred" warning names the choice. A swept `.ac#` with one frequency point per member (the bias sweep of the noise-figure entry) fits several sweep counts: inside its run directory the deck gives the count; opened alone, the header count fields decide when present (C3), otherwise the reader refuses the file.
 
-**Column widths from the header count fields (C4).** In a frequency-domain file the widths come from the names (plain `v(`/`i(` complex, typed and scalar outputs real). Only when that rule gives no fitting layout, and the count fields sum to the number of header names, are the widths taken from the counts: the signals of the first field (after x) complex, those of the second field real (O6), except the harmonic-index and tone-frequency columns `n<k>` `f<k>`, which stay one real column: the `.hb0` counts all its names in the first field, `n0` and `f0` included (O7). The table records the rule used (`info['width_rule']`, per signal in `info['widths']`) and a warning names the signals whose width differs from the name rule; when both rules fit and disagree, the name rule is kept with a warning. Time-domain files are not affected.
+**Column widths from the header count fields (C4).** In a frequency-domain file the widths come from the names (plain `v(`/`i(` complex, typed and scalar outputs real). Only when that rule gives no fitting layout, and the count fields sum to the number of header names, are the widths taken from the counts: the signals of the first field (after x) complex, those of the second field real (O6), except the harmonic-index and tone-frequency columns `n<k>` `f<k>`, which stay one real column: the `.hb0` and the `.snf0` count all their names in the first field, `n0` and `f0` included (O7, O8). The `.snf0` with the frequency probe needs this rule: its `par(hertz)` is a complex pair, while the name rule gives `par(` one real column. The table records the rule used (`info['width_rule']`, per signal in `info['widths']`) and a warning names the signals whose width differs from the name rule; when both rules fit and disagree, the name rule is kept with a warning. Time-domain files are not affected.
 
 **Two-port noise figure (`LINNF`).** The names, the column layout and the dB unit of NF and NFMIN in the `.ac0` are observed (O4); the meaning of every column agrees with the self-check's closed forms at rser = 10 Ω to 6 digits. The reading of both forms, the display and the self-check case are tested on synthetic data. The typed probes `gamma_opt(m) gamma_opt(p)` and the phase name `gamma_op(phase` (degrees) are observed (O5). Not yet confirmed on the server: the value `.MEASURE AC` returns for NFMIN.
 
@@ -845,6 +856,7 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 - .PROBE DC template gm(m1) (MOSFET named quantity): unchecked: from general knowledge, not in the reference
 - .PROBE HB template par('10.\*LOG(P(rload)[1,0]/1.e-3)') (Power in dBm): unchecked: par() with indexed RF variables in .PROBE is not shown
 - .PROBE HBLSP template nfmin gamma_opt(m) gamma_opt(p) rn (Two-port noise): unchecked: typed forms (M) (P) of GAMMA_OPT taken from the 2008 .LIN guide
+- .PROBE SNFD template hertz[1] (Oscillation frequency): unchecked: whether hertz[1] gives a useful column on the installed version
 - .MEASURE AC template WHEN vdb(out)='gain_db-3' FALL=1 (-3 dB bandwidth): unchecked: a measure result inside the WHEN value expression is not stated in the reference
 - .MEASURE AC template FIND nfmin AT=2.4g (NFmin at a frequency): unchecked: NFMIN in .MEASURE AC is not shown in the reference, only in .PRINT/.PROBE AC
 - .MEASURE AC template MIN nfmin (Minimum of NFmin over the sweep axis): unchecked: NFMIN in .MEASURE AC is not shown in the reference, only in .PRINT/.PROBE AC
@@ -871,8 +883,10 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 | Runs show `not started` and the first error names the command | `hspice` is not on `$PATH`: set the full path or the wrapper on the Options tab (*Simulator > Command*) |
 | Runs fail at once with "no listing" | a script in the command is given by a relative path or a path with an unquoted blank: the command runs in `output/<run>/`, so give absolute paths and quote paths with blanks (`python3 '/path with blank/wrapper.py'`) |
 | A run is `failed` | double-click its row (or *Open listing (.lis)*): the listing opens with jumps to the next error and warning; `<stem>.console.log` holds the console output |
+| The log is not visible | it is a window of its own: **Log** on the run bar shows it and brings it to the front (it may be behind other windows or on another workspace) |
 | **Run** is disabled | the problems badge lists what blocks the decks; double-click a problem to go to its tab |
 | Warning "layout inferred" | the waveform file did not match the layout expected from the deck; check the named variable and sweep count, and report the warning with the analysis |
+| The viewer shows no SN spectrum although `<stem>.snf0` exists | hover the run in the results tree: its tooltip lists the reader's warnings, among them the one for `<stem>.snf0` (for example "no layout fits") |
 | "not an ASCII post file" | set `POST` to 2 on the Options tab (binary output is not read) and run again |
 | Runs stay `queued` or HSPICE waits for a licence | lower *Parallel jobs* (Options tab) or `-j`; each simulator job takes a licence, and a Monte Carlo split multiplies the runs |
 | gm/Id tab: GMIDTool not found | set the location on the tab or `export GMIDTOOL_HOME=<GMIDTool directory>`; the directory must contain `gmid_char.py` |
@@ -896,7 +910,7 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 | `hspicetool/selfcheck.py` | server self-check |
 | `hspicetool/results/` | readers: ASCII post files, measure files, listings, Touchstone; datasets; `linparams.py` (meaning of the `.LIN` outputs in either stored form); synthetic writers |
 | `hspicetool/wavemath/` | calculator: parser and function registry |
-| `hspicetool/gui/` | setup window (tabs, run panel, theme) |
+| `hspicetool/gui/` | setup window (tabs, run panel, log window, theme) |
 | `hspicetool/gui/viewer/` | waveform viewer; `demo.py` holds the closed-form demo data |
 | `examples/rc_check/` | the generic netlists of the self-check (RC low pass, HB and `.LIN` variants, the resistive two-port `nf_lin.sp`) and the main setup |
 | `tests/` | unit tests and `fake_hspice.py`, the simulator stub |

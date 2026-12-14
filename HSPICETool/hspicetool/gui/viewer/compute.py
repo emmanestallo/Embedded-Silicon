@@ -12,22 +12,26 @@ import re
 
 import numpy as np
 
-from ...results.dataset import WaveError, Waveform, canonical_name, is_phase_noise_lf
+from ...results.dataset import WaveError, Waveform, canonical_name, display_name, is_phase_noise_lf
 from ...results.collect import check_spec
 from ...results import linparams as LP
 from ...wavemath import FUNCTIONS, evaluate, table_resolver
 from ...wavemath import core as _core
 from ...units import format_value, si_scale
+from ...results import is_index_column
+from .model import analysis_base, HARMONIC_KINDS
 
 __all__ = ["DataContext", "Curve", "TraceResult", "evaluate_trace", "display_wave", "value_at", "window_stats",
            "envelope", "concat_nan", "evaluate_measure", "MeasureRow", "fd_bins", "histogram", "summary",
            "yield_of", "spec_status", "normal_counts", "spectrum", "eye_fold", "eye_metrics", "gamma_to_z",
            "series_equiv", "smith_grid", "polar_grid", "measure_matrix", "quantity", "axis_title", "fmt",
            "strip_title", "is_time_axis", "is_freq_axis_name", "catalog", "plot_vs_sweep", "infer_unit",
-           "hb_reconstruct", "hb_reconstruct_wave", "harmonic_index", "jitter_expression", "JITTER_FORMULA", "is_db_unit",
+           "hb_reconstruct", "hb_reconstruct_wave", "harmonic_index", "harmonic_f0", "harmonic_tones",
+           "harmonic_summary", "harmonic_index_column",
+           "jitter_expression", "JITTER_FORMULA", "is_db_unit",
            "POWER_RATIO_NAMES", "power_ratio", "noise_factor", "noise_circles", "single_point_members",
            "lna_summary", "LNA_ITEMS", "LNA_PREFIX", "lna_names", "NOISE_CIRCLE_FORMULA", "derived_table",
-           "sweep_unit", "table_sweep_unit", "gamma_opt_source", "noise_params"]
+           "sweep_unit", "table_sweep_unit", "gamma_opt_source", "noise_params", "expression_name"]
 
 _MODE_FN = {"db20": "db20", "mag": "mag", "phase": "ph", "real": "real", "imag": "imag", "gd": "gd"}
 TWO_PI = 2.0 * math.pi
@@ -277,7 +281,8 @@ def evaluate_trace(trace, ctx):
                     w = _signal_wave(table, trace.source, m)
                 except KeyError:
                     return TraceResult("missing", "signal %s is not in the %s results of %s"
-                                       % (trace.source, trace.analysis, trace.dataset), n_members=table.n_members())
+                                       % (display_name(trace.source), trace.analysis, trace.dataset),
+                                       n_members=table.n_members())
             else:
                 w = evaluate(trace.source, table_resolver(table, m))
                 if not isinstance(w, Waveform):
@@ -331,7 +336,7 @@ def _evaluate_harmonic_trace(trace, ctx):
                 w = _signal_wave(table, trace.source, m)
             except KeyError:
                 return TraceResult("missing", "signal %s is not in the %s results of %s"
-                                   % (trace.source, trace.analysis, trace.dataset))
+                                   % (display_name(trace.source), trace.analysis, trace.dataset))
             if not w.unit:
                 w.unit = infer_unit(w.name, "", trace.analysis)
             d = display_wave(w, trace.mode)
@@ -618,6 +623,114 @@ def hb_reconstruct_wave(w, periods=2.0):
     return Waveform(t, x, name="time(%s)" % w.name, unit=w.unit, xname="time", xunit="s")
 
 
+_TONE_COLUMN = re.compile(r"^([nf])(\d+)$")
+
+
+def harmonic_index_column(table, name):
+    """True for an index column n<k> / f<k> (results.postfile.is_index_column) of a table of a harmonic kind
+    (model.HARMONIC_KINDS). The browser does not list these as signals (they are table facts: harmonic_summary);
+    they stay in the table, so expressions such as `f0` still evaluate. Tables of other kinds are unaffected."""
+    return table is not None and analysis_base(table.analysis) in HARMONIC_KINDS and is_index_column(name)
+
+
+def _index_value(table, stored, m, known, load, largest):
+    """One member's value of an index column: from the reader (known list), else from the block when it is in memory
+    or load=True; the first row, or the largest finite value with largest=True. nan when not known."""
+    v = known[m] if known is not None and m < len(known) else None
+    if v is None and (load or getattr(table._blocks[m], "_x", None) is not None):
+        try:
+            y = np.real(table.wave(stored, m).y)
+            y = y[np.isfinite(y)] if largest else y
+            if y.size:
+                v = float(y.max()) if largest else float(y[0])
+        except WaveError:
+            v = None
+    return float("nan") if v is None else float(v)
+
+
+def harmonic_tones(table, load=False):
+    """[(k, f<k> per sweep member or None, highest n<k> per member or None)] for every tone k of a harmonic table
+    (kind in model.HARMONIC_KINDS with index columns n<k> f<k>), in tone order; None for another table. f<k> is the
+    value of the first row (the same in every row, observed); n<k> the largest value of the column. Sources in this
+    order: the reader's info['index_values'] / info['index_max'] (read at open), a block already in memory, and with
+    load=True the block itself (a lazy load of that member); nan where not known."""
+    if table is None or analysis_base(table.analysis) not in HARMONIC_KINDS:
+        return None
+    n = table.n_members()
+    if n == 0:
+        return None
+    info = getattr(table, "info", None)
+    info = info if isinstance(info, dict) else {}
+    first, largest = info.get("index_values") or {}, info.get("index_max") or {}
+    tones = collections.OrderedDict()
+    for name in table.names:
+        m = _TONE_COLUMN.match(canonical_name(name))
+        if m:
+            tones.setdefault(int(m.group(2)), {})[m.group(1)] = name
+    out = []
+    for k in sorted(tones):
+        fn, nn = tones[k].get("f"), tones[k].get("n")
+        fv = [_index_value(table, fn, j, first.get(fn), load, False) for j in range(n)] if fn else None
+        nv = [_index_value(table, nn, j, largest.get(nn), load, True) for j in range(n)] if nn else None
+        out.append((k, fv, nv))
+    return out
+
+
+def harmonic_f0(table, load=False):
+    """f0 column of a harmonic table -> [f0 per sweep member] (nan where not known), or None when the table is not of
+    a kind in model.HARMONIC_KINDS or has no f0 column (harmonic_tones). f0 is the fundamental: the oscillation
+    frequency of .HBOSC and .SNOSC (postfile O7, O8), the tone frequency of .HB."""
+    for k, fv, _ in harmonic_tones(table, load) or []:
+        if k == 0 and fv is not None:
+            return fv
+    return None
+
+
+F0_MEANING = "f0 is the fundamental: the oscillation frequency of .HBOSC / .SNOSC, the first tone of .HB"
+
+
+def harmonic_summary(table, load=False):
+    """(short text, tooltip text) of the index columns of a harmonic table (harmonic_tones), or None. Per tone k: one
+    frequency value (or the same in every member) 'f0 = 1 GHz', different values per member 'f0 per member:
+    990 MHz … 1.01 GHz' (tooltip only), and the highest harmonic index 'highest harmonic index n0 = 87'. Short text:
+    the single frequencies, '… · 87 harmonics' for a single tone; tooltip: one line per tone and the meaning of f0."""
+    tones = harmonic_tones(table, load)
+    if not tones:
+        return None
+    short, lines = [], []
+    nmax_single = None
+    for k, fv, nv in tones:
+        parts = []
+        if fv is not None:
+            fin = [v for v in fv if np.isfinite(v)]
+            if fin:
+                lo, hi = min(fin), max(fin)
+                n = len(fv)
+                over = ("all %d members" % n) if len(fin) == n else \
+                    ("the %d of %d members where it is known" % (len(fin), n))
+                if lo == hi:
+                    txt = "f%d = %s" % (k, fmt(lo, "Hz", 6))
+                    short.append(txt)
+                    parts.append(txt + ("" if n == 1 else " (the same in %s)" % over))
+                else:
+                    parts.append("f%d per member: %s … %s (over %s)" % (k, fmt(lo, "Hz", 6), fmt(hi, "Hz", 6), over))
+        if nv is not None:
+            fin = [v for v in nv if np.isfinite(v)]
+            if fin:
+                nmax_single = int(round(max(fin)))
+                parts.append("highest harmonic index n%d = %d" % (k, nmax_single))
+        if parts:
+            lines.append(", ".join(parts))
+    if not lines:
+        return None
+    text = ", ".join(short)
+    if len(tones) == 1 and nmax_single is not None and text:
+        text += " · %d harmonics" % nmax_single
+    if any(fv is not None for _, fv, _ in tones):
+        lines.append(F0_MEANING + ("; f1, f2 … the further tones" if len(tones) > 1 else ""))
+    return text, "\n".join(lines)
+
+
 def harmonic_index(f, fq):
     """(list index nearest to fq, k = f/f1 with f1 the lowest non-zero frequency, or None)."""
     f = np.asarray(f, dtype=np.float64)
@@ -642,6 +755,13 @@ JITTER_FORMULA = "σ_t = (1/(2π·f0))·√(2·∫ 10^(L(f)/10) df), L in dBc/Hz
 
 def _g(v):
     return "%.12g" % float(v)
+
+
+def expression_name(name):
+    """A stored signal name as the viewer inserts it into an expression: the display form (`v(op` -> `v(op)`,
+    dataset.display_name), quoted ('v(out)#2') when it is not a plain name(args) reference of the calculator."""
+    d = display_name(name)
+    return d if _plain_name(d) else "'%s'" % d.replace("'", "")
 
 
 def _plain_name(s):

@@ -9,6 +9,10 @@ tuple: callables are loaded on first access and cached, so a lazy file reader pl
 
 Lookups are case-insensitive and ignore whitespace; names are kept exactly as given.
 
+Display form: HSPICE writes names without the closing parenthesis (`v(op`, `nlp_l(f`; postfile N2). The viewer
+shows them through display_name (`v(op)`, a duplicate `v(op#2` as `v(op)#2`); the stored name stays the key.
+A table also finds every stored name by its display form, so the shown name works as a lookup and in expressions.
+
 Phase noise (postfile O7): HSPICE 2020 or newer writes the result of `.PROBE PHASENOISE phnoise` with method=0
 (NLP) as `nlp_l(f)` in the .pn#. A request for `phnoise` that matches no stored name resolves to the one stored
 phase-noise signal: a name `<letters, digits, _>_l(f)` with or without the closing parenthesis. Observed is only
@@ -20,11 +24,12 @@ import re
 
 import numpy as np
 
-__all__ = ["WaveError", "Waveform", "ResultTable", "Dataset", "canonical_name", "PHASE_NOISE_REQUEST",
+__all__ = ["WaveError", "Waveform", "ResultTable", "Dataset", "canonical_name", "display_name", "PHASE_NOISE_REQUEST",
            "is_phase_noise_lf", "phase_noise_signals"]
 
 PHASE_NOISE_REQUEST = "phnoise"
 _PN_LF = re.compile(r"^[a-z0-9_]+_l\(f\)?$")      # nlp_l(f) observed (O7); other prefixes assumed
+_DUP_SUFFIX = re.compile(r"#\d+$")                  # postfile N4: second occurrence of a name stored as name#2
 
 
 class WaveError(ValueError):
@@ -34,6 +39,19 @@ class WaveError(ValueError):
 def canonical_name(name):
     """Lookup key of a signal name: lower case, whitespace removed."""
     return re.sub(r"\s+", "", str(name)).lower()
+
+
+def display_name(name):
+    """Name as shown to the user: one `)` appended for every unclosed `(` (`v(op` -> `v(op)`, `par(v(a` ->
+    `par(v(a))`); a duplicate suffix `#<digits>` stays at the end (`v(out#2` -> `v(out)#2`). A balanced name is
+    returned unchanged; case and inner text are kept. Idempotent."""
+    s = str(name)
+    m = _DUP_SUFFIX.search(s)
+    head, tail = (s[:m.start()], m.group(0)) if m else (s, "")
+    opened = head.count("(") - head.count(")")
+    if opened <= 0:
+        return s
+    return head + ")" * opened + tail
 
 
 def is_phase_noise_lf(name):
@@ -154,6 +172,8 @@ class ResultTable(object):
         self._key = {}                               # canonical -> stored name; first one wins
         for n in self.names:
             self._key.setdefault(canonical_name(n), n)
+        for n in self.names:                         # the display form finds the stored name (a stored name wins)
+            self._key.setdefault(canonical_name(display_name(n)), n)
         self._blocks = [_Block(b) for b in (blocks or [])]
         if self.sweep_values and len(self.sweep_values) != len(self._blocks):
             raise WaveError("table %r: %d sweep values but %d blocks" % (self.analysis, len(self.sweep_values), len(self._blocks)))

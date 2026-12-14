@@ -187,6 +187,46 @@ class ModelTest(unittest.TestCase):
         ctx = C.DataContext([Dataset("run"), Dataset("run"), Dataset("run")])
         self.assertEqual(ctx.labels(), ["run", "run #2", "run #3"])
 
+    def test_labels_show_the_closing_parenthesis(self):
+        """A stored name without its closing parenthesis (`v(op`, as HSPICE writes it) is shown as `v(op)`; source,
+        key() and to_dict() keep the stored form; a rename and an expression are shown as typed."""
+        T = M.Trace
+        self.assertEqual(T(source="v(op").label, "v(op)")
+        self.assertEqual(T(source="v(out#2").label, "v(out)#2")
+        self.assertEqual(T(source="v(op)").label, "v(op)")
+        self.assertEqual(T(source="nlp_l(f").label, "nlp_l(f)")
+        self.assertEqual(T(source="v(op", kind="recon").label, "time(v(op))")
+        self.assertEqual(T(source="v(op", kind="harmonic", opts={"index": 3}).label, "v(op) [H3]")
+        self.assertEqual(T(source="v(op", x_source="v(in").label, "v(op) vs v(in)")
+        self.assertEqual(T(source="'v(op'*2", kind="expr").label, "'v(op'*2")               # as typed
+        self.assertEqual(T(source="'v(op'", kind="expr", x_source="'v(in'").label, "'v(op' vs 'v(in'")
+        self.assertEqual(T(source="ymax('v(op')", kind="measure").label, "ymax('v(op')")
+        self.assertEqual(T(source="v(op", name="my (rename").label, "my (rename")            # as typed
+        self.assertEqual(T(source="v(op", kind="expr").shown_source, "v(op")
+        self.assertEqual(T(source="v(op", kind="signal").shown_source, "v(op)")
+        t = T(dataset="r", analysis="tran", source="v(op", x_source="v(in")
+        self.assertEqual(t.key(), ("r", "tran", "signal", "v(op", "v(in"))
+        d = t.to_dict()
+        self.assertEqual((d["source"], d["x_source"], d["name"]), ("v(op", "v(in", None))
+        self.assertEqual(T.from_dict(json.loads(json.dumps(d))).source, "v(op")
+
+    def test_open_names_evaluate_and_messages(self):
+        """Traces on stored open names evaluate; the expression form of a stored name (what the viewer inserts into
+        an expression) is closed, quoted only when needed, and gives the same data; a missing signal is named in
+        its display form."""
+        y = np.array([0.1, 0.4, 0.2, 0.3])
+        t = ResultTable.from_arrays("tran", "time", "s", np.arange(4.0), {"v(op": y, "v(op#2": -y, "i(x1.m3": y * 1e-3})
+        ctx = C.DataContext([Dataset("run", None, [t])])
+        r = C.evaluate_trace(M.Trace(dataset="run", analysis="tran", source="v(op"), ctx)
+        np.testing.assert_array_equal(r.curves[0].y, y)
+        self.assertEqual([C.expression_name(n) for n in t.names], ["v(op)", "'v(op)#2'", "i(x1.m3)"])
+        for n in t.names:
+            e = M.Trace(dataset="run", analysis="tran", source=C.expression_name(n), kind="expr")
+            np.testing.assert_array_equal(C.evaluate_trace(e, ctx).curves[0].y, t.wave(n).y, n)
+        miss = C.evaluate_trace(M.Trace(dataset="run", analysis="tran", source="v(gone"), ctx)
+        self.assertEqual(miss.status, "missing")
+        self.assertIn("signal v(gone) is not in", miss.message)
+
 
 class ComputeTest(unittest.TestCase):
     @classmethod
@@ -672,6 +712,61 @@ class UnitsTitlesSpecs(unittest.TestCase):
         self.assertEqual((s["at"], s["at_unit"]), (0.6, "V"))
         tab.sweep_unit, tab.sweep_name = "", "TEMP"
         self.assertEqual(C.table_sweep_unit(tab), "°C")
+
+
+class HarmonicKindsTest(unittest.TestCase):
+    """The SN spectrum (kind snf, postfile 'Shooting Newton, spectrum (SNFD)') among the harmonic kinds; the index
+    columns n<k> f<k> as table facts (compute.harmonic_tones / harmonic_summary)."""
+
+    def test_titles_and_kind_lists(self):
+        self.assertEqual(M.graph_title("snf"), "SN spectrum")
+        self.assertEqual(M.graph_title("snf#1"), "SN spectrum #1")
+        self.assertIn("snf", M.STEM_KINDS)
+        self.assertIn("snf", M.HARMONIC_KINDS)
+        self.assertNotIn("snf", M.RECON_KINDS)
+        self.assertEqual(set(M.RECON_KINDS), {"hb", "hbosc", "hbac"})
+        from hspicetool.results.postfile import _SUFFIX
+        self.assertEqual(_SUFFIX["snf"][:2], ("snf", "Shooting Newton, spectrum (SNFD)"))
+
+    def test_index_column_predicate(self):
+        from hspicetool.results import is_index_column
+        self.assertEqual([is_index_column(n) for n in ("n0", "F0", " f12 ", "f0x", "v(f0)", "nf", "hertz")],
+                         [True, True, True, False, False, False, False])
+        snf = ResultTable.from_arrays("snf", "HERTZ", "Hz", np.arange(3.0), {"v(out)": np.ones(3) + 0j,
+                                                                              "n0": np.arange(3.0), "f0": np.ones(3)})
+        tr = ResultTable.from_arrays("tran", "TIME", "s", np.arange(3.0), {"f0": np.ones(3)})
+        self.assertEqual([C.harmonic_index_column(snf, n) for n in snf.names], [False, True, True])
+        self.assertFalse(C.harmonic_index_column(tr, "f0"))
+        self.assertEqual(evaluate("f0 * 2", table_resolver(snf, 0)).y.tolist(), [2.0, 2.0, 2.0])
+
+    def test_tones_and_summary(self):
+        x = np.array([0.0, 1e9, 1.1e9, 2e9, 2.1e9])
+        cols = {"v(out)": np.ones(5) + 0j, "n0": np.array([0, 1, 0, 2, 1.0]), "f0": np.full(5, 1e9),
+                "n1": np.array([0, 0, 1, 0, 1.0]), "f1": np.full(5, 1.1e9)}
+        hb = ResultTable.from_arrays("hb#1", "HERTZ", "Hz", x, cols)
+        unknown = C.harmonic_tones(hb)                                # not in memory yet, load=False: nan
+        self.assertEqual([k for k, _, _ in unknown], [0, 1])
+        self.assertTrue(all(np.isnan(f[0]) and np.isnan(n[0]) for _, f, n in unknown))
+        self.assertIsNone(C.harmonic_summary(hb))
+        tones = C.harmonic_tones(hb, load=True)
+        self.assertEqual([(k, f, n) for k, f, n in tones], [(0, [1e9], [2.0]), (1, [1.1e9], [1.0])])
+        text, tip = C.harmonic_summary(hb)                            # the block is in memory now
+        self.assertEqual(text, "f0 = 1 GHz, f1 = 1.1 GHz")
+        self.assertEqual(tip.split("\n")[:2], ["f0 = 1 GHz, highest harmonic index n0 = 2",
+                                               "f1 = 1.1 GHz, highest harmonic index n1 = 1"])
+        self.assertIn("further tones", tip)
+        self.assertEqual(C.harmonic_f0(hb), [1e9])
+        # swept: f0 differs per member -> a range in the tooltip, no single value in the text
+        blocks = [(np.arange(4) * f, {"v(out)": np.ones(4) + 0j, "n0": np.arange(4.0), "f0": np.full(4, f)})
+                  for f in (0.99e9, 1e9, 1.01e9)]
+        sw = ResultTable.from_arrays("snf", "HERTZ", "Hz", None, None, sweep_name="vdd", sweep_values=[1.0, 1.1, 1.2],
+                                     blocks=blocks)
+        text, tip = C.harmonic_summary(sw, load=True)
+        self.assertEqual(text, "")
+        self.assertTrue(tip.startswith("f0 per member: 990 MHz … 1.01 GHz (over all 3 members), highest harmonic "
+                                       "index n0 = 3"), tip)
+        self.assertIsNone(C.harmonic_tones(ResultTable.from_arrays("ac", "HERTZ", "Hz", x, cols)))   # other kind
+        self.assertIsNone(C.harmonic_f0(ResultTable.from_arrays("snf", "HERTZ", "Hz", x, {"v(out)": x + 0j})))
 
 
 if __name__ == "__main__":

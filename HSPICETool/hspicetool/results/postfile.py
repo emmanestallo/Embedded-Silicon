@@ -68,6 +68,22 @@ report and description of the 27 C osc_pn.pn0, values checked by the orchestrato
       lengths, same width), the end marker `1.0000000e+30` alone on the last line. NOT observed in this format:
       positive y values, three-digit exponents, a swept .pn#; the names of methods 1 and 2 (the pattern
       `<letters, digits, _>_l(f)` is the tool's assumption) and of phnoise(element).
+Observed on the engineer's server (2026-12-14, the installed HSPICE, header copyright year 2021; engineer's description
+of a .snf0, names below with a generic node name):
+  O8  .SNOSC with an SNFD voltage probe and an SNFD frequency probe, POST=2, POST_VERSION=9601 in this file. Header
+      lines of 80 characters; the count fields are FIVE 4-digit fields `0005 0000 0000 0000 9601` (four counts, then
+      the post version; C1), field 1 counts all five names as the .hb0 of O7 does; a line of five integer type codes,
+      then `HERTZ par(hertz) v(out) n0 f0`, `$&%#`. Data: 11-character numbers (`1.00000e+09`, `-2.1037e-01`), seven
+      values per row: HERTZ (real, k*f0 for k = 0 .. N), par(hertz) as TWO values (a complex pair; 0.0 in every row
+      of the observed file), v(out) complex (two values), n0 real (the harmonic index k), f0 real (the oscillation
+      frequency, the same in every row); one table (88 rows in the observed file), no sweep, end marker
+      `1.00000e+30`. The name rule (A3: par( one real column) does not explain this table; the count rule (C4) does
+      and is used ('width_rule' 'counts', with a warning naming par(hertz)). The same file without the frequency
+      probe (`HERTZ v(out) n0 f0`, counts 0004) reads under both rules alike. The deck gives no hint for the RF
+      kinds (collect.hints_from_deck reads .TRAN .AC .DC only), so the table carries the same "layout inferred"
+      warning as the .hb0 of O7. NOT observed: .SN without an oscillator (driven SN),
+      a parameter sweep (several tables), more than one tone (n1 f1 ...), the SNFD probe of a current, three-digit
+      exponents in this format, POST_VERSION=2001 for this file (expected: six count fields as in O6/O7).
 Still not observed: `VOLTS`-like names for current-source or parameter DC sweeps; the other HSPICE RF files
 (A8); .printpn0; Monte Carlo files.
 What this module adds (the tool's own inference -- to be confirmed on a real run):
@@ -112,7 +128,9 @@ Header count fields (C1-C4, from the engineer's description of the files of O4 a
   C1  a header that starts with 24 digits is read as six 4-digit fields: (1) the independent variable and the
       plain node voltages/currents, (2) the typed and scalar outputs, (3) sweep parameters, two fields seen as
       0000, post version (`info["header_counts"]`, None without them; its keys 'independent' and 'probes' hold
-      fields 1 and 2 under their first, narrower names);
+      fields 1 and 2 under their first, narrower names); a header whose fifth 4-digit field is 9007 or 9601 is read
+      as five fields: (1)-(3) as above, one field seen as 0000, post version (POST_VERSION=9601, O8; the 9007 form
+      is not observed). 'fields' lists them as read, 'post_version' is the last;
   C2  the counts are used only when fields 1 + 2 + 3 equal the number of header names (tokens after the last
       integer token) of the tokenisation in use;
   C3  they are a preference, never a reason to reject: when several layouts fit (no deck hint, or the B2 tie),
@@ -122,7 +140,8 @@ Header count fields (C1-C4, from the engineer's description of the files of O4 a
       layout for the candidate the counts describe (x the first name, the third field as sweep count) are the
       widths taken from the counts: the field-1 signals complex, the next field-2 signals real (O6, seen on two
       .ac0 files), except the harmonic-index and tone-frequency columns n<k> f<k>, which stay one real column
-      (the .hb0 counts every name in field 1, O7). info['width_rule'] says which rule gave the widths ('names' or 'counts') and info['widths']
+      (the .hb0 and the .snf0 count every name in field 1, O7, O8; the .snf0's par(hertz) is complex by this rule,
+      as observed). info['width_rule'] says which rule gave the widths ('names' or 'counts') and info['widths']
       {signal: (columns used, name rule, count rule or None)}; a warning names the signals whose width differs.
       When both rules fit and disagree, the name rule is kept and a warning says so. Time-domain files: one
       column per signal, the counts are not used for widths.
@@ -162,13 +181,17 @@ Which layout applies (independent-variable column and number of leading sweep va
   values of every table). The table keeps the x name as written in the file (`VOLTS`).
 
 Table facts in `info` besides the layout: tokenisation ('plain'/'joined'), header_fixed_record,
-header_record_length (None unless fixed-record), terminator_cut, joined_names, header_counts (C1).
+header_record_length (None unless fixed-record), terminator_cut, joined_names, header_counts (C1), index_values
+(the first-row value of every n<k> f<k> column per sweep member, from the values read at open; f0 of an .HBOSC or
+.SNOSC file is the oscillation frequency), index_max (the largest value of those columns per member, None unless
+the values read at open hold the whole member: the highest harmonic index for n<k>).
 
 Name normalisation for lookup (the stored names stay as in the file):
   N1  case and whitespace are ignored (dataset.canonical_name): `V( OUT )` finds `v(out`;
   N2  a missing closing parenthesis is restored: `v(out` is also found as `v(out)`;
   N3  `onoise(mag` / `onoise(m` (and inoise) are also found as `onoise`, unless a plain one exists;
-  N4  a name that occurs twice in one file is stored as `name#2`, `name#3`, ... (warning);
+  N4  a name that occurs twice in one file is stored as `name#2`, `name#3`, ... (warning); `v(out#2` is also found
+      as `v(out)#2`, the form the viewer shows (dataset.display_name, a rule of every ResultTable);
   N5  a typed scalar / .LIN name is also found by its full canonical spellings: `gamma_op(mag` as gamma_opt(mag)
       or gamma_opt(m), `k_stabil(mag` as k_stability_factor(m), `nfmin(db` as nfmin(db); a plain request
       (nfmin, k_stability_factor) finds the stored typed name only when it is the one stored form of its base
@@ -189,7 +212,8 @@ from .dataset import WaveError, ResultTable, canonical_name, is_phase_noise_lf
 from .linparams import REAL_AC_NAMES, REAL_LIN_NAMES, parse_name, typed_aliases
 
 __all__ = ["ResultError", "PostTable", "open_post", "is_post_file", "kind_from_suffix", "split_suffix",
-           "suffix_label", "default_xname", "WAVE_SUFFIXES", "unit_of", "lookup_aliases", "parse_number", "TERMINATOR"]
+           "suffix_label", "default_xname", "WAVE_SUFFIXES", "unit_of", "lookup_aliases", "parse_number", "TERMINATOR",
+           "is_index_column"]
 
 TERMINATOR = b"$&%#"
 _END_MIN = 1e29                      # R4: a value above this ends a table
@@ -301,12 +325,16 @@ def unit_of(name, kind=None):
     otherwise ''. In .ac# files (kind 'ac', where .LIN writes) nf is the .LIN noise factor, a power ratio:
     no unit; the .LIN outputs (nfmin, g_as, rn, gamma_opt, ...) are left unit-less as well. Typed scalar / .LIN
     names (A3, O4: nfmin(db, s21(db, gamma_op(phase ...): `(db` -> dB, phase -> deg or rad, group delay -> s;
-    the magnitude/real/imaginary forms keep the unit of the plain name (none for the .LIN outputs)."""
+    the magnitude/real/imaginary forms keep the unit of the plain name (none for the .LIN outputs). The tone-frequency
+    columns f<k> of a frequency-domain file (or without a kind) Hz, the harmonic indices n<k> none (O7, O8); par(...)
+    none (its unit depends on the expression)."""
     n = canonical_name(name)
     if n == "time":
         return "s"
     if n == "hertz":
         return "Hz"
+    if _INDEX_COLUMN.match(n):
+        return "Hz" if n[0] == "f" and (kind is None or kind in _FREQ_KINDS) else ""
     if n == "volts":                                     # x of a .DC voltage-source sweep (observed 2026-12-12)
         return "V"
     if n.startswith(("onoise", "inoise")):
@@ -350,6 +378,13 @@ def lookup_aliases(name):
         if k not in out:
             out.append(k)
     return out
+
+
+def is_index_column(name):
+    """True for a harmonic-index / tone-frequency column name n<k> f<k> (n0 f0 n1 f1 ... of the .hb# .ev# .snf#
+    layouts, O7 O8, RF guide p.274), case and whitespace ignored. The name alone decides: a consumer applies it only
+    to tables of the harmonic kinds (a node voltage is never written as a bare f0)."""
+    return _INDEX_COLUMN.match(canonical_name(name)) is not None
 
 
 def _ac_width(name):
@@ -553,11 +588,13 @@ def _find_terminator(buf):
 
 
 _COUNTS = re.compile(r"^\s*(\d{4})(\d{4})(\d{4})(\d{4})(\d{4})(\d{4})")
+_COUNTS_OLD = re.compile(r"^\s*(\d{4})(\d{4})(\d{4})(\d{4})(9007|9601)")     # POST_VERSION 9007/9601 header (O8)
 
 
 def _header_counts(text):
-    """C1: the six 4-digit fields at the start of the header (24 digits without separators), as ints, or None."""
-    m = _COUNTS.match(text)
+    """C1: the 4-digit fields at the start of the header, as ints, or None: five fields (four counts and the post
+    version) when the fifth field is 9007 or 9601 (O8), otherwise six fields (24 digits without separators)."""
+    m = _COUNTS_OLD.match(text) or _COUNTS.match(text)
     return tuple(int(g) for g in m.groups()) if m else None
 
 
@@ -1233,7 +1270,7 @@ def _make_table(rd, kind, lay, xname, heads):
     if spans and not spans[-1].complete:
         warnings.append("the last table has no end marker (simulation still running or aborted): only its "
                         "complete rows are shown")
-    blocks, sweep_values = [], []
+    blocks, sweep_values, member_spans = [], [], []
     loader = _Loader(rd, lay, layout, warnings)
     if lay.flat:
         size = spans[0].v1 - spans[0].v0
@@ -1250,6 +1287,7 @@ def _make_table(rd, kind, lay, xname, heads):
                 warnings.append("the incomplete last table holds no complete row and is left out")
                 continue
             blocks.append(_bind(loader.load, j))
+            member_spans.append(j)
             if lay.n_sweep:
                 h = heads[j] if j < len(heads) else np.zeros(0)
                 vals = [float(h[i]) if i < h.size else float("nan") for i in range(lay.n_sweep)]
@@ -1272,6 +1310,8 @@ def _make_table(rd, kind, lay, xname, heads):
         "width_rule": lay.width_rule,
         "widths": OrderedDict((st, (w, nw, cw)) for st, w, nw, cw in zip(
             stored, lay.widths, lay.name_widths or lay.widths, lay.count_widths or [None] * len(stored))),
+        "index_values": _index_values(lay, layout, heads, member_spans, freq),
+        "index_max": _index_values(lay, layout, heads, member_spans, freq, spans),
     }
     tab = PostTable(kind, xname, unit_of(xname), stored, units, sweep_name, sweep_values, blocks,
                     aliases=aliases, warnings=warnings, info=info)
@@ -1279,12 +1319,42 @@ def _make_table(rd, kind, lay, xname, heads):
     return tab
 
 
+def _index_values(lay, layout, heads, member_spans, freq, spans=None):
+    """For the harmonic-index / tone-frequency columns n<k> f<k> of a frequency-domain table (f0 of an .HBOSC /
+    .SNOSC file: the oscillation frequency, O7, O8): {stored name: [one value per sweep member, None where the values
+    read at open do not reach it]}. Without `spans` the value of the first row (info['index_values']); with `spans`
+    the largest value of the column (info['index_max'], the highest harmonic index for n<k>), known only when the
+    values read at open hold the whole member. Taken from the table heads already read at open: no extra file
+    access, O(values read at open)."""
+    out = OrderedDict()
+    if not freq or lay.flat:
+        return out
+    for name, c0, cplx in layout:
+        if cplx or not is_index_column(name):
+            continue
+        vals = []
+        for j in member_spans:
+            h = heads[j] if j < len(heads) else np.zeros(0)
+            k = lay.n_sweep + c0
+            if spans is None:
+                vals.append(float(h[k]) if lay.n_sweep + lay.ncols <= h.size else None)
+                continue
+            sp = spans[j]
+            col = h[k::lay.ncols][:max(0, (h.size - lay.n_sweep) // lay.ncols)]
+            col = col[np.isfinite(col)]
+            whole = sp.complete and h.size == sp.v1 - sp.v0
+            vals.append(float(col.max()) if whole and col.size else None)
+        out[name] = vals
+    return out
+
+
 def _counts_info(rd):
-    """info['header_counts'] (C1-C2): None without the 24 digits, else the fields and whether they fit the names."""
+    """info['header_counts'] (C1-C2): None without the count fields, else the fields (five or six, the post version
+    last) and whether they fit the names."""
     c = getattr(rd, "header_counts", None)
     if c is None:
         return None
-    return {"independent": c[0], "probes": c[1], "sweeps": c[2], "post_version": c[5], "fields": list(c),
+    return {"independent": c[0], "probes": c[1], "sweeps": c[2], "post_version": c[-1], "fields": list(c),
             "names": len(rd.tokens) - rd.first_name, "matches_names": _count_sweeps(c, rd.tok) is not None}
 
 

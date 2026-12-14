@@ -1,5 +1,5 @@
 """
-runpanel.py -- run bar, run table, log, deck preview dialog, text dialog, problems dialog.
+runpanel.py -- run bar, run table, log window, deck preview dialog, text dialog, problems dialog.
 
 The run table shows one row per run: label, status (queued / running / ok / failed / cancelled /
 not started, as text and colour), elapsed time, errors, warnings and the first error line.
@@ -7,6 +7,11 @@ The deck dialog shows the deck text of the chosen run as deck.build_deck(...) ma
 the text is reproducible; deck.deck_preview: every deck part one after another, each under a comment
 header naming its file, when the run has several), its rewrite report and its problems. The run table has
 one row per simulator job (one per deck part of a run).
+
+The log (simulator output and every message of the setup window) is not part of the run panel: it lives in its
+own top-level LogWindow, which the setup window opens when simulations start (MainWindow.show_log). On its first
+show in a session it takes the size of the setup window and sits beside it (place_beside); afterwards it keeps
+the size and position the user gives it, also across close and reopen. Closing it only hides it.
 """
 import time
 
@@ -17,13 +22,15 @@ from .widgets import LogView, Section, button, combo, hint, make_table, text_ite
 
 Qt = QtCore.Qt
 
-__all__ = ["RunPanel", "DeckDialog", "TextDialog", "ProblemsDialog", "STATUS_COLOR"]
+__all__ = ["RunPanel", "LogWindow", "place_beside", "DeckDialog", "TextDialog", "ProblemsDialog",
+           "STATUS_COLOR"]
 
 # status -> theme colour token
 STATUS_COLOR = {"queued": "dimFG", "running": "info", "ok": "success", "failed": "error", "cancelled": "warning",
                 "not_started": "error", "writing": "dimFG"}
 STATUS_TEXT = {"not_started": "not started"}
 COLS = ("Run", "Status", "Elapsed", "Errors", "Warnings", "First error")
+LOG_OFFSET = 40                    # px from the setup window's top-left when the log window does not fit beside it
 
 
 def _fmt_elapsed(s):
@@ -42,7 +49,7 @@ def _fmt_elapsed(s):
 
 
 class RunPanel(QtWidgets.QWidget):
-    """Bar (Run, Stop, Deck…, Waveforms, Output folder, open-on-finish) + run table + log."""
+    """Bar (Run, Stop, Deck…, Waveforms, Output folder, Log, open-on-finish) + run table (the log is a LogWindow)."""
     rowActivated = QtCore.Signal(str)
     contextAction = QtCore.Signal(str, str)        # action ('folder' | 'deck' | 'rerun' | 'lis'), label
 
@@ -62,8 +69,10 @@ class RunPanel(QtWidgets.QWidget):
         self.deck_btn = button("Deck…", tip="Show the deck of a run (Ctrl+D)")
         self.wave_btn = button("Waveforms", tip="Open the waveform viewer on output/ (Ctrl+W)")
         self.folder_btn = button("Output folder", tip="Open <netlist dir>/output")
+        self.log_btn = button("Log", tip="Show the log window: simulator output and messages of the tool (it also "
+                                         "opens when simulations start)")
         self.open_after = QtWidgets.QCheckBox("Open waveforms when the run finishes")
-        for w in (self.run_btn, self.stop_btn, self.deck_btn, self.wave_btn, self.folder_btn):
+        for w in (self.run_btn, self.stop_btn, self.deck_btn, self.wave_btn, self.folder_btn, self.log_btn):
             bar.addWidget(w)
         bar.addWidget(self.open_after)
         bar.addStretch(1)
@@ -81,32 +90,20 @@ class RunPanel(QtWidgets.QWidget):
         self.summary = QtWidgets.QLabel("")
         self.table_section.add_header_widget(self.summary)
         lay.addWidget(self.table_section, 1)
-
-        self.log = LogView()
-        self.log.setMinimumHeight(60)
-        self.log_section = Section("Log", self.log, expanded=False)
-        self.clear_btn = QtWidgets.QToolButton()
-        self.clear_btn.setText("Clear")
-        self.clear_btn.clicked.connect(self.log.clear)
-        self.log_section.extra.addStretch(1)
-        self.log_section.add_header_widget(self.clear_btn)
-        lay.addWidget(self.log_section, 1)
         self._lay = lay
         lay.addStretch(0)
-        for sec in (self.table_section, self.log_section):
-            sec.toggled.connect(lambda _on: self._stretch())
+        self.table_section.toggled.connect(lambda _on: self._stretch())
         self._stretch()
         self._tick = QtCore.QTimer(self)
         self._tick.setInterval(1000)
         self._tick.timeout.connect(self.update_elapsed)
 
     def _stretch(self):
-        """Only open sections take the free height, so a closed one sits right under the one above."""
+        """The open run table takes the free height; closed, the stretch below keeps its header under the bar."""
         lay = self._lay
-        t, g = self.table_section.expanded(), self.log_section.expanded()
+        t = self.table_section.expanded()
         lay.setStretchFactor(self.table_section, 1 if t else 0)
-        lay.setStretchFactor(self.log_section, 1 if g else 0)
-        lay.setStretch(lay.count() - 1, 0 if (t or g) else 1)
+        lay.setStretch(lay.count() - 1, 0 if t else 1)
 
     # ---- table
     def label_of(self, row):
@@ -191,6 +188,89 @@ class RunPanel(QtWidgets.QWidget):
             a.triggered.connect(lambda _c=False, k=key: self.contextAction.emit(k, label))
         from .widgets import exec_
         exec_(m, self.table.viewport().mapToGlobal(pos))
+
+
+def _clamp(v, lo, hi):
+    """v limited to lo..hi; lo wins when the range is empty (a window larger than the screen keeps its left edge)."""
+    return max(lo, min(v, hi))
+
+
+def place_beside(anchor, size, avail, offset=LOG_OFFSET):
+    """Top-left (x, y) of a window frame of size (w, h) next to the frame anchor (x, y, w, h) on the available
+    screen area avail (x, y, w, h): right of the anchor when it fits, else left of it, else offset by `offset` px
+    from the anchor's top-left; always moved onto avail as far as the size allows. Pure arithmetic, O(1)."""
+    ax, ay, aw, ah = anchor
+    w, h = size
+    vx, vy, vw, vh = avail
+    y = _clamp(ay, vy, vy + vh - h)
+    if ax + aw + w <= vx + vw:
+        return ax + aw, y
+    if ax - w >= vx:
+        return ax - w, y
+    return _clamp(ax + offset, vx, vx + vw - w), _clamp(ay + offset, vy, vy + vh - h)
+
+
+class LogWindow(QtWidgets.QWidget):
+    """The log of the setup window in its own top-level window: one LogView (capped at LOG_MAX_LINES lines) and
+    a Clear button.
+
+    No Qt parent and not transient for the setup window, so the window manager treats it as an independent
+    window. It shows without taking the keyboard focus (WA_ShowWithoutActivating): the setup window's
+    shortcuts keep working while it opens. Closing it only hides it; the text is kept and lines keep arriving
+    while it is hidden. The geometry is saved on every hide and restored on the next show (this session only).
+    The colours come from the application style sheet (theme.apply), as for every other window."""
+
+    def __init__(self, title):
+        super(LogWindow, self).__init__(None)
+        self.setWindowTitle(title)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._geometry = None              # saveGeometry() of the last hide; None until the first show
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+        self.view = LogView()
+        lay.addWidget(self.view, 1)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(hint("Simulator output and messages of the setup window, newest at the bottom; the oldest "
+                           "lines drop out after %d lines." % self.view.maximumBlockCount()), 1)
+        self.clear_btn = button("Clear", self.view.clear, tip="Empty the log")
+        row.addWidget(self.clear_btn)
+        lay.addLayout(row)
+
+    def present(self, anchor, activate=False):
+        """Hidden: show it (first time with the size of `anchor` and beside it, later where the user left it);
+        minimized: restore it; visible: raise it. Only activate=True (an explicit user action) gives it the focus."""
+        if not self.isVisible():
+            if self._geometry is None:
+                self._place_first(anchor)
+            else:
+                self.restoreGeometry(self._geometry)
+            self.show()
+        elif self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.show()
+        self.raise_()
+        if activate:
+            self.activateWindow()
+
+    def _place_first(self, anchor):
+        """Size of the anchor window now; frame placed by place_beside on the anchor's screen. The log window's
+        frame is assumed to be as thick as the anchor's (same window manager decorations)."""
+        self.resize(anchor.size())
+        fg = anchor.frameGeometry()
+        fw, fh = fg.width() - anchor.width(), fg.height() - anchor.height()
+        screen = QtGui.QGuiApplication.screenAt(fg.center()) or QtGui.QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        av = screen.availableGeometry()
+        x, y = place_beside((fg.x(), fg.y(), fg.width(), fg.height()), (anchor.width() + fw, anchor.height() + fh),
+                            (av.x(), av.y(), av.width(), av.height()))
+        self.move(x, y)                    # move() places the frame of a top-level window
+
+    def hideEvent(self, ev):
+        if not ev.spontaneous():           # close or hide(); not a minimize by the window manager
+            self._geometry = self.saveGeometry()
+        super(LogWindow, self).hideEvent(ev)
 
 
 class TextDialog(QtWidgets.QDialog):

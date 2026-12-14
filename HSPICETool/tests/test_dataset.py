@@ -142,6 +142,54 @@ class PhaseNoiseLookupTest(unittest.TestCase):
                       str(cm.exception))
 
 
+class DisplayNameTest(unittest.TestCase):
+    """display_name: HSPICE writes `v(op` (no closing parenthesis); the viewer shows `v(op)`. A table finds every
+    stored name by its display form, so the shown name works as a lookup key and in expressions."""
+
+    CASES = [("v(op", "v(op)"), ("i(vdd", "i(vdd)"), ("nlp_l(f", "nlp_l(f)"), ("nfmin(db", "nfmin(db)"),
+             ("v(out#2", "v(out)#2"), ("i(x1.m3#13", "i(x1.m3)#13"), ("par(v(a", "par(v(a))"),
+             ("par(v(a)", "par(v(a))"), ("V( Out", "V( Out)"), ("v(out)", "v(out)"), ("v(out)#2", "v(out)#2"),
+             ("time", "time"), ("hertz", "hertz"), ("nlp_l(f)", "nlp_l(f)"), ("onoise", "onoise"),
+             ("x#2", "x#2"), ("i(vdd#branch", "i(vdd#branch)"), ("v(a,b", "v(a,b)"), ("", "")]
+
+    def test_cases(self):
+        from hspicetool.results.dataset import display_name
+        for stored, shown in self.CASES:
+            self.assertEqual(display_name(stored), shown, stored)
+
+    def test_idempotent_and_reexported(self):
+        from hspicetool.results import display_name as reexported
+        from hspicetool.results.dataset import display_name
+        self.assertIs(reexported, display_name)
+        for stored, _ in self.CASES:
+            once = display_name(stored)
+            self.assertEqual(display_name(once), once, stored)
+
+    def test_table_finds_the_display_form(self):
+        from hspicetool.results.dataset import display_name
+        names = ["v(op", "v(op#2", "par(v(a", "nlp_l(f", "i(vdd", "time2"]
+        cols = dict((n, np.arange(3.0) + k) for k, n in enumerate(names))
+        t = ResultTable.from_arrays("tran", "time", "s", np.arange(3.0), cols, names=names)
+        self.assertEqual(t.names, names)                              # stored names unchanged
+        for n in names:
+            self.assertEqual(t.resolve(display_name(n)), n, n)
+            self.assertEqual(t.resolve(display_name(n).upper()), n, n)
+            np.testing.assert_array_equal(t.wave(display_name(n)).y, cols[n])
+            self.assertEqual(t.wave(display_name(n)).name, n)         # the stored name stays the waveform's name
+        both = ResultTable.from_arrays("tran", "time", "s", [0, 1], {"v(a": [1, 1], "v(a)": [2, 2]},
+                                       names=["v(a", "v(a)"])
+        self.assertEqual(both.resolve("v(a)"), "v(a)")                # a stored name wins over a display form
+        self.assertEqual(both.resolve("v(a"), "v(a")
+
+    def test_expression_with_the_display_form(self):
+        from hspicetool.wavemath import evaluate, table_resolver
+        y = np.array([0.1, 0.5, 0.2])
+        t = ResultTable.from_arrays("tran", "time", "s", [0.0, 1.0, 2.0], {"v(op": y, "v(op#2": 2 * y})
+        np.testing.assert_array_equal(evaluate("v(op)", table_resolver(t)).y, y)
+        np.testing.assert_array_equal(evaluate("2*v(op) - 'v(op)#2'", table_resolver(t)).y, 0 * y)
+        self.assertAlmostEqual(evaluate("ymax(v(op))", table_resolver(t)), 0.5)
+
+
 class DatasetTest(unittest.TestCase):
     def test_table(self):
         t1 = ResultTable.from_arrays("tran", "time", "s", [0, 1], {"a": [0, 1]})

@@ -1016,6 +1016,279 @@ class PerformanceTest(ViewerTestBase):
         self.assertLess(med, 0.05)
 
 
+class OpenNamesGuiTest(ViewerTestBase):
+    """HSPICE writes names without the closing parenthesis (`v(op`); the reader stores them so. The viewer shows
+    `v(op)` everywhere (browser, trace label, trace table, chips, titles, inserted calculator text), while
+    Trace.source, the saved state and the lookups keep the stored form."""
+
+    NAMES = ["v(op", "v(on", "i(vdd", "v(x1.n5", "v(in", "v(op"]       # the second v(op is stored as v(op#2
+
+    def setUp(self):
+        super(OpenNamesGuiTest, self).setUp()
+        from hspicetool.results import synth
+        from hspicetool.results.dataset import Dataset
+        from hspicetool.results.postfile import open_post
+        self._td = tempfile.TemporaryDirectory(prefix="open_names_gui_")
+        t = np.linspace(0.0, 1e-7, 201)
+        self.cols = {"v(op": 0.4 + 0.3 * np.sin(TWO_PI * 2e7 * t), "v(on": 0.4 - 0.3 * np.sin(TWO_PI * 2e7 * t),
+                     "i(vdd": -1e-3 * (1 + 0.1 * np.sin(TWO_PI * 2e7 * t)), "v(x1.n5": 0.2 + 0 * t, "v(in": t * 1e7}
+        p = os.path.join(self._td.name, "amp.tr0")
+        synth.write_post(p, "TIME", self.NAMES, [((), t, self.cols)])
+        self.tab = open_post(p)[0]
+        self.assertEqual(self.tab.names, ["v(op", "v(on", "i(vdd", "v(x1.n5", "v(in", "v(op#2"])
+        self.win.open_datasets([Dataset("open", p, [self.tab])], "open names")
+        pump()
+
+    def tearDown(self):
+        super(OpenNamesGuiTest, self).tearDown()
+        self._td.cleanup()
+
+    def _plot(self, name):
+        return self.win.plot_signals([{"dataset": "open", "analysis": "tran", "name": name}], "new")[0]
+
+    def test_browser_shows_closed_names(self):
+        b = self.win.browser
+        it = b.find_signal_item("open", "tran", "v(op")                  # found by the stored name (item data)
+        self.assertIsNotNone(it)
+        self.assertEqual(it.text(0), "v(op)   [V]")
+        self.assertTrue(it.toolTip(0).startswith("v(op) in tran of open"), it.toolTip(0))
+        self.assertEqual(it.data(0, 256)["name"], "v(op")
+        self.assertEqual(b.find_signal_item("open", "tran", "v(op#2").text(0), "v(op)#2   [V]")
+        self.assertEqual(b.find_signal_item("open", "tran", "i(vdd").text(0), "i(vdd)   [A]")
+        grp = b.find_signal_item("open", "tran", "v(x1.n5")
+        self.assertEqual((grp.text(0), grp.parent().text(0)), ("v(x1.n5)   [V]", "x1."))     # grouped by instance
+        md = b.tree.mimeData([it, b.find_signal_item("open", "tran", "v(op#2")])
+        self.assertEqual(md.text(), "v(op)\n'v(op)#2'")                  # what a drop types into the calculator
+        self.assertEqual([p["name"] for p in json.loads(bytes(md.data(self.M_MIME())).decode("utf-8"))],
+                         ["v(op", "v(op#2"])
+        self.assertEqual(b.selected_payload(), [])
+        b.filter.setText("v(op)")                                        # the shown spelling filters too
+        b._refilter()
+        shown = sorted(i.data(0, 256)["name"] for i in b._iter_items() if isinstance(i.data(0, 256), dict)
+                       and i.data(0, 256).get("type") == "signal" and not i.isHidden())
+        self.assertEqual(shown, ["v(op", "v(op#2"])
+        b.filter.setText("")
+        b._refilter()
+
+    @staticmethod
+    def M_MIME():
+        from hspicetool.gui.viewer.plotarea import MIME
+        return MIME
+
+    def test_trace_label_table_chip_and_state(self):
+        from hspicetool.gui.viewer.tracetable import C_NAME
+        t = self._plot("v(op")
+        self.assertEqual((t.source, t.label), ("v(op", "v(op)"))
+        pump()
+        v = self.view()
+        self.assertTrue(v.strips[0].chips[t.id].text.startswith("v(op)"), v.strips[0].chips[t.id].text)
+        self.win.table.refresh()
+        row = [r for r in self.win.table._rows if r[1].id == t.id][0][0]
+        self.assertEqual(row.text(C_NAME), "v(op)")
+        self.assertEqual(self.win.result(v.graph, t).status, "ok")
+        st = self.win.state()
+        self.assertEqual(st["graphs"][0]["strips"][0]["traces"][0]["source"], "v(op")
+        self.win.rename_trace(t.id, "out (p")                            # a rename is shown as typed
+        self.win.table.refresh()
+        row = [r for r in self.win.table._rows if r[1].id == t.id][0][0]
+        self.assertEqual(row.text(C_NAME), "out (p")
+        self.assertTrue(self.view().strips[0].chips[t.id].text.startswith("out (p"))
+        self.win.rename_trace(t.id, "")
+        miss = self._plot("v(gone")
+        res = self.win.result(self.win.current_graph(), miss)
+        self.assertEqual(res.status, "missing")
+        self.assertIn("signal v(gone) is not in", res.message)
+
+    def test_state_written_before_the_change_restores(self):
+        old = {"version": 1, "active_graph": 0, "graphs": [
+            {"id": "g1", "kind": "sweep", "title": "Transient", "analysis": "tran", "xkey": "time", "logx": False,
+             "grid": True, "points": False, "xrange": None, "params": {}, "active": 0,
+             "strips": [{"id": "s2", "logy": False, "height": 1.0, "yrange": None, "hcursors": [None, None],
+                         "traces": [{"id": "t3", "dataset": "open", "analysis": "tran", "source": "v(op",
+                                     "kind": "signal", "mode": "db20", "name": None, "visible": True, "slots": [0]},
+                                    {"id": "t4", "dataset": "open", "analysis": "tran", "source": "v(op#2",
+                                     "kind": "signal", "mode": "db20", "name": None, "visible": True,
+                                     "slots": [1]}]}]}]}
+        self.win.restore_state(json.loads(json.dumps(old)))
+        pump()
+        g = self.win.current_graph()
+        ts = g.traces()
+        self.assertEqual([(t.source, t.label) for t in ts], [("v(op", "v(op)"), ("v(op#2", "v(op)#2")])
+        for t in ts:
+            r = self.win.result(g, t)
+            self.assertEqual(r.status, "ok", r.message)
+        np.testing.assert_allclose(self.win.result(g, ts[0]).curves[0].y, self.tab.wave("v(op").y)
+        self.assertEqual([x["source"] for x in self.win.state()["graphs"][0]["strips"][0]["traces"]],
+                         ["v(op", "v(op#2"])
+
+    def test_calculator_inserts_the_closed_form(self):
+        self.win._update_completer()
+        words = self.win._completer_model.stringList()
+        self.assertIn("v(op)", words)
+        self.assertIn("'v(op)#2'", words)
+        self.assertNotIn("v(op", words)
+        b = self.win.browser
+        md = b.tree.mimeData([b.find_signal_item("open", "tran", "v(op")])
+        self.win.calc.setText(md.text() + " - v(on)")                    # dropped text plus typed text
+        self.assertEqual(self.win.evaluate_calc(), "wave")
+        e = self.win.current_graph().traces()[-1]
+        self.assertEqual((e.kind, e.source, e.label), ("expr", "v(op) - v(on)", "v(op) - v(on)"))
+        c = self.win.result(self.win.current_graph(), e).curves[0]
+        np.testing.assert_allclose(c.y, self.tab.wave("v(op").y - self.tab.wave("v(on").y)
+        self.win.calc.setText("v(op)")
+        self.win.evaluate_calc()
+        e = self.win.current_graph().traces()[-1]
+        np.testing.assert_array_equal(self.win.result(self.win.current_graph(), e).curves[0].y,
+                                      self.tab.wave("v(op").y)
+        self.win.calc.setText("'v(op' * 2")                              # an expression is shown as typed
+        self.win.evaluate_calc()
+        self.assertEqual(self.win.current_graph().traces()[-1].label, "'v(op' * 2")
+
+    def test_plot_against_titles_and_export(self):
+        from hspicetool.gui.viewer import dialogs as D
+        t = self._plot("v(op")
+        seen = {}
+
+        class Stub(object):
+            def __init__(self, parent, label, names):
+                seen["label"], seen["names"] = label, list(names)
+
+            def run(self):
+                return {"x": seen["names"][4], "all_runs": False}
+        orig = D.PlotAgainstDialog
+        D.PlotAgainstDialog = Stub
+        try:
+            g = self.win.plot_against(t.id)
+        finally:
+            D.PlotAgainstDialog = orig
+        self.assertEqual(seen["label"], "v(op)")
+        self.assertEqual(seen["names"], ["v(op)", "v(on)", "i(vdd)", "v(x1.n5)", "v(in)", "'v(op)#2'"])
+        xy = g.traces()[0]
+        self.assertEqual((xy.source, xy.x_source, xy.label), ("v(op)", "v(in)", "v(op) vs v(in)"))
+        r = self.win.result(g, xy)
+        self.assertEqual(r.status, "ok", r.message)
+        np.testing.assert_allclose(r.curves[0].x, self.tab.wave("v(in").y)
+        pump()
+        self.assertIn("v(in)", self.view(g).strips[-1].pi.getAxis("bottom").labelText)
+        sg = self.win.add_spectrum(self.M.Trace(dataset="open", analysis="tran", source="v(op"),
+                                   {"window": "hann", "n": 0, "x1": None, "x2": None, "scale": "dBV"})
+        self.assertEqual(sg.title, "Spectrum · v(op)")
+        self.assertEqual(self.win.result(sg, sg.traces()[0]).curves[0].wave.name, "spectrum(v(op))")
+        self.assertEqual(sg.traces()[0].source, "v(op")
+        self.win._show_graph(self.win.session.graphs[0])
+        d = tempfile.mkdtemp(prefix="viewer_open_export_")
+        try:
+            p = self.win.export_csv(os.path.join(d, "t.csv"), window=False)
+            with open(p) as fh:
+                head = fh.readline().strip()
+            self.assertIn("v(op) [V]", head)
+            self.assertNotIn("v(op [V]", head)
+        finally:
+            for f in os.listdir(d):
+                os.remove(os.path.join(d, f))
+            os.rmdir(d)
+
+
+class SnSpectrumGuiTest(ViewerTestBase):
+    """The .snf0 of .SNOSC (postfile O8) in a run directory: read without a skip warning, drawn as harmonic stems
+    with the HB default mode, titled 'SN spectrum'; n0/f0 are table facts (tree item and tooltip), not listed
+    signals, still usable in expressions; f0 is the jitter dialog's default carrier; no time reconstruction."""
+
+    F0 = 1e9
+
+    def setUp(self):
+        super(SnSpectrumGuiTest, self).setUp()
+        from hspicetool.results import synth
+        self._td = tempfile.TemporaryDirectory(prefix="viewer_snf_")
+        self.run = os.path.join(self._td.name, "osc_run")
+        os.makedirs(self.run)
+        k = np.arange(88, dtype=float)
+        self.ph = 0.5 / (1 + k * k) * (np.cos(k) - 1j * np.sin(k))
+        synth.write_snosc_post(os.path.join(self.run, "osc.snf0"), self.F0, self.ph, form="voltage")
+        t = np.linspace(0, 1e-8, 11)
+        synth.write_post(os.path.join(self.run, "osc.tr0"), "TIME", ["f0", "v(a"], [((), t, {"f0": t, "v(a": t})])
+        self.win.open_paths([self.run])
+        self.win.runner.wait(5000)
+        pump()
+
+    def tearDown(self):
+        super(SnSpectrumGuiTest, self).tearDown()
+        self._td.cleanup()
+
+    def _signals(self, analysis):
+        b = self.win.browser
+        b.expand_analysis("osc_run", analysis)
+        return [i.data(0, 256)["name"] for i in b._iter_items() if isinstance(i.data(0, 256), dict)
+                and i.data(0, 256).get("type") == "signal" and i.data(0, 256)["analysis"] == analysis]
+
+    def _analysis_item(self, analysis):
+        for i in self.win.browser._iter_items():
+            d = i.data(0, 256)
+            if isinstance(d, dict) and d.get("type") == "analysis" and d["analysis"] == analysis:
+                return i
+        return None
+
+    def test_load_tree_and_facts(self):
+        self.assertEqual(self.win.ctx.labels(), ["osc_run"])
+        tab = self.win.ctx.table("osc_run", "snf")
+        self.assertIsNotNone(tab, self.win.warnings)
+        self.assertEqual(tab.names, ["v(out)", "n0", "f0"])
+        self.assertFalse([w for w in self.win.warnings if "snf0" in w and ("not readable" in w or "fits" in w)],
+                         self.win.warnings)
+        it = self._analysis_item("snf")
+        self.assertTrue(it.text(0).startswith("SN spectrum"), it.text(0))
+        self.assertIn("f0 = 1 GHz · 87 harmonics", it.text(0))
+        tip = it.toolTip(0)
+        self.assertIn("1 signals against HERTZ", tip)
+        self.assertIn("f0 = 1 GHz, highest harmonic index n0 = 87", tip)
+        self.assertIn("oscillation frequency of .HBOSC / .SNOSC", tip)
+        self.assertIn("index columns not listed as signals (usable in expressions): n0, f0", tip)
+        self.assertEqual(self._signals("snf"), ["v(out)"])               # n0 f0 are not offered as signals
+        self.assertEqual(self._signals("tran"), ["f0", "v(a"])           # a transient signal named f0 still is
+        self.assertEqual(self.win.carrier_of("osc_run"), self.F0)
+
+    def test_stems_mode_status_and_no_reconstruction(self):
+        t = self.win.plot_signals([{"dataset": "osc_run", "analysis": "snf", "name": "v(out)"}], "new")[0]
+        g = self.win.current_graph()
+        self.assertEqual(g.title, "SN spectrum")
+        self.assertTrue(g.params.get("stem"))
+        self.assertFalse(g.logx)
+        self.assertEqual(t.mode, "db20")
+        self.assertEqual(t.mode, self.win._default_mode("hb", "v(out)"))   # the HB spectrum's default
+        self.assertEqual([x.source for x in g.traces()], ["v(out)"])        # nothing else plotted with it
+        pump()
+        items = self.view(g).strips[0].items[t.id]
+        self.assertEqual(len(items), 2, "stem lines + markers")
+        xs, ys = items[0].getData()
+        self.assertEqual(xs.size, 3 * 88)
+        np.testing.assert_array_equal(xs[0::3], np.arange(88) * self.F0)
+        top = 20 * math.log10(abs(self.ph[1]))
+        self.assertAlmostEqual(float(ys[4]), top, delta=1e-3)               # stem top of harmonic 1 in dBV
+        self.assertIn("f0 = 1 GHz", self.win.status_label.text())
+        # no time reconstruction for the SN spectrum (HB peak-phasor convention only)
+        self.assertIsNone(self.win.reconstruct(t.id))
+        self.assertIn(".sn#", self.win.status_label.text())
+        menu = QtWidgets.QMenu()
+        self.win.trace_menu(menu, t.id)
+        texts = [a.text() for a in menu.actions()]
+        self.assertNotIn("Reconstruct Time Waveform", texts)
+        self.assertIn("dB20 (dBV)", texts)
+        self.assertNotIn("Spectrum…", texts)
+        bm = QtWidgets.QMenu()
+        p = {"dataset": "osc_run", "analysis": "snf", "name": "v(out)"}
+        self.win.browser_menu(bm, [p], dict(p, type="signal"))
+        self.assertNotIn("Reconstruct Time Waveform", [a.text() for a in bm.actions()])
+        self.assertIsNone(self.win._recon_payload(p))
+        menu.deleteLater()
+        bm.deleteLater()
+        # the index column stays usable in expressions
+        self.win.calc.setText("f0")
+        self.assertEqual(self.win.evaluate_calc(), "wave")
+        e = self.win.current_graph().traces()[-1]
+        c = self.win.result(self.win.current_graph(), e).curves[0]
+        np.testing.assert_array_equal(c.y, np.full(88, self.F0))
+
+
 @unittest.skipUnless(HAVE_QT, "Qt not available")
 class ZZNoProblemsTest(unittest.TestCase):
     def test_no_qt_warnings_or_tracebacks(self):

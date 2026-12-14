@@ -19,6 +19,7 @@ __all__ = [
     "Field", "AnalysisDef", "Sweep", "Context", "REGISTRY", "get", "defs", "default_values",
     "emit", "validate", "unchecked_report", "analysis_keywords", "PROBE_TEMPLATES",
     "MEASURE_TEMPLATES", "SOURCE_TEMPLATES", "SOURCE_TEMPLATES_NOTE", "rf_notes", "RF_ENGINE", "PROBE_KEYWORDS", "MEASURE_KEYWORDS", "keyword_providers",
+    "HARMONIC_PROBE_KEYWORDS",
     "sweep_tokens", "format_freqsweep", "monte_is_plain", "SWEEP_TYPES", "notes", "number_problem",
     "mode_excluded_fields", "LIN_KEYS", "splits_repeats",
 ]
@@ -1703,6 +1704,10 @@ def rf_notes(entries, probe_exprs=(), netlist=None):
 
 
 PROBE_KEYWORDS, MEASURE_KEYWORDS = keyword_providers()
+# .PROBE keywords of harmonic frequency-domain outputs in the RF grammar TYPE(nodes)[indices], where HERTZ needs a
+# harmonic index [rf p.116-118]: HB, HBOSC (output syntax identical to .HB [rf p.153]) and SNFD (same TYPE list as
+# HB [rf p.135-136]). HBAC, SNAC and ENV are left out: their .PROBE forms are unchecked or say nothing on HERTZ.
+HARMONIC_PROBE_KEYWORDS = ("HB", "HBOSC", "SNFD")
 
 
 # ======================================================================== templates
@@ -1840,7 +1845,9 @@ PROBE_TEMPLATES = {
            ("Source current (time)", "i(vload)", "")],
     "SNFD": [("Harmonic of a node", "v(out)[1]", "Frequency domain of .SN/.SNOSC, same TYPE list as HB; "
               "one index (single tone) [rf p.135-136]."),
-             ("Oscillation frequency", "hertz[1]", ".SNOSC [rf p.160].")],
+             ("Oscillation frequency", "hertz[1]", ".SNOSC [rf p.160]. Not needed for f0: the .snf# holds the columns "
+              "n0 f0 without this probe (observed); a bare hertz is stored as par(hertz) with 0 in every row "
+              "(observed 2026-12-14) (unchecked: whether hertz[1] gives a useful column on the installed version)")],
     "SNTRAN": [("Time-domain waveform of SNAC", "v(out)", "[rf p.198]")],
     "SNNOISE": [("Output noise", "onoise", "As .HBNOISE [rf p.215]."),
                 ("Noise figures", "nf ssnf dsnf", ""),

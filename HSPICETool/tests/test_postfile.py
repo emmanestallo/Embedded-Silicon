@@ -270,6 +270,28 @@ class PostFileTest(unittest.TestCase):
         self.assertEqual(tab.names, ["v(a", "v(a#2"])
         self.assertTrue(any("more than once" in w for w in tab.warnings))
 
+    def test_display_names_are_found(self):
+        """Stored names stay as written (N1-N5); the display form of each (dataset.display_name: `v(op)`,
+        `v(op)#2`) is found by the table's lookup and gives the same column."""
+        from hspicetool.results.dataset import display_name
+        p = self.path("open.tr0")
+        t = np.linspace(0, 1e-9, 7)
+        cols = {"v(op": np.sin(t * 1e9), "i(vdd": -1e-3 * t / t[-1], "par(v(x1.n5": 0.25 + t * 1e8,
+                "nlp_l(f": -100.0 - t * 1e9}
+        names = ["v(op", "i(vdd", "par(v(x1.n5", "nlp_l(f", "v(op"]
+        synth.write_post(p, "TIME", names, [((), t, cols)])
+        tab = open_post(p)[0]
+        stored = ["v(op", "i(vdd", "par(v(x1.n5", "nlp_l(f", "v(op#2"]
+        self.assertEqual(tab.names, stored)
+        self.assertEqual([display_name(n) for n in tab.names],
+                         ["v(op)", "i(vdd)", "par(v(x1.n5))", "nlp_l(f)", "v(op)#2"])
+        for n in stored:
+            d = display_name(n)
+            self.assertEqual(tab.resolve(d), n, d)
+            self.assertEqual(tab.resolve(d.upper()), n, d)
+            np.testing.assert_array_equal(tab.wave(d).y, tab.wave(n).y)
+        np.testing.assert_array_equal(tab.wave("par(v(x1.n5))").y, q(cols["par(v(x1.n5"]))
+
     def test_unknown_suffix_opened_with_its_letters(self):
         p = self.path("rf.hb0")
         f = np.linspace(1e9, 5e9, 5)
@@ -884,6 +906,109 @@ class PostFileTest(unittest.TestCase):
         np.testing.assert_array_equal(tab.wave("n0").y, np.arange(8.0))
         np.testing.assert_allclose(tab.wave("f0").y, 1.5913e6)
         np.testing.assert_allclose(tab.x(0), q(f))
+
+    @staticmethod
+    def snf_phasors(n):
+        k = np.arange(n, dtype=float)
+        return 0.5 / (1 + k * k) * (np.cos(k) - 1j * np.sin(k))
+
+    def test_observed_snf0_layout(self):
+        """O8: the .snf0 of .SNOSC with an SNFD voltage and an SNFD frequency probe (five count fields 0005 0000 0000
+        0000 9601, par(hertz) a complex pair, 11-character numbers) reads for 88, 12, 13 and 1 rows: x = k*f0, the
+        count rule gives the widths, values as written. 616 values do not divide by the name rule's 6 columns; 84
+        do, but then x is not monotonic; with 1 row the name rule fits only with 3 sweep values."""
+        f0 = 1e9
+        for n in (88, 12, 13, 1):
+            p = self.path("osc%d.snf0" % n)
+            ph = self.snf_phasors(n)
+            f = synth.write_snosc_post(p, f0, ph)
+            with open(p) as fh:
+                text = fh.read()
+            self.assertTrue(text.startswith("00050000000000009601"))
+            self.assertEqual(text.split("$&%#", 1)[1].split("\n")[1][:22], "0.00000e+000.00000e+00")
+            for kw in ({}, {"kind": "snf"}):
+                tab = open_post(p, **kw)[0]
+                self.assertEqual((tab.analysis, tab.xname, tab.n_members()), ("snf", "HERTZ", 1), n)
+                self.assertEqual(tab.names, ["par(hertz)", "v(out)", "n0", "f0"])
+                self.assertEqual(tab.info["width_rule"], "counts", (n, tab.warnings))
+                self.assertEqual(dict(tab.info["widths"]), {"par(hertz)": (2, 1, 2), "v(out)": (2, 2, 2),
+                                                            "n0": (1, 1, 1), "f0": (1, 1, 1)})
+                self.assertEqual((tab.info["ncols"], tab.info["n_sweep"]), (7, 0))
+                self.assertEqual(tab.info["complex"], ["par(hertz)", "v(out)"])
+                self.assertEqual(tab.info["header_counts"]["fields"], [5, 0, 0, 0, 9601])
+                self.assertEqual(tab.info["header_counts"]["post_version"], 9601)
+                self.assertTrue(tab.info["header_counts"]["matches_names"])
+                self.assertEqual(dict(tab.info["index_values"]), {"n0": [0.0], "f0": [f0]})
+                self.assertEqual(dict(tab.info["index_max"]), {"n0": [float(n - 1)], "f0": [f0]})
+                self.assertEqual(tab.units, {"par(hertz)": "", "v(out)": "V", "n0": "", "f0": "Hz"})
+                warn = [w for w in tab.warnings if "column widths from the header count fields" in w]
+                self.assertEqual(len(warn), 1, tab.warnings)
+                self.assertIn("par(hertz) (names: real, counts: complex)", warn[0])
+                x = tab.x(0)
+                self.assertEqual(x.size, n)
+                np.testing.assert_array_equal(x, f)
+                np.testing.assert_array_equal(x, np.arange(n) * f0)
+                vo = tab.wave("v(out)").y
+                self.assertTrue(np.iscomplexobj(vo))
+                np.testing.assert_array_equal(vo.real, [float(synth.field11(v)) for v in ph.real])
+                np.testing.assert_array_equal(vo.imag, [float(synth.field11(v)) for v in ph.imag])
+                par = tab.wave("par(hertz)").y
+                self.assertTrue(np.iscomplexobj(par))
+                np.testing.assert_array_equal(par, np.zeros(n))
+                np.testing.assert_array_equal(tab.wave("n0").y, np.arange(n, dtype=float))
+                np.testing.assert_array_equal(tab.wave("f0").y, np.full(n, f0))
+
+    def test_observed_snf0_without_frequency_probe(self):
+        """O8: the same .snf0 without the frequency-probe column (counts 0004, HERTZ v(out) n0 f0) reads as before:
+        the name rule, which agrees with the count rule; no count-field warning."""
+        ph = self.snf_phasors(88)
+        p = self.path("osc_v.snf0")
+        f = synth.write_snosc_post(p, 1e9, ph, form="voltage")
+        tab = open_post(p)[0]
+        self.assertEqual((tab.analysis, tab.names), ("snf", ["v(out)", "n0", "f0"]))
+        self.assertEqual(tab.info["width_rule"], "names")
+        self.assertEqual(dict(tab.info["widths"]), {"v(out)": (2, 2, 2), "n0": (1, 1, 1), "f0": (1, 1, 1)})
+        self.assertEqual(tab.info["header_counts"]["fields"], [4, 0, 0, 0, 9601])
+        self.assertFalse([w for w in tab.warnings if "count fields" in w], tab.warnings)
+        self.assertEqual([w for w in tab.warnings if "layout inferred" in w],
+                         ["layout inferred: independent variable 'HERTZ', 0 sweep value(s) per table"])
+        np.testing.assert_array_equal(tab.x(0), f)
+        np.testing.assert_array_equal(tab.wave("v(out)").y.real, [float(synth.field11(v)) for v in ph.real])
+        np.testing.assert_array_equal(tab.wave("f0").y, np.full(88, 1e9))
+        # the identical layout as an .hb0 (O7) gets the same treatment, warning included
+        h = self.path("osc_v.hb0")
+        shutil.copy(p, h)
+        th = open_post(h)[0]
+        self.assertEqual((th.analysis, th.names, th.warnings), ("hb", tab.names, tab.warnings))
+
+    def test_header_counts_post_version_9601(self):
+        """C1 (O8): five count fields when the fifth is 9601 or 9007 give the same C2-C4 behaviour as six fields; 20
+        digits with another fifth field are not count fields."""
+        f = np.arange(1, 12) * 1e3
+        cols = {"v(out)": f * (1 + 0.5j) / 1e3, "myscal": f / 1e4}
+        for counts in ((2, 1, 0, 0, 9601), (2, 1, 0, 0, 9007)):
+            p = self.path("scal5.ac0")
+            synth.write_post(p, "HERTZ", list(cols), [((), f, cols)], counts=counts)
+            tab = open_post(p)[0]
+            self.assertEqual(tab.info["header_counts"]["fields"], list(counts))
+            self.assertEqual(tab.info["header_counts"]["post_version"], counts[-1])
+            self.assertEqual(tab.info["width_rule"], "counts")
+            np.testing.assert_allclose(tab.wave("myscal").y, q(cols["myscal"]))
+        p = self.path("other.ac0")
+        synth.write_post(p, "HERTZ", list(cols), [((), f, cols)], counts=(2, 1, 0, 0, 1234), title=" synthetic")
+        with self.assertRaises(ResultError):                  # no counts read: the name rule alone, nothing fits
+            open_post(p, kind="ac", xname="hertz", n_sweep=0)
+        with self.assertRaises(ValueError):
+            synth.write_post(p, "HERTZ", list(cols), [((), f, cols)], counts=(2, 1, 0, 0))
+
+    def test_index_column_units(self):
+        """unit_of: f<k> Hz in frequency-domain kinds (and without a kind), n<k> none, par(...) none."""
+        self.assertEqual([unit_of("f0", k) for k in ("snf", "hb", "env", None, "tran", "dc")],
+                         ["Hz", "Hz", "Hz", "Hz", "", ""])
+        self.assertEqual([unit_of(n, "snf") for n in ("n0", "N1", "f1", "par(hertz)", "par(hertz")],
+                         ["", "", "Hz", "", ""])
+        self.assertEqual(kind_from_suffix("snf0"), "snf")
+        self.assertEqual(suffix_label(".snf0"), "Shooting Newton, spectrum (SNFD)")
 
     def test_benchmark_40mb(self):
         """~40 MB ASCII .tr0: prints MB/s and peak memory; fails only above 5 s or 400 MB peak RSS."""

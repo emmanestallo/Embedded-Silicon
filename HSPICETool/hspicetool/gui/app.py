@@ -47,7 +47,7 @@ def main(netlist_path, theme_name=None, setup_path=None, restore=False):
     old_hook = sys.excepthook
 
     def hook(tp, val, tb):
-        """An exception in a slot: one line in the status bar, the traceback in the log pane."""
+        """An exception in a slot: one line in the status bar, the traceback in the log window."""
         w = ref()
         try:
             if w is not None:

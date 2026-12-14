@@ -13,9 +13,12 @@ Colour slots: a trace takes the lowest free slot(s) of its graph (slot k: colour
 import copy
 import json
 
+from ...results.dataset import display_name
+
 __all__ = ["Trace", "Strip", "Graph", "Session", "COMPLEX_MODES", "MODE_LABELS", "GRAPH_KINDS", "slot_dash",
-           "analysis_base", "STEM_KINDS", "TIME_KINDS", "NOISE_KINDS", "LOGX_KINDS", "PN_KINDS", "EXTRA_TITLES",
-           "MAX_FAMILY_TRACES", "ZOOM_STEPS", "graph_title", "STATE_VERSION", "state_has_plots"]
+           "analysis_base", "STEM_KINDS", "RECON_KINDS", "HARMONIC_KINDS", "STORED_KINDS", "TIME_KINDS", "NOISE_KINDS",
+           "LOGX_KINDS", "PN_KINDS",
+           "EXTRA_TITLES", "MAX_FAMILY_TRACES", "ZOOM_STEPS", "graph_title", "STATE_VERSION", "state_has_plots"]
 
 STATE_VERSION = 1
 COMPLEX_MODES = ("db20", "mag", "phase", "real", "imag", "gd", "dbm", "db10", "ratio")
@@ -23,6 +26,7 @@ MODE_LABELS = {"db10": "dB10", "ratio": "Ratio", "db20": "dB20", "mag": "Magnitu
                "gd": "Group delay", "dbm": "dBm"}
 GRAPH_KINDS = ("sweep", "xy", "smith", "polar", "histogram", "eye", "spectrum")
 TRACE_KINDS = ("signal", "expr", "measure", "recon", "harmonic")
+STORED_KINDS = ("signal", "recon", "harmonic")   # kinds whose source is a stored signal name (shown by display_name)
 MAX_FAMILY_TRACES = 12           # more members: one bundle curve
 ZOOM_STEPS = 50
 N_COLORS = 8
@@ -32,10 +36,12 @@ _TITLES = {"tran": "Transient", "ac": "AC", "dc": "DC", "noise": "Noise", "spara
            "noiseparam": "Noise parameters", "op": "Operating point", "sp": "S-Parameters", "pz": "Pole-zero",
            "hb": "Harmonic balance", "hbosc": "HB oscillator", "hbac": "HB AC", "hbxf": "HB transfer",
            "hbtran": "HB transient", "sn": "Shooting Newton", "phasenoise": "Phase noise", "hbnoise": "HB noise", "pn": "Phase noise", "snpn": "SN phase noise",
-           "snnoise": "SN noise", "env": "Envelope", "jitter": "Jitter", "snf": "SN noise figure", "snac": "SN AC",
+           "snnoise": "SN noise", "env": "Envelope", "jitter": "Jitter", "snf": "SN spectrum", "snac": "SN AC",
            "snxf": "SN transfer", "xf": "Transfer function", "lin": "LIN S-parameters"}
 EXTRA_TITLES = {}                                  # kind -> label, filled from the result readers when present
-STEM_KINDS = ("hb", "hbosc", "hbac")             # harmonic spectra drawn as stems
+STEM_KINDS = ("hb", "hbosc", "hbac", "snf")      # harmonic spectra drawn as stems (snf: .SN spectrum, SNFD)
+RECON_KINDS = ("hb", "hbosc", "hbac")            # time reconstruction offered (peak-phasor convention of .hb0)
+HARMONIC_KINDS = ("hb", "hbosc", "snf")          # an f0 column is shown as the tone / oscillation frequency
 TIME_KINDS = ("tran", "hbtran", "sn", "jitter", "trannoise")
 PN_KINDS = ("pn", "snpn", "phasenoise", "hbnoise", "snnoise")      # x = offset frequency
 NOISE_KINDS = ("noise",) + PN_KINDS
@@ -84,6 +90,8 @@ class Trace(object):
     kind 'signal': source is a stored signal name; 'expr': a calculator expression; 'measure': a
     scalar expression evaluated per sweep member (x = sweep value) or per run (x = run index) of
     `runs`. x_source (optional) makes an X-Y curve yvsy(source, x_source). members: None = all.
+    A stored name (kinds 'signal', 'recon', 'harmonic') is shown in its display form (`v(op` as `v(op)`,
+    dataset.display_name) but kept as stored in source, key() and to_dict(); expressions are shown as typed.
     """
 
     DEFAULTS = dict(id="", dataset="", analysis="", source="", kind="signal", mode="db20", name=None, visible=True,
@@ -102,17 +110,23 @@ class Trace(object):
 
     # ------------------------------------------------------------------ naming
     @property
+    def shown_source(self):
+        """The source as shown: a stored signal name in its display form, an expression as typed."""
+        return display_name(self.source) if self.kind in STORED_KINDS else self.source
+
+    @property
     def label(self):
-        """Display name: the user's rename, else the source (with the x expression for X-Y)."""
+        """Display name: the user's rename, else the shown source (with the x expression for X-Y)."""
         if self.name:
             return self.name
+        src = self.shown_source
         if self.x_source:
-            return "%s vs %s" % (self.source, self.x_source)
+            return "%s vs %s" % (src, display_name(self.x_source) if self.kind in STORED_KINDS else self.x_source)
         if self.kind == "recon":
-            return "time(%s)" % self.source
+            return "time(%s)" % src
         if self.kind == "harmonic":
-            return "%s [H%s]" % (self.source, self.opts.get("index", "?"))
-        return self.source
+            return "%s [H%s]" % (src, self.opts.get("index", "?"))
+        return src
 
     def key(self):
         """Re-binding key after a reload: (dataset label, analysis, source, x source)."""

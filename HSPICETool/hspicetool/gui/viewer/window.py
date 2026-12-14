@@ -21,7 +21,7 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from ...results.dataset import Waveform, WaveError
+from ...results.dataset import Waveform, WaveError, display_name
 from ...units import parse_eng
 from ...wavemath import FUNCTIONS, GROUPS, evaluate, table_resolver
 from . import compute as C
@@ -30,7 +30,7 @@ from . import style
 from .browser import Browser, COMPLEX_KINDS
 from .loading import Source, TaskRunner, files_signature, BIG_FILE
 from .model import (Session, Trace, MAX_FAMILY_TRACES, MODE_LABELS, analysis_base, graph_title, STEM_KINDS,
-                    NOISE_KINDS, LOGX_KINDS, PN_KINDS, EXTRA_TITLES, state_has_plots)
+                    RECON_KINDS, HARMONIC_KINDS, NOISE_KINDS, LOGX_KINDS, PN_KINDS, EXTRA_TITLES, state_has_plots)
 from .plotarea import GraphView, MIME, eng
 from .special import (SpectrumGraphView, EyeGraphView, SmithView, PolarView, HistogramView, MeasuresView, TextView)
 from .style import E
@@ -931,7 +931,21 @@ class WaveViewer(QtWidgets.QMainWindow):
                 out.append(t)
             self.select_trace(out[-1].id, render=False)
             self._show_graph(g)
+            note = self._f0_note(items[0]["dataset"], analysis)
+            if note:
+                self.status("%s · %s" % (graph_title(analysis), note))
         return out
+
+    def _f0_note(self, dataset, analysis):
+        """'f0 = 1 GHz · 87 harmonics' (compute.harmonic_summary; the first tooltip line when the short text is empty,
+        e.g. 'f0 per member: …') of a harmonic table, '' otherwise."""
+        try:
+            s = C.harmonic_summary(self.ctx.table(dataset, analysis), load=True)
+        except Exception:                     # the note is informative only
+            return ""
+        if s is None:
+            return ""
+        return s[0] or s[1].split("\n")[0]
 
     def drop_signals(self, gview, where, payload):
         try:
@@ -1041,9 +1055,10 @@ class WaveViewer(QtWidgets.QMainWindow):
         self.status("No S-parameter results are loaded.")
 
     def use_as_x(self, p):
-        y, ok = QtWidgets.QInputDialog.getText(self, "X-Y graph", "y signal or expression against %s:" % p["name"])
+        y, ok = QtWidgets.QInputDialog.getText(self, "X-Y graph", "y signal or expression against %s:"
+                                               % display_name(p["name"]))
         if ok and y.strip():
-            return self.xy_plot(p["dataset"], p["analysis"], y.strip(), p["name"])
+            return self.xy_plot(p["dataset"], p["analysis"], y.strip(), C.expression_name(p["name"]))
 
     def xy_plot(self, dataset, analysis, y, x, runs=None):
         title = "X-Y · %s" % x
@@ -1061,12 +1076,18 @@ class WaveViewer(QtWidgets.QMainWindow):
         if t is None:
             return
         tab = self.ctx.table(t.dataset, t.analysis)
-        names = tab.names if tab is not None else []
+        names = [C.expression_name(n) for n in tab.names] if tab is not None else []
         r = D.PlotAgainstDialog(self, t.label, names).run()
         if r is None:
             return
         runs = [lb for lb in self.ctx.runs_with(t.analysis)] if r["all_runs"] else None
-        return self.xy_plot(t.dataset, t.analysis, t.source, r["x"], runs)
+        return self.xy_plot(t.dataset, t.analysis, self._expr_source(t), r["x"], runs)
+
+    @staticmethod
+    def _expr_source(t):
+        """The y expression of an X-Y curve made from trace t: a stored signal name in its expression form
+        (compute.expression_name: `v(op` -> `v(op)`), an expression as typed."""
+        return C.expression_name(t.source) if t.kind == "signal" else t.source
 
     # ---------------------------------------------------------------- spectrum, eye, histogram, HB, jitter
     def _base_trace(self, trace_id=None, payload=None):
@@ -1175,11 +1196,12 @@ class WaveViewer(QtWidgets.QMainWindow):
         return g
 
     def reconstruct(self, trace_id):
-        """Real time waveform over two periods of the lowest non-zero frequency (compute.hb_reconstruct)."""
+        """Real time waveform over two periods of the lowest non-zero frequency (compute.hb_reconstruct); HB kinds only
+        (RECON_KINDS: the peak-phasor convention is verified for .hb0 only)."""
         t = self.session.locate(trace_id)[2]
-        if t is None:
+        if t is None or not self._recon_ok(t.analysis):
             return None
-        title = "HB time · %s" % t.source
+        title = "HB time · %s" % t.shown_source
         g = self.session.find_graph("sweep", title=title) or self.session.add_graph("sweep", t.analysis, title, "time")
         nt = Trace(dataset=t.dataset, analysis=t.analysis, source=t.source, kind="recon", members=t.members,
                    opts={"periods": 2})
@@ -1194,10 +1216,10 @@ class WaveViewer(QtWidgets.QMainWindow):
             return None
         tab = self.ctx.table(bt.dataset, bt.analysis)
         if tab is None or tab.n_members() < 2:
-            self.status("%s is not swept (.HB with a SWEEP)" % bt.source)
+            self.status("%s is not swept (.HB or .SN with a SWEEP)" % bt.shown_source)
             return None
         if index is None:
-            r = D.HarmonicDialog(self, bt.source, list(tab.x(0)), tab.sweep_name).run()
+            r = D.HarmonicDialog(self, bt.shown_source, list(tab.x(0)), tab.sweep_name).run()
             if r is None:
                 return None
             index, mode = r["index"], r["mode"]
@@ -1212,6 +1234,8 @@ class WaveViewer(QtWidgets.QMainWindow):
         return g
 
     def carrier_of(self, dataset):
+        """Default carrier of the jitter dialog: a scalar named in CARRIER_KEYS, else the f0 column of the first
+        harmonic table (HARMONIC_KINDS: the oscillation frequency of .HBOSC / .SNOSC; member 0 when swept)."""
         ds = self.ctx.get(dataset)
         if ds is None:
             return None
@@ -1223,6 +1247,10 @@ class WaveViewer(QtWidgets.QMainWindow):
                     return float(v)
             except (TypeError, ValueError):
                 continue
+        for tab in ds.tables:
+            vals = C.harmonic_f0(tab, load=True) if analysis_base(tab.analysis) in HARMONIC_KINDS else None
+            if vals and np.isfinite(vals[0]) and vals[0] > 0:
+                return float(vals[0])
         return None
 
     def jitter_dialog(self, gview=None):
@@ -1245,8 +1273,8 @@ class WaveViewer(QtWidgets.QMainWindow):
 
     def add_jitter(self, t, f0, f1, f2):
         """Append the integrated RMS jitter of trace t (L(f) in dBc/Hz) over f1 … f2 to the measurements."""
-        expr = C.jitter_expression(t.source, f1, f2, f0)
-        label = "jitter rms(%s, %s … %s)" % (t.source, eng(f1, "Hz", 4), eng(f2, "Hz", 4))
+        expr = C.jitter_expression(t.shown_source, f1, f2, f0)
+        label = "jitter rms(%s, %s … %s)" % (t.shown_source, eng(f1, "Hz", 4), eng(f2, "Hz", 4))
         tip = "%s\nf0 = %s\n%s" % (C.JITTER_FORMULA, eng(f0, "Hz", 6), expr)
         idx = self.session.add_measurement(expr, t.analysis, label=label, tooltip=tip, unit="s")
         self.refresh_measurements(highlight=idx)
@@ -1263,7 +1291,8 @@ class WaveViewer(QtWidgets.QMainWindow):
             a = self.session.cursor(self._xkey(tab), "A")
             default = a if a is not None else float(tab.x(0)[0])
             txt, ok = QtWidgets.QInputDialog.getText(self, "Plot vs sweep", "%s of %s at %s =" % (
-                p["name"], tab.sweep_name or "the sweep", tab.xname), text=eng(default, "", 6).replace(" ", ""))
+                display_name(p["name"]), tab.sweep_name or "the sweep", tab.xname),
+                text=eng(default, "", 6).replace(" ", ""))
             if not ok:
                 return None
             try:
@@ -1393,7 +1422,9 @@ class WaveViewer(QtWidgets.QMainWindow):
             if t is not None:
                 res = self.result(self.session.locate(tid)[0], t)
                 n = sum(c.x.size for c in res.curves) if res.ok else 0
-                self.status("%s · %s · %s · %d points" % (t.label, t.dataset, t.analysis, n))
+                note = self._f0_note(t.dataset, t.analysis)
+                self.status("%s · %s · %s · %d points%s" % (t.label, t.dataset, t.analysis, n,
+                                                            (" · " + note) if note else ""))
 
     def solo_trace(self, tid):
         self.session.solo(tid)
@@ -1519,10 +1550,11 @@ class WaveViewer(QtWidgets.QMainWindow):
             menu.addAction("Smith Chart", lambda: self.rf_plot([self._payload(t)], "smith"))
             menu.addAction("Polar", lambda: self.rf_plot([self._payload(t)], "polar"))
         if base in STEM_KINDS:
-            a = menu.addAction("Reconstruct Time Waveform", lambda: self.reconstruct(tid))
-            a.setToolTip("x(t) = Re Σ A_k·exp(j2π·f_k·t), the DC term taken once, over two periods of the lowest "
-                         "non-zero frequency. Assumes the A_k are peak amplitudes (compute.hb_reconstruct).")
-            menu.setToolTipsVisible(True)
+            if base in RECON_KINDS:              # not for the SN spectrum: its time waveform is in the .sn#
+                a = menu.addAction("Reconstruct Time Waveform", lambda: self.reconstruct(tid))
+                a.setToolTip("x(t) = Re Σ A_k·exp(j2π·f_k·t), the DC term taken once, over two periods of the lowest "
+                             "non-zero frequency. Assumes the A_k are peak amplitudes (compute.hb_reconstruct).")
+                menu.setToolTipsVisible(True)
             if self._members(t) > 1:
                 menu.addAction("Plot Harmonic vs Sweep…", lambda: self.harmonic_vs_sweep(tid))
         menu.addSeparator()
@@ -1566,7 +1598,8 @@ class WaveViewer(QtWidgets.QMainWindow):
                 st = self.session.locate(self.selected)[2]
                 if st is not None and st.analysis == p0["analysis"] and st.dataset == p0["dataset"]:
                     menu.addAction("Plot %s Against This" % st.label,
-                                   lambda: self.xy_plot(st.dataset, st.analysis, st.source, p0["name"]))
+                                   lambda: self.xy_plot(st.dataset, st.analysis, self._expr_source(st),
+                                                        C.expression_name(p0["name"])))
             menu.addSeparator()
             cplx = self.browser.table_is_complex(p0["dataset"], p0["analysis"], p0["name"])
             if cplx and base not in STEM_KINDS:
@@ -1574,8 +1607,9 @@ class WaveViewer(QtWidgets.QMainWindow):
                 menu.addAction("Smith Chart", lambda: self.rf_plot(payload, "smith"))
                 menu.addAction("Polar", lambda: self.rf_plot(payload, "polar"))
             if base in STEM_KINDS:
-                menu.addAction("Reconstruct Time Waveform", lambda: self._recon_payload(p0)).setToolTip(
-                    "x(t) = Re Σ A_k·exp(j2π·f_k·t), DC once; A_k taken as peak amplitudes")
+                if base in RECON_KINDS:
+                    menu.addAction("Reconstruct Time Waveform", lambda: self._recon_payload(p0)).setToolTip(
+                        "x(t) = Re Σ A_k·exp(j2π·f_k·t), DC once; A_k taken as peak amplitudes")
                 if tab is not None and tab.n_members() > 1:
                     menu.addAction("Plot Harmonic vs Sweep…", lambda: self.harmonic_vs_sweep(payload=[p0]))
             if not cplx and base not in STEM_KINDS:
@@ -1583,7 +1617,7 @@ class WaveViewer(QtWidgets.QMainWindow):
                 menu.addAction("Eye Diagram…", lambda: self.eye_dialog(payload=[p0]))
             menu.addSeparator()
             menu.addAction("Copy Name", lambda: QtWidgets.QApplication.clipboard().setText(
-                "\n".join(p["name"] for p in payload)))
+                "\n".join(display_name(p["name"]) for p in payload)))
         elif typ == "analysis":
             tab = self.ctx.table(d["dataset"], d["analysis"])
             if tab is not None and any(n.lower() == "s11" for n in tab.names):
@@ -1609,11 +1643,20 @@ class WaveViewer(QtWidgets.QMainWindow):
         if ts:
             self.family_members(ts[0].id)
 
+    def _recon_ok(self, analysis):
+        if analysis_base(analysis) in RECON_KINDS:
+            return True
+        self.status("Time reconstruction is offered for harmonic-balance results only; the Shooting Newton time "
+                    "waveform is in the .sn# file.")
+        return False
+
     def _recon_payload(self, p):
+        if not self._recon_ok(p["analysis"]):
+            return None
         tab = self.ctx.table(p["dataset"], p["analysis"])
         t = Trace(dataset=p["dataset"], analysis=p["analysis"], source=p["name"], kind="recon",
                   members=[tab.n_members() - 1] if tab is not None and tab.n_members() > 1 else None)
-        title = "HB time · %s" % p["name"]
+        title = "HB time · %s" % display_name(p["name"])
         g = self.session.find_graph("sweep", title=title) or self.session.add_graph("sweep", p["analysis"], title, "time")
         self.session.add_trace(g, t, "new")
         v = self._show_graph(g)
@@ -1863,7 +1906,7 @@ class WaveViewer(QtWidgets.QMainWindow):
         names = set()
         if an:
             for lb in self.ctx.runs_with(an):
-                names.update(self.ctx.table(lb, an).names)
+                names.update(C.expression_name(n) for n in self.ctx.table(lb, an).names)
         names.update(n for n, i in FUNCTIONS.items() if i.alias_of is None)
         self._completer_model.setStringList(sorted(names, key=str.lower))
 

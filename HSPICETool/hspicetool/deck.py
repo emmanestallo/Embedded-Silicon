@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import analyses as an
-from .netlist import rewrite_body, wrap_line, MAX_LINE, OWNED_OPTION_KEYS
+from .netlist import rewrite_body, tokenize, wrap_line, MAX_LINE, OWNED_OPTION_KEYS
 from .setup import Corner, atomic_write_text
 
 __all__ = ["RunSpec", "DeckResult", "DeckPart", "expand_runs", "monte_plan", "build_deck", "write_run", "run_dir",
@@ -477,6 +477,27 @@ def _extra_problem(line):
     return None
 
 
+def _bare_hertz(exprs):
+    """The first bare `hertz` token (any case) of the expressions of one .PROBE line, as written, or None. A token
+    with an index group (`hertz[1]`, `hertz[1][1]`, `hertz [1]`) or inside a quoted expression or par(...) is not
+    bare. O(length of the line)."""
+    toks = tokenize(" ".join(exprs))
+    for i, t in enumerate(toks):
+        if t.lower() == "hertz" and not (i + 1 < len(toks) and toks[i + 1].startswith("[")):
+            return t
+    return None
+
+
+def _hertz_problem(kw, token):
+    """Problem text for a bare hertz in a harmonic frequency-domain .PROBE line (observed under SNFD, postfile O8)."""
+    where = "" if kw == "SNFD" else " under SNFD"
+    f0 = ("The oscillation frequency of .SNOSC is written as column f0 of the .snf# without a probe."
+          if kw == "SNFD" else
+          "The .hb# of .HBOSC holds the oscillation frequency as column f0 without a probe (observed 2026-12-13).")
+    return (".PROBE %s %s: hertz needs a harmonic index (hertz[1]) [rf p.117]; HSPICE stores a bare hertz as "
+            "par(hertz) with zeros (observed 2026-12-14%s). %s" % (kw, token, where, f0))
+
+
 # ======================================================================== deck
 def build_deck(setup, netlist, run, timestamp=True):
     """Deck text of every part of one run (see the module docstring for the parts). Block order: title, .TEMP,
@@ -587,7 +608,16 @@ def build_deck(setup, netlist, run, timestamp=True):
         elif not prov & types:
             problems.append(".PROBE %s: no enabled analysis produces it (needs %s)"
                             % (kw, " or ".join(sorted(prov))))
+        hz = _bare_hertz(exprs) if kw in an.HARMONIC_PROBE_KEYWORDS else None
+        if hz:
+            problems.append(_hertz_problem(kw, hz))
         probes.append((".PROBE %s %s" % (kw, " ".join(exprs)), prov))
+    sn = [k for k in ("SN", "SNOSC") if k in types]
+    if sn and "SNFD" not in groups:
+        notes.append("no .PROBE SNFD output with %s: HSPICE writes no spectrum file (.snf#) without one (observed "
+                     "for .SNOSC 2026-12-14), so the viewer has no SN spectrum and no f0 column (oscillation "
+                     "frequency); add an SNFD probe of a node on the Outputs tab, e.g. v(out)"
+                     % " and ".join("." + k for k in sn))
 
     measures = []                             # (line, providers or None)
     seen = {}

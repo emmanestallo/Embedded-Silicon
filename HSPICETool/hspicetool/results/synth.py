@@ -17,6 +17,8 @@ lin_noise_signals  names and columns of the .LIN noisecalc=1 outputs in the guid
 write_hbosc_post, write_phasenoise_post  the .hb0 (peak harmonic phasors at k*fosc, with n0 f0) and the .pn0
                (nlp_l(f) or phnoise in dBc/Hz against the offset) of an .HBOSC + .PHASENOISE deck, by default in
                the shapes the server wrote (postfile O7; see there).
+write_snosc_post  the .snf0 of an .SNOSC with SNFD probes (harmonic phasors at k*fosc, par(hertz) as a complex pair,
+               n0 f0) in the layout the engineer described (postfile O8): five count fields, 11-character numbers.
 write_measure  measure file (.mt#/.ms#/.ma#): `$DATA1` line, `.TITLE` line, names and rows in 16-character
                fields, 4 per line, rows wrapped; `failed` for a failed measure; several sections allowed.
 write_lis      listing with the pieces the lis scanner looks for (status: concluded, error, warning,
@@ -31,7 +33,8 @@ import numpy as np
 
 __all__ = ["format_value", "write_post", "write_measure", "write_lis", "write_deck", "demo_run", "demo_output",
            "quantize", "lin_noise_signals", "write_lin_noise_post", "LIN_NOISE_FORMS", "OBSERVED_PHASE_WORD",
-           "write_hbosc_post", "write_phasenoise_post", "PHASENOISE_FORMS", "HBOSC_FORMS"]
+           "write_hbosc_post", "write_phasenoise_post", "PHASENOISE_FORMS", "HBOSC_FORMS", "write_snosc_post",
+           "SNOSC_FORMS", "field11"]
 
 
 def format_value(v, digits=7):
@@ -79,9 +82,10 @@ def _code_tokens(codes, toks):
 
 
 def _counts_text(counts):
+    """Count fields as 4-digit text: six (POST_VERSION 2001, postfile O4/O6) or five (POST_VERSION 9601, O8)."""
     c = [int(x) for x in counts]
-    if len(c) != 6 or not all(0 <= x <= 9999 for x in c):
-        raise ValueError("write_post: counts must be six integers 0..9999, got %r" % (counts,))
+    if len(c) not in (5, 6) or not all(0 <= x <= 9999 for x in c):
+        raise ValueError("write_post: counts must be five or six integers 0..9999, got %r" % (counts,))
     return "".join("%04d" % x for x in c)
 
 
@@ -134,7 +138,8 @@ def write_post(path, xname, names, tables, sweep_names=(), digits=7, per_line=6,
                 after k characters. Blanks are added before the token to place the cut.
     counts      None, or six integers written as 4-digit fields without separators at the very start of the
                 header, followed directly by the title (the layout the engineer described for the server's .ac0
-                of the nf case, postfile O4/C1: independent, probes, sweeps, 0, 0, post version).
+                of the nf case, postfile O4/C1: independent, probes, sweeps, 0, 0, post version); five integers
+                give the POST_VERSION 9601 form (independent, probes, sweeps, 0, 9601; postfile O8).
     Returns the number of tables written.
     """
     names = list(names)
@@ -277,6 +282,51 @@ def write_hbosc_post(path, fosc, phasors, name="v(out)", title="HSPICETool synth
     else:
         write_post(path, "HERTZ", [name], [((), f, {name: ph})], title=title, record=record, counts=counts)
     return f
+
+
+SNOSC_FORMS = ("observed", "voltage")
+
+
+def field11(v):
+    """One 11-character number of the observed .snf0 (postfile O8): `1.00000e+09`, `-2.1037e-01`, `0.00000e+00`.
+    Three-digit exponents are not observed in this format and raise ValueError."""
+    v = float(v) + 0.0                                   # -0.0 -> 0.0
+    s = ("%.4e" % v) if v < 0 else ("%.5e" % v)
+    if not math.isfinite(v) or len(s) != 11:
+        raise ValueError("field11: %r does not fit the 11-character format of the observed .snf0" % v)
+    return s
+
+
+def write_snosc_post(path, fosc, phasors, name="v(out)", form="observed", title="HSPICETool synthetic .SNOSC data"):
+    """The .snf0 of an .SNOSC with SNFD probes, in the layout the engineer described (postfile O8): x HERTZ = k*fosc
+    for k = 0 .. len(phasors) - 1, the voltage one complex pair of the given harmonic phasors, n0 = k and f0 = fosc
+    (real). Forms:
+        observed  with the frequency probe: names `HERTZ par(hertz) <name> n0 f0`, par(hertz) a complex pair (0.0 in
+                  every row, as observed), count fields 0005 0000 0000 0000 9601;
+        voltage   without the frequency-probe column: `HERTZ <name> n0 f0`, counts 0004 0000 0000 0000 9601.
+    Header: one character stream cut into lines of 80 characters -- the five count fields followed directly by the
+    title, date and copyright placeholders, the member count 0, one integer type code per name (placeholders), the
+    names in 16-character fields and `$&%#`; data numbers of 11 characters (field11), one row per line, the end marker
+    `1.00000e+30` alone on the last line. The placeholders and the line structure of the data are the tool's model;
+    the observed facts are the names, the count fields, the widths and the number format. Returns the frequencies
+    written (as read back)."""
+    if form not in SNOSC_FORMS:
+        raise ValueError("write_snosc_post: form must be one of %s" % ", ".join(SNOSC_FORMS))
+    ph = np.asarray(phasors, dtype=complex).reshape(-1)
+    names = ["HERTZ"] + (["par(hertz)"] if form == "observed" else []) + [name, "n0", "f0"]
+    head = (_counts_text((len(names), 0, 0, 0, 9601)) + "    " + title).ljust(88)
+    head += " synthetic date and time placeholder, synthetic copyright placeholder".ljust(99)
+    head += "0".ljust(49)
+    head += "".join(("%3d" % c).ljust(8) for c in [2] + [1] * (len(names) - 1))
+    head += "".join(n.ljust(16) for n in names + ["$&%#"])
+    lines = [head[i:i + 80].ljust(80) for i in range(0, len(head), 80)]
+    fosc = float(fosc)
+    for k in range(ph.size):
+        row = [k * fosc] + ([0.0, 0.0] if form == "observed" else []) + [ph[k].real, ph[k].imag, float(k), fosc]
+        lines.append("".join(field11(v) for v in row))
+    lines.append(field11(1e30))
+    _atomic_write(path, "\n".join(lines) + "\n")
+    return np.array([float(field11(k * fosc)) for k in range(ph.size)])
 
 
 def _observed_pn_text(xname, name, x, y, title, carrier_mag):

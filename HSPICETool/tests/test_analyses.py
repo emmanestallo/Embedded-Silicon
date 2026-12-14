@@ -306,6 +306,20 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("nlp_l(f)", A.get("PHASENOISE").outputs_hint)
         self.assertFalse(any("re-checked" in x or "reviewer" in x for x in rep))
 
+    def test_snfd_hertz_template(self):
+        """The SNFD hertz[1] template says that f0 needs no probe, that a bare hertz gives zeros, and is unchecked."""
+        label, tpl, hlp = next(t for t in A.PROBE_TEMPLATES["SNFD"] if t[0] == "Oscillation frequency")
+        self.assertEqual(tpl, "hertz[1]")
+        for want in ("n0 f0 without this probe", "bare hertz", "par(hertz) with 0", "unchecked: whether hertz[1]"):
+            self.assertIn(want, hlp)
+        rep = [x for x in A.unchecked_report() if "hertz[1]" in x and "SNFD" in x]
+        self.assertEqual(len(rep), 1, rep)
+        self.assertIn("installed version", rep[0])
+        self.assertEqual(A.HARMONIC_PROBE_KEYWORDS, ("HB", "HBOSC", "SNFD"))
+        self.assertTrue(all(k in A.PROBE_KEYWORDS for k in A.HARMONIC_PROBE_KEYWORDS))
+        self.assertTrue(all(t[1].lower() != "hertz" for k in A.HARMONIC_PROBE_KEYWORDS
+                            for t in A.PROBE_TEMPLATES.get(k, [])))       # no template writes a bare hertz
+
     def test_hb_monte_firstrun_unchecked(self):                          # item 8
         self.assertTrue(any(".HB sweep documents only MONTE=val" in x for x in A.unchecked_report()))
         hb = entry("HB", minimal(A.get("HB")), A.Sweep("monte", count="10"))

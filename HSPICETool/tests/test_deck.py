@@ -405,6 +405,90 @@ class Problems(unittest.TestCase):
             self.assertTrue(lines[i + 1].startswith("+ "))
 
 
+class FrequencyProbes(unittest.TestCase):
+    """Bare hertz in a harmonic frequency-domain probe (problem) and an SN analysis without SNFD probe (note)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="hsp tool ")
+        p = os.path.join(self.tmp.name, "osc.sp")
+        with open(p, "w") as fh:
+            fh.write("osc\nr1 out 0 1k\nc1 out 0 1p\nv1 out 0 sin(0 1 1g)\n.end\n")
+        self.path, self.nl = p, N.scan(p)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self, probes, analyses=(("SNOSC", {"oscnode": "out"}),)):
+        s = S.Setup.new(self.path)
+        for key, vals in analyses:
+            s.add_analysis(key, vals)
+        s.probes = probes
+        return D.build_deck(s, self.nl, D.expand_runs(s)[0], timestamp=False)
+
+    @staticmethod
+    def hertz_problems(res):
+        return [p for p in res.problems if "harmonic index" in p]
+
+    def test_bare_hertz_under_snfd_is_one_problem(self):
+        res = self.build([S.Probe("SNFD", "v(out)[1]"), S.Probe("SNFD", "hertz")])
+        probs = self.hertz_problems(res)
+        self.assertEqual(len(probs), 1, res.problems)
+        self.assertTrue(probs[0].startswith(".PROBE SNFD hertz: hertz needs a harmonic index (hertz[1])"), probs[0])
+        self.assertIn("par(hertz)", probs[0])
+        self.assertIn("f0", probs[0])
+        self.assertEqual(res.problems, probs)
+        self.assertIn(".PROBE SNFD v(out)[1] hertz", res.text.splitlines())      # the deck text is unchanged
+
+    def test_indexed_or_quoted_hertz_is_no_problem(self):
+        for expr in ("hertz[1]", "hertz[1][1]", "hertz[1,0]", "v(out)[1]", "par('hertz*2')", "par(hertz)",
+                     "HERTZ[1] v(out)[2]"):
+            res = self.build([S.Probe("SNFD", expr)])
+            self.assertEqual(res.problems, [], expr)
+
+    def test_bare_hertz_among_other_expressions(self):
+        for expr in ("v(out)[1] hertz", "HERTZ v(out)[1]", "v(out)[1],hertz vm(out)[2]"):
+            res = self.build([S.Probe("SNFD", expr)])
+            self.assertEqual(len(self.hertz_problems(res)), 1, (expr, res.problems))
+        res = self.build([S.Probe("SNFD", "v(out)[1] hertz hertz"), S.Probe("SNFD", "Hertz")])
+        self.assertEqual(len(self.hertz_problems(res)), 1, res.problems)            # one problem per .PROBE line
+
+    def test_disabled_row_is_no_problem(self):
+        res = self.build([S.Probe("SNFD", "v(out)[1]"), S.Probe("SNFD", "hertz", False)])
+        self.assertEqual(res.problems, [])
+
+    def test_bare_hertz_under_hb_keywords(self):
+        hb = (("HB", {"tones": "1g", "nharms": "5"}),)
+        res = self.build([S.Probe("HB", "v(out)[1] hertz")], hb)
+        probs = self.hertz_problems(res)
+        self.assertEqual(len(probs), 1, res.problems)
+        self.assertTrue(probs[0].startswith(".PROBE HB hertz: "), probs[0])
+        self.assertEqual(self.build([S.Probe("HB", "hertz[1]")], hb).problems, [])
+        self.assertEqual(self.build([S.Probe("SN", "v(out)")]).problems, [])          # time domain: not checked
+        self.assertEqual(self.build([S.Probe("HBTRAN", "hertz")], hb).problems, [])
+
+    def test_sn_without_snfd_probe_gives_note(self):
+        sn = {"mode": "period", "tres": "10p", "period": "1n"}
+        for analyses in ((("SNOSC", {"oscnode": "out"}),), (("SN", sn),)):
+            res = self.build([S.Probe("SN", "v(out)")], analyses)
+            self.assertEqual(res.problems, [], analyses)
+            notes = [n for n in res.notes if "no .PROBE SNFD output" in n]
+            self.assertEqual(len(notes), 1, (analyses, res.notes))
+            self.assertIn(".snf#", notes[0])
+            self.assertIn("f0", notes[0])
+            self.assertIn("." + analyses[0][0], notes[0])
+        res = self.build([S.Probe("SN", "v(out)"), S.Probe("SNFD", "v(out)[1]")])
+        self.assertFalse(any("SNFD" in n for n in res.notes), res.notes)
+        res = self.build([S.Probe("SNFD", "v(out)[1]", False)])                     # a disabled SNFD row: note
+        self.assertTrue(any("no .PROBE SNFD output" in n for n in res.notes), res.notes)
+        res = self.build([S.Probe("TRAN", "v(out)")], (("TRAN", {"tstep": "1p", "tstop": "1n"}),))
+        self.assertFalse(any("SNFD" in n for n in res.notes), res.notes)
+        s = S.Setup.new(self.path)
+        s.add_analysis("SNOSC", {"oscnode": "out"}).enabled = False
+        s.add_analysis("TRAN", {"tstep": "1p", "tstop": "1n"})
+        res = D.build_deck(s, self.nl, D.expand_runs(s)[0], timestamp=False)
+        self.assertFalse(any("SNFD" in n for n in res.notes), res.notes)               # disabled SNOSC: no note
+
+
 def block(lines, name):
     """Code lines of one `* ---- <name> ----` block of a deck."""
     i = next(k for k, l in enumerate(lines) if l.startswith("* ---- %s" % name))

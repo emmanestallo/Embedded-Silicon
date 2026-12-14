@@ -17,7 +17,8 @@ Usage (from the HSPICETool directory):
     --only NAME    regenerate only these images (file names without .png)
     --keep         keep the temporary demo directory and print its path
 
-Output: one PNG per name in NAMES, light theme, setup window 860 x 700, viewer 1500 x 900, each PNG
+Output: one PNG per name in NAMES, light theme, setup window 860 x 700 (the log window, which the demo run
+opens, takes the same size), viewer 1500 x 900, each PNG
 saved by Qt and re-compressed losslessly with Pillow when Pillow is installed (optimize=True, native size).
 Prints one line per image and the final line
     PASS: <n>/<n> screenshots written, <total> MB in <dir>
@@ -40,7 +41,7 @@ VIEWER_SIZE = (1500, 900)
 MAX_TOTAL_MB = 3.0
 
 SETUP_NAMES = ("setup_analyses", "setup_rf", "setup_corners", "setup_variables", "setup_outputs", "setup_options",
-               "setup_gmid", "setup_deck", "setup_run")
+               "setup_gmid", "setup_deck", "setup_run", "setup_log")
 VIEWER_NAMES = ("viewer_transient", "viewer_bode", "viewer_montecarlo", "viewer_histogram", "viewer_measures",
                 "viewer_smith", "viewer_spectrum", "viewer_eye", "viewer_hb", "viewer_phasenoise", "viewer_noisefigure")
 NAMES = SETUP_NAMES + VIEWER_NAMES
@@ -259,7 +260,7 @@ def shoot_setup(sh, d):
         dlg.resize(900, 680)
         sh.save(dlg, "setup_deck")
         dlg.close()
-    if sh.wanted("setup_run"):
+    if sh.wanted("setup_run", "setup_log"):
         w.setup.extra_lines += "* FAKE: demo\n* FAKE: sleep 0.1\n* FAKE: warn 1\n"
         w.changed("extra")
         w.wait_idle()
@@ -271,10 +272,10 @@ def shoot_setup(sh, d):
         w.show_tab("analyses")
         w.main_tab.select(w.setup.analyses[0].id)
         w.panel.table_section.set_expanded(True)
-        w.panel.log_section.set_expanded(True)
         w._fit_panel()
         w.wait_idle()
         sh.save(w, "setup_run")
+        sh.save(w.log_window, "setup_log")         # opened by the run with the setup window's size
     w.close()
     w.deleteLater()
     sh.pump()

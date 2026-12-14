@@ -312,7 +312,7 @@ class StartState(GuiBase):
         _, before = self.saved()
         w = self.open()
         self.assert_empty_window(w)
-        log = w.panel.log.toPlainText()
+        log = w.log_window.view.toPlainText()
         self.assertIn("the saved setup %s (modified " % self.setup_path, log)
         self.assertIn("Load Saved Setup (Ctrl+L)", log)
         self.assertIn("--restore", log)
@@ -326,7 +326,7 @@ class StartState(GuiBase):
         w = self.open(restore=True)                                 # --restore: loaded, as before
         self.assertEqual([e.type for e in w.setup.analyses], ["TRAN", "AC", "NOISE", "HB", "HBNOISE"])
         self.assertEqual(w.main_tab.list.count(), 3)
-        self.assertNotIn("not loaded", w.panel.log.toPlainText())
+        self.assertNotIn("not loaded", w.log_window.view.toPlainText())
         self.free(w)
         self.assertEqual(read_bytes(self.setup_path), before)
 
@@ -338,7 +338,7 @@ class StartState(GuiBase):
         self.assertTrue(w.wait_idle())
         self.assertEqual(read_bytes(bak), before)
         self.assertEqual([e.type for e in S.Setup.load(self.setup_path).analyses], ["TRAN"])
-        self.assertIn("it was copied to %s before the first save" % bak, w.panel.log.toPlainText())
+        self.assertIn("it was copied to %s before the first save" % bak, w.log_window.view.toPlainText())
         w.main_tab.add("AC")                                        # one backup per session: the first write only
         self.assertTrue(w.wait_idle())
         self.assertEqual(read_bytes(bak), before)
@@ -373,7 +373,7 @@ class StartState(GuiBase):
         self.assertTrue(w.wait_idle())
         self.assertEqual(w.problems(), [], w.problems())
         self.assertEqual(read_bytes(self.setup_path), before)       # loading writes nothing
-        self.assertIn("loaded the saved setup %s" % self.setup_path, w.panel.log.toPlainText())
+        self.assertIn("loaded the saved setup %s" % self.setup_path, w.log_window.view.toPlainText())
         w.variables_tab.add_param("vx", "1")                        # now as --restore: an edit, no backup
         self.assertTrue(w.wait_idle())
         self.assertFalse(os.path.exists(self.setup_path + ".bak"))
@@ -402,7 +402,7 @@ class StartState(GuiBase):
         self.assertIn(bak, asks[-1][1])
         self.assertEqual(w.setup.to_json(base), want)
         self.assertEqual(read_bytes(self.setup_path), before)       # the setup file holds the saved setup again
-        self.assertIn("restored from %s" % bak, w.panel.log.toPlainText())
+        self.assertIn("restored from %s" % bak, w.log_window.view.toPlainText())
         self.assertEqual(w.saved_setup_source(), self.setup_path)   # as a --restore start
         self.free(w)
         self.assertEqual(read_bytes(self.setup_path), before)
@@ -649,6 +649,28 @@ class Outputs(GuiBase):
         acts[0].trigger()
         self.assertEqual(len(w.setup.probes), 1)
 
+    def test_bare_hertz_probe_problem_jumps_to_outputs(self):
+        s = S.Setup.new(self.nl)
+        s.add_analysis("SNOSC", {"oscnode": "out"})
+        s.probes = [S.Probe("SN", "v(out)")]
+        s.save(self.setup_path)
+        w = self.open(restore=True)
+        self.assertEqual(w.problems(), [])
+        self.assertTrue(any("no .PROBE SNFD output" in n["text"] for n in w._check["notes"]), w._check["notes"])
+        w.outputs_tab.add_probes(["v(out)[1] hertz"], "SNFD")
+        self.assertTrue(w.wait_idle())
+        texts = [p["text"] for p in w.problems()]
+        self.assertEqual(len(texts), 1, texts)
+        self.assertTrue(texts[0].startswith(".PROBE SNFD hertz: hertz needs a harmonic index"), texts[0])
+        self.assertFalse(any("no .PROBE SNFD output" in n["text"] for n in w._check["notes"]))
+        self.assertFalse(w.panel.run_btn.isEnabled())
+        dlg = w.show_problems()
+        self.assertEqual(dlg.list.item(0).data(QtCore.Qt.ItemDataRole.UserRole), texts[0])
+        dlg.close()
+        w.show_tab("analyses")
+        self.assertTrue(w.jump_to_problem(texts[0]))
+        self.assertEqual(w.tabs.currentIndex(), list(w.tab_widgets).index("outputs"))
+
 
 class Deck(GuiBase):
     def test_deck_dialog_text_is_build_deck(self):
@@ -690,12 +712,53 @@ class Running(GuiBase):
         self.assertEqual(w.last_summary, "PASS: 6/6 runs ok")
         self.assertIn("running", seen)
         self.assertEqual(sorted(w.panel.state.values()), ["ok"] * 6)
-        self.assertIn("PASS: 6/6 runs ok", w.panel.log.toPlainText())
+        self.assertIn("PASS: 6/6 runs ok", w.log_window.view.toPlainText())
         self.assertIn("PASS: 6/6 runs ok", w.statusBar().currentMessage())
         for r in deck.expand_runs(w.setup):
             self.assertTrue(os.path.isfile(os.path.join(self.d, "output", r.label, "my_amp.lis")), r.label)
         self.assertEqual(w.runner.max_parallel, 2)
         self.assertTrue(w.panel.run_btn.isEnabled())
+
+    def test_summary_once_when_events_wait_in_one_poll(self):
+        """All `finished` events of a batch handled in one poll (the runner already holds every result when the first
+        is handled): the summary is logged once, after the last job's line, and the viewer is opened once."""
+        corners = [S.Corner(n, True, {}, [27.0]) for n in ("tt", "ss", "ff")]
+        self._setup("", corners, parallel=3)
+        w = self.open(restore=True)
+        opened = []
+        w.open_waveforms = lambda after_run=False: opened.append(after_run)
+        w.panel.open_after.setChecked(True)
+        w._poll.stop()
+        w._poll.start = lambda *a: None                 # no timer-driven polling: events stay in the queue
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: w.runner is not None and not w.runner.busy(), 60), "the jobs did not finish")
+        self.assertEqual(len(w._batch), 3)
+        self.assertNotIn("PASS:", w.log_window.view.toPlainText())
+        w._poll_runners()
+        lines = w.log_window.view.toPlainText().splitlines()
+        self.assertEqual([x for x in lines if x.startswith("PASS:")], ["PASS: 3/3 runs ok"], lines[-12:])
+        self.assertEqual(lines[-1], "PASS: 3/3 runs ok")
+        self.assertEqual(sum(1 for x in lines if x.startswith("[") and " ok in " in x), 3)
+        self.assertEqual(opened, [True])
+        self.assertEqual(w.last_summary, "PASS: 3/3 runs ok")
+        w._poll_runners()                               # nothing left: no second summary
+        self.assertEqual(w.log_window.view.toPlainText().count("PASS:"), 1)
+        self.assertEqual(opened, [True])
+
+    def test_gmid_summary_once_when_events_wait_in_one_poll(self):
+        """The gm/Id tab decides 'done' from the handled `finished` events as well (one summary line)."""
+        w, _tool = gmid_stub_window(self, temps=[27.0, 85.0])
+        g = w.gmid_tab
+        w._poll.stop()
+        w._poll.start = lambda *a: None
+        self.assertTrue(g.characterize())
+        self.assertTrue(spin(lambda: g.runner is not None and len(g._jobs) >= 2 and not g.runner.busy(), 60),
+                        w.log_window.view.toPlainText()[-1500:])
+        self.assertNotIn("PASS: gm/Id", w.log_window.view.toPlainText())
+        w._poll_runners()
+        text = w.log_window.view.toPlainText()
+        self.assertEqual(text.count("PASS: gm/Id"), 1, text[-1500:])
+        self.assertTrue(text.splitlines()[-1].startswith("PASS: gm/Id %d/%d runs ok" % (len(g._jobs), len(g._jobs))))
 
     def test_two_decks_per_run(self):
         """A repeated .TRAN: one run-table row per deck part, the run fails when one part fails, the job count in the
@@ -782,7 +845,7 @@ class Running(GuiBase):
         self.assertLess(dt, 4.0)
         self.assertTrue(any(t.startswith("Stopping simulations") for t in seen), seen)
         self.assertFalse(w.runner.busy())
-        self.assertIn("were killed", w.panel.log.toPlainText())
+        self.assertIn("were killed", w.log_window.view.toPlainText())
 
 
 def _alive_pid(pid):
@@ -798,6 +861,200 @@ def _alive_pid(pid):
             return fh.read().split(")")[-1].split()[0] not in ("Z", "X")
     except OSError:
         return False
+
+
+def gmid_stub_window(case, temps=(27.0,)):
+    """Setup window on a gm/Id testbench with a stub GMIDTool (gmid_char.py prints one line), validated and ready
+    for characterize() (one gm/Id run per temperature of the one corner); returns (window, tool directory)."""
+    tool = os.path.join(case.d, "GMIDTool")
+    os.makedirs(os.path.join(tool, "gui_qt"))
+    write(os.path.join(tool, "gmid_char.py"), "import sys\nprint('stub gmid_char', sys.argv[1])\n")
+    write(case.nl, "* gm/Id testbench\n.param vdd=0.8 vgs=0.4 vds=0.4 lch=0.1u\nvg g 0 'vgs'\n"
+                   "vd d 0 'vds'\nmn d g 0 0 nch w=1u l=lch\n.end\n")
+    s = S.Setup.new(case.nl)
+    s.simulator.command = sys.executable
+    s.corners = [S.Corner("tt", True, {}, list(temps))]
+    s.gmid = {"gmidtool_path": tool}
+    s.save(case.setup_path)
+    w = case.open(restore=True)
+    g = w.gmid_tab
+    g.suggest()
+    g.tool.setText(tool)
+    g._edited()
+    msgs = [m for m in g.validate() if not m.startswith("note:")]
+    case.assertEqual(msgs, [])
+    return w, tool
+
+
+class PlaceBeside(unittest.TestCase):
+    """runpanel.place_beside: pure arithmetic of the first position of the log window (no Qt window)."""
+
+    def setUp(self):
+        if QT_ERROR is not None:
+            self.skipTest("Qt binding not importable")
+        from hspicetool.gui.runpanel import place_beside
+        self.place = place_beside
+
+    def test_right_left_offset_and_clamp(self):
+        screen = (0, 0, 1920, 1080)
+        self.assertEqual(self.place((100, 50, 862, 730), (862, 730), screen), (962, 50))       # right
+        self.assertEqual(self.place((1000, 50, 862, 730), (862, 730), screen), (138, 50))      # left
+        self.assertEqual(self.place((500, 50, 862, 730), (862, 730), screen), (540, 90))       # neither: offset
+        self.assertEqual(self.place((1500, 600, 862, 730), (862, 730), screen), (638, 350))    # left, y on screen
+        self.assertEqual(self.place((500, 600, 862, 730), (862, 730), screen), (540, 350))     # offset, y on screen
+        self.assertEqual(self.place((950, 0, 1000, 700), (1000, 700), screen), (920, 40))      # offset, x on screen
+        self.assertEqual(self.place((0, 0, 1000, 760), (1000, 760), (0, 0, 800, 600)), (0, 0))  # larger than the screen
+        self.assertEqual(self.place((100, 700, 862, 730), (862, 730), screen), (962, 350))     # right, y on screen
+        two = (1920, 0, 1920, 1080)                                                             # second screen
+        self.assertEqual(self.place((2000, 100, 800, 600), (800, 600), two), (2800, 100))
+
+
+class LogWindowTests(GuiBase):
+    """The log in its own top-level window: hidden at start, opened by a run (size of the setup window, no focus),
+    keeps the user's geometry, Log button, Clear, gm/Id runs, closing."""
+
+    def _setup(self, extra=""):
+        s = S.Setup.new(self.nl)
+        s.add_analysis("TRAN", {"tstep": "1n", "tstop": "5n"})
+        s.simulator.command = FAKE_CMD
+        s.extra_lines = extra
+        s.save(self.setup_path)
+
+    def _run(self, w):
+        w.last_summary = None
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: w.last_summary, 60), "the run did not finish")
+
+    def test_hidden_at_start_and_collects_lines(self):
+        from hspicetool.gui.runpanel import LogWindow
+        from hspicetool.gui.widgets import LogView, Section
+        w = self.open()
+        lw = w.log_window
+        self.assertIsInstance(lw, LogWindow)
+        self.assertFalse(lw.isVisible())
+        self.assertIsNone(lw.parent())
+        self.assertTrue(lw.isWindow())
+        self.assertEqual([x.head.text() for x in w.findChildren(Section)
+                          if x.head.text() == "Log"], [])                # no "Log" section in the window
+        self.assertEqual(w.findChildren(LogView), [])                  # no second copy of the log in the window
+        self.assertEqual(lw.windowTitle(), "HSPICE log — my amp.sp")
+        self.assertIn("netlist my amp.sp: 5 top-level instances", lw.view.toPlainText())
+        w.log("a line while hidden")
+        self.assertEqual(lw.view.lines()[-1], "a line while hidden")
+        self.assertFalse(lw.isVisible())
+
+    def test_run_opens_it_with_the_window_size_without_focus(self):
+        self._setup()
+        w = self.open(restore=True)
+        w.resize(1010, 770)                                            # not the 860 x 700 default
+        APP.processEvents()
+        size = w.size()
+        lw = w.log_window
+        activated = []
+        lw.activateWindow = lambda: activated.append(True)
+        self.assertTrue(lw.testAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating))
+        self._run(w)
+        self.assertTrue(lw.isVisible())
+        self.assertIsNone(lw.parent())
+        self.assertIsNone(lw.windowHandle().transientParent())
+        self.assertEqual(lw.size(), size)
+        self.assertEqual(activated, [], "a run must not give the log window the keyboard focus")
+        text = lw.view.toPlainText()
+        self.assertIn("running 1 deck(s), 1 at a time", text)
+        self.assertIn("PASS: 1/1 runs ok", text)
+        from hspicetool.gui.runpanel import place_beside
+        fg, fl = w.frameGeometry(), lw.frameGeometry()
+        av = QtWidgets.QApplication.primaryScreen().availableGeometry()
+        self.assertEqual((fl.x(), fl.y()), place_beside((fg.x(), fg.y(), fg.width(), fg.height()),
+                                                        (fl.width(), fl.height()),
+                                                        (av.x(), av.y(), av.width(), av.height())))
+
+    def test_refused_run_does_not_open_it(self):
+        w = self.open()                                                # empty setup: no enabled analysis
+        self.assertTrue(w.problems())
+        self.assertTrue(w.run())
+        self.assertTrue(w.wait_idle())
+        self.assertIn("not started", w.log_window.view.toPlainText())
+        self.assertFalse(w.log_window.isVisible())
+        self.assertTrue(w._problems_dialog.isVisible())
+        w._problems_dialog.close()
+
+    def test_keeps_the_user_geometry_across_close_and_reopen(self):
+        self._setup()
+        w = self.open(restore=True)
+        lw = w.log_window
+        self._run(w)
+        self.assertTrue(lw.isVisible())
+        lw.resize(640, 420)
+        lw.move(30, 20)
+        APP.processEvents()
+        lw.close()
+        APP.processEvents()
+        self.assertFalse(lw.isVisible())
+        self.assertIn("PASS: 1/1 runs ok", lw.view.toPlainText())     # closing only hides it
+        w.resize(990, 750)
+        APP.processEvents()
+        self._run(w)
+        self.assertTrue(lw.isVisible())
+        self.assertEqual((lw.width(), lw.height()), (640, 420))
+        self.assertEqual((lw.x(), lw.y()), (30, 20))
+        self.assertEqual(lw.view.toPlainText().count("PASS: 1/1 runs ok"), 2)
+        lw.showMinimized()                                             # minimized -> restored
+        APP.processEvents()
+        self.assertTrue(lw.isMinimized())
+        self.assertIs(w.show_log(), lw)
+        self.assertFalse(lw.isMinimized())
+        self.assertEqual((lw.width(), lw.height()), (640, 420))
+
+    def test_log_button_and_clear(self):
+        w = self.open()
+        lw = w.log_window
+        activated = []
+        lw.activateWindow = lambda: activated.append(True)
+        self.assertEqual(w.panel.log_btn.text(), "Log")
+        self.assertTrue(w.panel.log_btn.toolTip())
+        w.panel.log_btn.click()
+        self.assertTrue(lw.isVisible())
+        self.assertEqual(lw.size(), w.size())
+        self.assertEqual(activated, [True])                            # an explicit action may take the focus
+        self.assertTrue(lw.view.toPlainText())
+        lw.clear_btn.click()
+        self.assertEqual(lw.view.toPlainText(), "")
+        w.log("after clear")
+        self.assertEqual(lw.view.lines(), ["after clear"])
+
+    def test_gmid_run_opens_it(self):
+        w, _tool = gmid_stub_window(self)
+        self.assertFalse(w.log_window.isVisible())
+        self.assertTrue(w.gmid_tab.characterize())
+        self.assertTrue(spin(lambda: "PASS: gm/Id 1/1 runs ok" in w.log_window.view.toPlainText(), 60),
+                        w.log_window.view.toPlainText()[-1500:])
+        self.assertTrue(w.log_window.isVisible())
+
+    def test_closing_the_window_closes_it(self):
+        self._setup("* FAKE: sleep 30\n")
+        w = self.open(restore=True)
+        lw = w.log_window
+        self.assertTrue(w.run())
+        self.assertTrue(spin(lambda: w.panel.state.get("nominal_27C") == "running", 30))
+        self.assertTrue(lw.isVisible())
+        geo = lw.geometry()
+        w.ask = lambda *a, **k: "wait"                                 # refused close: everything stays
+        w.close()
+        self.assertTrue(w.isVisible())
+        self.assertTrue(lw.isVisible())
+        self.assertEqual(lw.geometry(), geo)
+        w.runner.term_timeout = 1.0
+        w.ask = lambda *a, **k: "stop"
+        w.close()
+        self.assertFalse(w.isVisible())
+        self.assertFalse(lw.isVisible())
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        APP.processEvents()
+        w.log("a line after the close")                                 # the deleted log window is not an error
+        self.assertIsNone(w.show_log())
+        visible = [x for x in APP.topLevelWidgets() if x.isVisible() and "HSPICE log" in x.windowTitle()]
+        self.assertEqual(visible, [])
 
 
 class Viewer(GuiBase):
@@ -819,7 +1076,7 @@ class Viewer(GuiBase):
         self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
         self.assertEqual(w.last_summary, "PASS: 1/1 runs ok")
         v = w.viewer(create=False)
-        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        self.assertIsNotNone(v, w.log_window.view.toPlainText()[-2000:])
         self.assertTrue(v.isVisible())
         run_dir = os.path.join(self.d, "output", "nominal_27C")
         self.assertTrue(os.path.isfile(os.path.join(run_dir, "my_amp.tr0")), os.listdir(run_dir))
@@ -854,7 +1111,7 @@ class Viewer(GuiBase):
         self.assertTrue(w.run())
         self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
         v = w.open_waveforms()                                     # first opening: loads, no reload needed
-        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        self.assertIsNotNone(v, w.log_window.view.toPlainText()[-2000:])
         calls = []
         real = v.reload
         v.reload = lambda: (calls.append(1), real())[1]
@@ -889,7 +1146,7 @@ class Viewer(GuiBase):
         self.assertTrue(w.run())
         self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
         v = w.open_waveforms()
-        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        self.assertIsNotNone(v, w.log_window.view.toPlainText()[-2000:])
         self.assertFalse(v.a_restore_saved.isEnabled())            # the loaded setup had no plots
         v.plot_signals([{"dataset": "nominal_27C", "analysis": "tran", "name": "v(out)"}], "new")
         v.stateChanged.emit()
@@ -951,7 +1208,7 @@ class Viewer(GuiBase):
         self.assertTrue(w.run())
         self.assertTrue(spin(lambda: getattr(w, "last_summary", None), 60))
         v = w.open_waveforms()
-        self.assertIsNotNone(v, w.panel.log.toPlainText()[-2000:])
+        self.assertIsNotNone(v, w.log_window.view.toPlainText()[-2000:])
         self.assertTrue(spin(lambda: "nominal_27C" in v.ctx.labels(), 30))
         v.close()
         self.assertFalse(v.isVisible())
@@ -1037,27 +1294,12 @@ class Misc(GuiBase):
             lab.text() for lab in g.findChildren(QtWidgets.QLabel)))
 
     def test_gmid_characterize_with_stub_tool(self):
-        tool = os.path.join(self.d, "GMIDTool")
-        os.makedirs(os.path.join(tool, "gui_qt"))
-        write(os.path.join(tool, "gmid_char.py"), "import sys\nprint('stub gmid_char', sys.argv[1])\n")
-        write(self.nl, "* gm/Id testbench\n.param vdd=0.8 vgs=0.4 vds=0.4 lch=0.1u\nvg g 0 'vgs'\n"
-                       "vd d 0 'vds'\nmn d g 0 0 nch w=1u l=lch\n.end\n")
-        s = S.Setup.new(self.nl)
-        s.simulator.command = sys.executable
-        s.corners = [S.Corner("tt", True, {}, [27.0])]
-        s.gmid = {"gmidtool_path": tool}
-        s.save(self.setup_path)
-        w = self.open(restore=True)
+        w, tool = gmid_stub_window(self)
         g = w.gmid_tab
-        g.suggest()
-        g.tool.setText(tool)
-        g._edited()
-        msgs = [m for m in g.validate() if not m.startswith("note:")]
-        self.assertEqual(msgs, [])
         self.assertTrue(g.characterize())
-        self.assertTrue(spin(lambda: "PASS: gm/Id 1/1 runs ok" in w.panel.log.toPlainText(), 60),
-                        w.panel.log.toPlainText()[-1500:])
-        self.assertIn("stub gmid_char", w.panel.log.toPlainText())
+        self.assertTrue(spin(lambda: "PASS: gm/Id 1/1 runs ok" in w.log_window.view.toPlainText(), 60),
+                        w.log_window.view.toPlainText()[-1500:])
+        self.assertIn("stub gmid_char", w.log_window.view.toPlainText())
         argv, cwd = g.explorer_argv()
         self.assertEqual(cwd, tool)
         self.assertTrue(argv[-1].endswith("luts"))

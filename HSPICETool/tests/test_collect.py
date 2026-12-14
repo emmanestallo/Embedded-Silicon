@@ -54,6 +54,25 @@ class CollectTest(unittest.TestCase):
         x = np.arange(1, n + 1) * 1e-9
         synth.write_post(path, xname, ["v(a"], [((), x, {"v(a": x * 2})])
 
+    def test_load_run_sn_spectrum(self):
+        """A run directory with <stem>.snf0 of .SNOSC (postfile O8, both observed forms): table kind snf, no
+        'cannot be read' / 'not readable' warning; the deck gives no hint for it (as for .hb0)."""
+        k = np.arange(88, dtype=float)
+        ph = 0.5 / (1 + k * k) * (np.cos(k) - 1j * np.sin(k))
+        for form, names in (("observed", ["par(hertz)", "v(out)", "n0", "f0"]), ("voltage", ["v(out)", "n0", "f0"])):
+            d = self.path("snf_" + form)
+            os.makedirs(d)
+            synth.write_snosc_post(os.path.join(d, "osc.snf0"), 1e9, ph, form=form)
+            synth.write_deck(os.path.join(d, "osc.sp"), [".snosc tones=1g nharms=87 trinit=10n oscnode=out"])
+            ds = load_run(d, "osc")
+            self.assertEqual([t.analysis for t in ds.tables], ["snf"], ds.warnings)
+            tab = ds.table("snf")
+            self.assertEqual(tab.names, names)
+            self.assertFalse([w for w in ds.warnings if "cannot" in w or "not readable" in w or "fits" in w],
+                             ds.warnings)
+            self.assertEqual(tab.info["index_values"]["f0"], [1e9])
+            np.testing.assert_array_equal(tab.x(0), k * 1e9)
+
     def test_find_outputs(self):
         d = self.path("run")
         os.makedirs(d)

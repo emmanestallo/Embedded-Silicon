@@ -1,5 +1,5 @@
 """
-mainwindow.py -- the setup window: header, tabs, run bar, run table, log, status bar.
+mainwindow.py -- the setup window: header, tabs, run bar, run table, status bar; the log window beside it.
 
 The window holds one Setup object (self.setup), the single source of truth: tabs edit it and
 call changed(what); the window autosaves it (debounced 500 ms, atomic) to
@@ -7,6 +7,12 @@ call changed(what); the window autosaves it (debounced 500 ms, atomic) to
 Run button) and tells the other tabs. Nothing here writes HSPICE text: decks come from
 deck.build_deck / deck.write_run, statements from analyses.emit. A run is one simulator job per deck part
 (deck.analysis_parts); the run table has one row per job and a run passes only when all its parts pass.
+
+The log (self.log_window, runpanel.LogWindow) is a separate top-level window without a Qt parent. log() writes
+into it at any time, also while it is hidden; show_log() opens it when a batch of simulator jobs is submitted
+(main runs here, gm/Id runs in gmid_tab) and from the run bar's Log button. The first show of a session gives it
+the window's current size, beside the window; afterwards it keeps the geometry the user gives it (not stored in
+QSettings). Closing the setup window closes and deletes it.
 
 Background work (netlist scan, deck checks, deck writing, listing reads) runs through
 widgets.Tasks; simulator processes through runner.JobRunner, whose event queue a QTimer polls.
@@ -49,7 +55,7 @@ from .gmid_tab import GmidTab
 from .options_tab import OptionsTab
 from .outputs_tab import OutputsTab
 from .pickers import NetlistBrowser
-from .runpanel import DeckDialog, ProblemsDialog, RunPanel, TextDialog
+from .runpanel import DeckDialog, LogWindow, ProblemsDialog, RunPanel, TextDialog
 from .variables_tab import VariablesTab
 from .viewer.model import state_has_plots          # Qt-free; the viewer window itself is imported on first use
 from .widgets import ElidedLabel, Tasks, exec_, flag, scroll_page, shortcut, tool_button
@@ -171,6 +177,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stopping = False             # stop_and_wait is running (a second close is ignored)
         self._batch = {}                   # job id -> job label (run-table row) of the current run batch
         self._batch_run = {}               # job id -> run label (a run has one job per deck part)
+        self._batch_open = set()           # job ids of the batch whose `finished` event is not handled yet
         self._job_rows = {}                # job label -> (run label, deck stem of the part)
         self._watched = []                 # [(JobRunner, callback)]
         self._last_event = 0.0
@@ -185,6 +192,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("HSPICE — %s" % os.path.basename(self.netlist_path))
         self.resize(860, 700)
         self.setMinimumSize(700, 520)
+        # top-level, no Qt parent (not glued above this window); log() writes into it from here on
+        self.log_window = LogWindow("HSPICE log — %s" % os.path.basename(self.netlist_path))
 
         self.setup = self._load_setup(bool(restore) or bool(setup_path))
         self._build()
@@ -304,10 +313,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.panel.deck_btn.clicked.connect(lambda _c=False: self.show_deck())
         self.panel.wave_btn.clicked.connect(lambda _c=False: self.open_waveforms())
         self.panel.folder_btn.clicked.connect(lambda _c=False: self.open_folder())
+        self.panel.log_btn.clicked.connect(lambda _c=False: self.show_log(activate=True))
         self.panel.rowActivated.connect(self.open_lis)
         self.panel.contextAction.connect(self._run_context)
         self.panel.table_section.toggled.connect(lambda _on: self._fit_panel())
-        self.panel.log_section.toggled.connect(lambda _on: self._fit_panel())
 
         self.split = QtWidgets.QSplitter(Qt.Orientation.Vertical)
         self.split.setChildrenCollapsible(False)
@@ -378,23 +387,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self.log("note: the window geometry cannot be saved: %s" % e)
 
     def _fit_panel(self):
-        """Give the bottom panel only the space its open sections need."""
+        """Give the bottom panel the run table's space when the table is open, only the bar's when it is closed."""
         p = self.panel
-        open_any = p.table_section.expanded() or p.log_section.expanded()
-        for sec in (p.table_section, p.log_section):     # size hints must reflect the hidden bodies now
-            sec.layout().invalidate()
-            sec.updateGeometry()                         # drops the cached size hint of the layout item
+        sec = p.table_section
+        is_open = sec.expanded()
+        sec.layout().invalidate()                        # the size hint must reflect the hidden body now
+        sec.updateGeometry()                             # drops the cached size hint of the layout item
         p.layout().invalidate()
         p.layout().activate()
-        p.setMaximumHeight(16777215 if open_any else p.minimumSizeHint().height())
-        if not open_any:
-            total = self.split.height()
+        p.setMaximumHeight(16777215 if is_open else p.minimumSizeHint().height())
+        total = self.split.height()
+        if is_open:
+            h = min(max(170, total * 33 // 100), max(120, total // 2))
+            self.split.setSizes([max(200, total - h), h])
+        else:
             self.split.setSizes([max(1, total - p.maximumHeight()), p.maximumHeight()])
-        if open_any:
-            total = self.split.height()
-            both = p.table_section.expanded() and p.log_section.expanded()
-            h = min(max(170, total * (45 if both else 33) // 100), max(120, total // 2))
-            self.split.setSizes([max(200, self.split.height() - h), h])
 
     # ================================================================ helpers for the tabs
     def color(self, token):
@@ -405,7 +412,21 @@ class MainWindow(QtWidgets.QMainWindow):
         flag(self.statusBar(), "error", error)
 
     def log(self, text):
-        self.panel.log.add(text)
+        """One or more lines into the log window, shown or hidden."""
+        try:
+            self.log_window.view.add(text)
+        except RuntimeError:                   # the log window was deleted with the closed setup window
+            pass
+
+    def show_log(self, activate=False):
+        """Open the log window: hidden -> shown (first time with this window's current size, beside it), minimized ->
+        restored, visible -> raised. It takes the keyboard focus only with activate=True (the Log button), so the
+        shortcuts of this window (Ctrl+. = Stop) keep working when a run opens it. Returns the window or None."""
+        try:
+            self.log_window.present(self, activate)
+        except RuntimeError:
+            return None
+        return self.log_window
 
     def report_error(self, what, exc=None, tb=None):
         """One line in the status bar, the full text in the log (never a traceback dialog)."""
@@ -774,6 +795,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.runner = runner_mod.JobRunner(snap.simulator.parallel_jobs)
         self._batch = {}
         self._batch_run = {}
+        self._batch_open = set()
         if labels is None:
             self.panel.clear()
         self.panel.table_section.set_expanded(True)
@@ -781,6 +803,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.panel.add_run(job.label, "queued")
             self._batch[job.id] = job.label
             self._batch_run[job.id] = run.label
+            self._batch_open.add(job.id)
             self._job_rows[job.label] = (run.label, part.stem)
         self.log("running %d deck(s), %d at a time: %s" % (len(jobs), self.runner.max_parallel,
                                                            " ".join(jobs[0][2].argv) if jobs else ""))
@@ -788,6 +811,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for _, _, job in jobs:
             self.runner.submit(job)
         self.watch_runner(self.runner, self._run_event)
+        self.show_log()
         self._update_run_state()
         self._update_state_label()
 
@@ -835,8 +859,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 line += ": " + r.first_error
             self.log(line)
             self._update_state_label()
-            if all(self.runner.result(j) is not None for j in self._batch):
-                self._batch_done()
+            # done when the last `finished` event is handled, not when the runner holds every result: several
+            # events can wait in one poll, and the summary must come once, after the last job's line
+            if ev.job_id in self._batch_open:
+                self._batch_open.discard(ev.job_id)
+                if not self._batch_open:
+                    self._batch_done()
 
     def _update_state_label(self):
         if not self._batch or self.runner is None:
@@ -1119,6 +1147,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._viewer.close()
             except RuntimeError:
                 pass
+        try:                                           # no Qt parent: it would outlive the window otherwise
+            self.log_window.close()
+            self.log_window.deleteLater()
+        except RuntimeError:                           # a second close: already deleted
+            pass
         try:
             theme._callbacks.remove(self._theme_cb)
         except (ValueError, AttributeError):

@@ -5,6 +5,9 @@ with the scalar results and a Files node with the text results, a filter field a
 Signals are added to the tree only when their analysis is expanded or a filter is typed, so a run with
 thousands of signals opens instantly. Double-click plots; items drag onto strips (MIME plotarea.MIME,
 JSON list of {dataset, analysis, name}); the context menu offers every plot action of the host.
+
+Signal names are shown in their display form (`v(op` as `v(op)`, dataset.display_name); the stored name stays in
+the item data and the drag payload. The plain-text drag (into the calculator) is the expression form.
 """
 import fnmatch
 import json
@@ -12,7 +15,7 @@ import json
 import numpy as np
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from ...results.dataset import canonical_name
+from ...results.dataset import canonical_name, display_name
 from . import compute as C
 from . import style
 from .loading import dataset_status, text_files
@@ -23,7 +26,7 @@ from .style import E
 ROLE = E.UserRole
 PLACEHOLDER = "__lazy__"
 MAX_SHOWN = 400                      # filtered matches shown per analysis
-COMPLEX_KINDS = ("ac", "sparam", "hb", "hbac", "hbosc", "xf", "lin", "snac", "snxf", "hbxf", "noiseparam")
+COMPLEX_KINDS = ("ac", "sparam", "hb", "hbac", "hbosc", "xf", "lin", "snac", "snxf", "hbxf", "noiseparam", "snf")
 
 
 def loaded_points(table):
@@ -86,7 +89,7 @@ class _Tree(QtWidgets.QTreeWidget):
                 payload.append({"dataset": d["dataset"], "analysis": d["analysis"], "name": d["name"]})
         md = QtCore.QMimeData()
         md.setData(MIME, QtCore.QByteArray(json.dumps(payload).encode("utf-8")))
-        md.setText("\n".join(p["name"] for p in payload))
+        md.setText("\n".join(C.expression_name(p["name"]) for p in payload))
         return md
 
     def mimeTypes(self):
@@ -205,10 +208,17 @@ class Browser(QtWidgets.QWidget):
             txt += " · %d members: %s" % (n, t.sweep_name or "sweep")
         if n == 0:
             txt += " · no data"
+        facts = C.harmonic_summary(t)                # harmonic tables: f0, harmonics (values read at open, no load)
+        if facts is not None and facts[0]:
+            txt += " · " + facts[0]
         it = QtWidgets.QTreeWidgetItem([txt])
         it.setData(0, ROLE, {"type": "analysis", "dataset": lb, "analysis": t.analysis})
-        it.setToolTip(0, "%s: %d signals against %s%s" % (t.analysis, len(t.names), t.xname,
-                                                           (" (%s)" % t.xunit) if t.xunit else ""))
+        shown = [nm for nm in t.names if not C.harmonic_index_column(t, nm)]
+        tip = "%s: %d signals against %s%s" % (t.analysis, len(shown), t.xname, (" (%s)" % t.xunit) if t.xunit else "")
+        if len(shown) < len(t.names):
+            tip += "\nindex columns not listed as signals (usable in expressions): %s" % ", ".join(
+                nm for nm in t.names if nm not in shown)
+        it.setToolTip(0, tip + ("\n" + facts[1] if facts is not None else ""))
         it.setChildIndicatorPolicy(E.ShowIndicator)
         ph = QtWidgets.QTreeWidgetItem([PLACEHOLDER])
         it.addChild(ph)
@@ -260,16 +270,19 @@ class Browser(QtWidgets.QWidget):
         n_match = 0
         shown = 0
         for name in t.names:
+            if C.harmonic_index_column(t, name):     # n0 f0 ... of a harmonic table: table facts, not signals
+                continue
             unit = t.units.get(name, "")
             if not show[kind_of(name, unit)]:
                 continue
-            if not match(name, pattern):
+            disp = display_name(name)                   # shown form; `name` (stored) stays the key in the item data
+            if not (match(disp, pattern) or match(name, pattern)):
                 continue
             n_match += 1
             if shown >= MAX_SHOWN:
                 continue
             shown += 1
-            path, leaf = split_path(name)
+            path, leaf = split_path(disp)
             parent = item
             if path:
                 acc = ""
@@ -283,9 +296,9 @@ class Browser(QtWidgets.QWidget):
                         groups[acc] = g
                     parent = g
             u = C.infer_unit(name, unit)
-            si = QtWidgets.QTreeWidgetItem([("%s   [%s]" % (name, u)) if u else name])
+            si = QtWidgets.QTreeWidgetItem([("%s   [%s]" % (disp, u)) if u else disp])
             si.setData(0, ROLE, {"type": "signal", "dataset": d["dataset"], "analysis": d["analysis"], "name": name})
-            si.setToolTip(0, "%s in %s of %s — double-click to plot, drag onto a strip" % (name, d["analysis"],
+            si.setToolTip(0, "%s in %s of %s — double-click to plot, drag onto a strip" % (disp, d["analysis"],
                                                                                          d["dataset"]))
             si.setFlags(E.ItemIsEnabled | E.ItemIsSelectable | E.ItemIsDragEnabled)
             parent.addChild(si)

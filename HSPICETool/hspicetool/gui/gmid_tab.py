@@ -41,6 +41,7 @@ class GmidTab(QtWidgets.QWidget):
         self.form = gl.GmidForm()
         self.runner = None
         self._jobs = {}                  # job id -> label
+        self._open = set()               # job ids whose `finished` event is not handled yet
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
 
@@ -380,6 +381,7 @@ class GmidTab(QtWidgets.QWidget):
             return
         self.runner = JobRunner(1)
         self._jobs = {}
+        self._open = set()
         self.status.setRowCount(0)
         for label, argv, cwd in gl.commands(form, tool, prepared):
             job = Job(argv, cwd, label, "generic")
@@ -389,9 +391,11 @@ class GmidTab(QtWidgets.QWidget):
             self.status.setItem(r, 1, text_item("queued", False))
             self.status.setItem(r, 2, text_item(" ".join(argv[1:]), False))
             self._jobs[job.id] = r
+            self._open.add(job.id)
             self.runner.submit(job)
         self.stop_btn.setEnabled(True)
         self.win.watch_runner(self.runner, self._event)
+        self.win.show_log()
         self.win.log("gm/Id: %d run(s) queued, one at a time; LUTs go to %s"
                      % (len(self._jobs), form.resolved_lut_dir(self.win.netlist_path)))
 
@@ -409,7 +413,8 @@ class GmidTab(QtWidgets.QWidget):
             self.status.item(r, 1).setText(res.status)
             if res.first_error:
                 self.status.item(r, 2).setText(res.first_error)
-            done = all(self.runner.result(j) is not None for j in self._jobs)
+            done = ev.job_id in self._open and len(self._open) == 1     # the last `finished` event, handled once
+            self._open.discard(ev.job_id)
             if done:
                 n_ok = sum(1 for j in self._jobs if self.runner.result(j).status == "ok")
                 line = ("PASS: gm/Id %d/%d runs ok" % (n_ok, len(self._jobs)) if n_ok == len(self._jobs)
