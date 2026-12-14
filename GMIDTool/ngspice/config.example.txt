@@ -1,0 +1,72 @@
+# ------------------------------------------------------------------
+# gm/Id characterization config (ngspice) -- EXAMPLE, set up for SKY130.
+# Copy to config.txt (git-ignored), point it at your netlist, then, from this folder:
+#     python3 gmid_char.py config.txt
+# As it is, it runs the SKY130 example testbench (PDKs found through $PDK_ROOT) and
+# writes the LUTs to ../luts, where ../gmid_gui.py and ../gui_qt/ look by default.
+# For IHP SG13G2, start from examples/ihp-sg13g2/config.txt instead.
+# ------------------------------------------------------------------
+
+[simulator]
+command = ngspice
+n_jobs  = 7               # parallel ngspice runs (one per L)
+threads = 1               # OpenMP threads per run
+workdir = gmid_runs
+outdir  = ../luts         # GMIDTool/luts: the GUIs open it by default
+# SKY130's ngspice folder has no .spiceinit (only 'spinit'); the example brings its own
+# (ngbehavior=hsa, ng_nomodcheck, enable_noisy_r, as open_pdks and IIC-OSIC-TOOLS use).
+# Relative to where you run the script. It also keeps the shell's PDK setting out of the runs.
+spiceinit_dir = examples/sky130
+
+# xschem-style testbench: W = 1 um, nf = 1, L = {len_n} / {len_p}
+#   NMOS : gate = vvgs        drain = vvds        source = bulk = 0
+#   PMOS : gate = vvdd-vvgs   drain = vvdd-vvds   source = bulk = vvdd
+[netlist]
+file      = examples/sky130/tb_gmid.spice   # relative to where you run the script
+param_L   = len_n len_p
+param_vgs = vvgs
+param_vds = vvds
+param_vdd = vvdd
+L_unit    =               # SKY130 models use .option scale=1e-6: L is written in um
+
+# The netlist already has: .lib .../sky130.lib.spice tt   (corner only labels the files)
+[process]
+lib    =
+corner = tt
+temp   = 27
+
+[sweep]
+L   = 0.15 0.18 0.25 0.5 1 2 4     # um; 0.15 is the minimum for the 1.8 V devices
+vgs = 0.0 1.8 0.002
+vds = 0.0 1.8 0.02
+vdd = 1.8
+
+[device nch]
+type     = nmos
+instance = xmn.msky130_fd_pr__nfet_01v8      # inner BSIM4 device of the PDK wrapper
+W        = 1
+nf       = 1
+
+[device pch]
+type     = pmos
+instance = xmp.msky130_fd_pr__pfet_01v8
+W        = 1
+nf       = 1
+
+# BSIM4 op-point names. ngspice's cgg/cgs/cgd are intrinsic only (sign convention dQg/dVx);
+# the overlap capacitances cgso/cgdo/cgbo are added so that CGG equals the AC gate
+# capacitance (checked: Im(Ig)/(2 pi f), 0.0 % difference without the wrapper's nrs/nrd).
+[probes]
+ID  = id
+GM  = gm
+GDS = gds
+CGG = cgg + cgso + cgdo + cgbo
+CGS = cgso - cgs
+CGD = cgdo - cgd
+
+[noise]
+fmin     = 1
+fmax     = 1e9
+points   = 1
+vgs_step = 0.02
+vds_step = 0.1

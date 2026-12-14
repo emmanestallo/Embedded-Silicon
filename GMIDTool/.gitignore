@@ -1,0 +1,37 @@
+
+.claude/CLAUDE.md
+.claude/launch.json
+.claude/settings.json
+.claude/skills/analog-circuit-analysis/SKILL.md
+.claude/skills/pll-system-analysis/SKILL.md
+.claude/agents/opus-reviewer.md
+.claude/worktrees/cranky-babbage-078717/
+
+# ---- PDK-derived data: never commit (see README "Foundry data and NDA") ----
+# exported testbench and generated netlists
+netlist.sp
+*.sp
+# holds the model library path (config.example.txt is committed instead)
+config.txt
+# lookup tables built from the PDK models
+luts/
+*.npz
+*.mat
+# simulator runs and outputs (HSPICE)
+gmid_runs/
+*.lis
+*.st0
+*.sw0
+*.ac0
+*.tr0
+*.ic0
+*.pa0
+*.mt0
+*.ms0
+*.ma0
+# sizing plots and data from gmid_plot.py
+*.svg
+*.csv
+
+# Python
+__pycache__/

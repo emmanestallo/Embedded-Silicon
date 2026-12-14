@@ -1,0 +1,23 @@
+** sch_path: /foss/designs/GMIDTool/ngspice/examples/sky130/tb_gmid.sch
+**.subckt tb_gmid
+XMN dn gn GND GND sky130_fd_pr__nfet_01v8 L={len_n} W=1 nf=1 ad=0.29 as=0.29 pd=2.58 ps=2.58 nrd=0.29 nrs=0.29
++ sa=0 sb=0 sd=0 mult=1 m=1
+XMP dp gp vdd vdd sky130_fd_pr__pfet_01v8 L={len_p} W=1 nf=1 ad=0.29 as=0.29 pd=2.58 ps=2.58 nrd=0.29 nrs=0.29
++ sa=0 sb=0 sd=0 mult=1 m=1
+Vgn gn GND {vvgs}
+Vdn dn GND {vvds}
+Vgp gp GND {vvdd-vvgs}
+Vdp dp GND {vvdd-vvds}
+Vdd vdd GND {vvdd}
+**** begin user architecture code
+.lib $PDK_ROOT/sky130A/libs.tech/combined/sky130.lib.spice tt
+.param vvgs=0.9 vvds=0.9 vvdd=1.8 len_n=0.15 len_p=0.15
+.control
+save all
+op
+write tb_gmid.raw
+.endc
+**** end user architecture code
+**.ends
+.GLOBAL GND
+.end

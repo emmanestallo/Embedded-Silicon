@@ -1,0 +1,81 @@
+# ------------------------------------------------------------------
+# gm/Id characterization config -- EXAMPLE.
+# Copy to config.txt (git-ignored), set lib to your PDK, then:
+#     python3 gmid_char.py config.txt
+# Format: [section] headers, "key = value" lines, '#' comments.
+# Lists are space-separated. All voltages are magnitudes (VSG/VSD for PMOS).
+# ------------------------------------------------------------------
+
+[simulator]
+command = hspice          # executable (full path if not on $PATH)
+n_jobs  = 4               # parallel HSPICE runs (one per L) -- each takes a license
+workdir = gmid_runs       # netlists, .lis, .sw0
+outdir  = luts            # final LUTs: <name>_<corner>_<temp>C.npz / .mat
+
+# Testbench exported from your schematic.
+#   NMOS : gate = vgs        drain = vds        source = bulk = 0
+#   PMOS : gate = 'vdd-vgs'  drain = 'vdd-vds'  source = bulk = vdd
+#   l = L on both devices; W and nf fixed in the schematic.
+# vdd is held fixed ([sweep] vdd), so PMOS VSG = vgs and VSD = vds.
+[netlist]
+file      = netlist.sp
+param_L   = len_n len_p   # parameter names as used in your schematic (L may list several)
+param_vgs = vvgs
+param_vds = vvds
+param_vdd = vvdd
+
+# lib is optional: leave it empty if the exported netlist already includes the models.
+# corner and temp also label the output files.
+[process]
+lib    = /path/to/your/pdk/models/hspice/models.lib
+corner = TT
+temp   = 27               # degC
+
+[sweep]
+# L is in um
+L   = 0.10 0.20
+
+#in format start stop step (volts)
+vgs = 0.0 0.8 0.001
+vds = 0.0 0.8 0.010
+vdd = 0.8
+
+# One section per transistor in the testbench: [device <name>]
+#   instance : instance name in the netlist (hierarchical if needed, e.g. xmn.main)
+#   W, nf    : as set in the schematic; W in um, used only for ID/W normalization
+[device nch]
+type     = nmos
+instance = xnm0
+W        = 0.5
+nf       = 1
+
+[device pch]
+type     = pmos
+instance = xpm6
+W        = 0.5
+nf       = 1
+
+# Output quantities, probed as <name>(<instance>), e.g. gm(xnm0).
+# Left: LUT key (used by lookup, e.g. GM_ID). Right: HSPICE output name.
+# The LX element templates work too (in parentheses below): GM = lx7 is probed as lx7(xnm0).
+# Values are stored as magnitudes, so the sign of lx19/lx20 does not matter.
+[probes]
+ID    = id        # (lx4)
+GM    = gm        # (lx7)
+GDS   = gds       # (lx8)
+CGG   = cgg       # (lx18)
+CGD   = cgd       # (lx19)
+CGS   = cgs       # (lx20)
+
+
+# Optional drain-noise characterization (delete this section to skip it).
+# One extra .noise run per device and L. The device's drain is rewired through a 0 V
+# sense source + CCVS, so ONOISE = total drain noise current. The plain .noise spectrum
+# is stored as LUT key SID (A^2/Hz) at the frequencies NOISE_F.
+# The device's instance line must have the drain as its first node.
+[noise]
+fmin     = 1          # Hz   } .ac dec <points> fmin fmax  (fmax/fmin: whole decades)
+fmax     = 1e9        # Hz   }
+points   = 1          # points per decade
+vgs_step = 0.01       # V, noise bias grid (results are interpolated onto [sweep])
+vds_step = 0.01       # V

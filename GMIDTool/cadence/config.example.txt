@@ -1,0 +1,86 @@
+# ------------------------------------------------------------------
+# gm/Id characterization config (Cadence / Spectre) -- EXAMPLE.
+# Copy to config.txt (git-ignored), point it at your netlist, then:
+#     python3 gmid_char.py config.txt
+# Format: [section] headers, "key = value" lines, '#' comments.
+# Lists are space-separated. All voltages are magnitudes (VSG/VSD for PMOS).
+# ------------------------------------------------------------------
+
+[simulator]
+command = spectre         # executable (full path if not on $PATH)
+args    =                 # extra Spectre arguments, e.g. +aps  or  +aps +mt=4
+n_jobs  = 4               # parallel Spectre runs (one per L) -- each takes a license
+workdir = gmid_runs       # generated .scs, .log and <run>.raw/ PSF directories
+outdir  = luts            # final LUTs: <name>_<corner>_<temp>C.npz / .mat
+
+# Testbench exported from ADE (Simulation > Netlist > Create, the input.scs file).
+#   NMOS : gate = vgs        drain = vds        source = bulk = 0
+#   PMOS : gate = vdd-vgs    drain = vdd-vds    source = bulk = vdd
+#   l = L on both devices; W and nf fixed in the schematic.
+# vdd is held fixed ([sweep] vdd), so PMOS VSG = vgs and VSD = vds.
+# Spectre names are case-sensitive: parameter and instance names must match exactly.
+[netlist]
+file      = netlist.scs
+param_L   = len_n len_p   # parameter names as used in your schematic (L may list several)
+param_vgs = vvgs
+param_vds = vvds
+param_vdd = vvdd
+# Include files to leave out (file name only). ade_e.scs is ADE's encrypted copy of
+# netlist content; it can't be edited and would re-declare the swept parameters.
+skip_include = ade_e.scs
+
+# lib is optional: leave it empty if the netlist already includes the models
+# (ADE netlists normally do, e.g. include "...lib.scs" section=tt).
+# If set, the script adds:  include "<lib>" section=<corner>
+# corner and temp also label the output files.
+[process]
+lib    =
+corner = TT
+temp   = 27               # degC (replaces temp= in the netlist's options)
+
+[sweep]
+# L is in um
+L   = 0.02 0.05 0.10 0.15
+
+# start stop step (volts)
+vgs = 0.0 0.9 0.001
+vds = 0.0 0.9 0.010
+vdd = 0.9                 # must equal the PMOS supply if the netlist hard-codes it
+
+# One section per transistor in the testbench: [device <name>]
+#   instance : instance name in the netlist (hierarchical if needed, e.g. I0.N0)
+#   W, nf    : as set in the schematic; W in um, used only for ID/W normalization
+[device nch]
+type     = nmos
+instance = N0
+W        = 0.5
+nf       = 1
+
+[device pch]
+type     = pmos
+instance = P0
+W        = 0.5
+nf       = 1
+
+# Output quantities, saved as <instance>:<name>, e.g. N0:gm.
+# Left: LUT key (used by lookup, e.g. GM_ID). Right: Spectre operating-point name.
+[probes]
+ID    = id
+GM    = gm
+GDS   = gds
+CGG   = cgg
+CGD   = cgd
+CGS   = cgs
+
+
+# Optional drain-noise characterization (delete this section to skip it).
+# One extra Spectre run per device and L. The device's drain is rewired through a 0 V
+# sense source + CCVS, so the noise output 'out' = total drain noise current. The
+# spectrum is stored as LUT key SID (A^2/Hz) at the frequencies NOISE_F.
+# The device's instance line must have the drain as its first node.
+[noise]
+fmin     = 1          # Hz   } frequencies: fmin..fmax, <points> per decade
+fmax     = 1e9        # Hz   } (fmax/fmin: whole decades)
+points   = 1          # points per decade
+vgs_step = 0.01       # V, noise bias grid (results are interpolated onto [sweep])
+vds_step = 0.01       # V

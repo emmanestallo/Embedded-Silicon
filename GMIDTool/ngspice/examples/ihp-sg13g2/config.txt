@@ -1,0 +1,71 @@
+# ------------------------------------------------------------------
+# gm/Id characterization of IHP SG13G2 sg13_lv_nmos / sg13_lv_pmos with ngspice.
+# Runs as-is from this folder, with the PDKs found through $PDK_ROOT (local install,
+# e.g. PDK_ROOT=~/eda/pdks, or /foss/pdks in the IIC-OSIC-TOOLS container):
+#     cd GMIDTool/ngspice/examples/ihp-sg13g2
+#     python3 ../../gmid_char.py config.txt
+# ------------------------------------------------------------------
+
+[simulator]
+command = ngspice
+n_jobs  = 7               # parallel ngspice runs (one per L)
+threads = 1               # OpenMP threads per run
+workdir = gmid_runs
+outdir  = luts
+# IHP's .spiceinit loads the PSP model (OSDI) from $PDK_ROOT/$PDK and puts the model
+# folder on the search path, so '.lib cornerMOSlv.lib' resolves; PDK must be ihp-sg13g2.
+spiceinit_dir = $PDK_ROOT/ihp-sg13g2/libs.tech/ngspice
+env           = PDK=ihp-sg13g2
+
+# xschem-style testbench: w = 1u, ng = 1, l = {len_n} / {len_p}
+#   NMOS : gate = vvgs        drain = vvds        source = bulk = 0
+#   PMOS : gate = vvdd-vvgs   drain = vvdd-vvds   source = bulk = vvdd
+[netlist]
+file      = tb_gmid.spice
+param_L   = len_n len_p
+param_vgs = vvgs
+param_vds = vvds
+param_vdd = vvdd
+L_unit    = u             # IHP models are in real units: L is written as 0.13u
+
+# The netlist already has: .lib cornerMOSlv.lib mos_tt   (corner only labels the files)
+[process]
+lib    =
+corner = mos_tt
+temp   = 27
+
+[sweep]
+L   = 0.13 0.18 0.25 0.5 1 2 4     # um; 0.13 is the minimum for the 1.2 V lv devices
+vgs = 0.0 1.2 0.002
+vds = 0.0 1.2 0.02
+vdd = 1.2
+
+[device nch]
+type     = nmos
+instance = xmn.nsg13_lv_nmos         # inner PSP (OSDI 'N') device of the PDK wrapper
+W        = 1
+nf       = 1
+
+[device pch]
+type     = pmos
+instance = xmp.nsg13_lv_pmos
+W        = 1
+nf       = 1
+
+# PSP 103 op-point names. ngspice's cgg/cgs/cgd are intrinsic only; the overlap
+# capacitances cgsol/cgdol are added so that CGG equals the AC gate capacitance
+# (checked: Im(Ig)/(2 pi f): nmos 0.0 %, pmos within 0.8 %).
+[probes]
+ID  = ids
+GM  = gm
+GDS = gds
+CGG = cgg + cgsol + cgdol
+CGS = cgs + cgsol
+CGD = cgd + cgdol
+
+[noise]
+fmin     = 1
+fmax     = 1e9
+points   = 1
+vgs_step = 0.02
+vds_step = 0.1

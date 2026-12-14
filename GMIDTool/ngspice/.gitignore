@@ -1,0 +1,12 @@
+# Runs and results (with a foundry PDK these are NDA data: never commit them)
+config.txt
+!examples/*/config.txt
+luts/
+gmid_runs/
+*.npz
+*.mat
+*.raw
+*.log
+*.svg
+*.csv
+__pycache__/

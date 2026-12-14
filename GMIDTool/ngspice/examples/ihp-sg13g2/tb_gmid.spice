@@ -1,0 +1,21 @@
+** sch_path: /foss/designs/GMIDTool/ngspice/examples/ihp-sg13g2/tb_gmid.sch
+**.subckt tb_gmid
+XMN dn gn GND GND sg13_lv_nmos w=1u l={len_n} ng=1 m=1 mm_ok=1
+XMP dp gp vdd vdd sg13_lv_pmos w=1u l={len_p} ng=1 m=1 mm_ok=1
+Vgn gn GND {vvgs}
+Vdn dn GND {vvds}
+Vgp gp GND {vvdd-vvgs}
+Vdp dp GND {vvdd-vvds}
+Vdd vdd GND {vvdd}
+**** begin user architecture code
+.lib cornerMOSlv.lib mos_tt
+.param vvgs=0.6 vvds=0.6 vvdd=1.2 len_n=0.13u len_p=0.13u
+.control
+save all
+op
+write tb_gmid.raw
+.endc
+**** end user architecture code
+**.ends
+.GLOBAL GND
+.end

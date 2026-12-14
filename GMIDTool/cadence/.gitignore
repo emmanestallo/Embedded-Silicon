@@ -1,0 +1,12 @@
+# PDK-derived files: never commit
+config.txt
+*.scs
+luts/
+gmid_runs/
+*.npz
+*.mat
+*.raw/
+*.log
+*.svg
+*.csv
+__pycache__/
