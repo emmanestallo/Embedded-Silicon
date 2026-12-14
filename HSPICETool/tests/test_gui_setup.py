@@ -1293,6 +1293,23 @@ class Misc(GuiBase):
         self.assertIn("gate = vgs", g.findChildren(QtWidgets.QLabel)[-1].text() + "".join(
             lab.text() for lab in g.findChildren(QtWidgets.QLabel)))
 
+    def test_gmid_names_by_use(self):
+        write(self.nl, "* gm/Id testbench without .PARAM\nvdd vdd 0 dc vvdd\nvgn gn 0 dc vvgs\nvdn dn 0 dc vvds\n"
+                       "xmn dn gn 0 0 nch_dev l=len_n w=1u nf=nf\n.end\n")
+        s = S.Setup.new(self.nl)
+        s.params = [S.Param("nf", "2")]
+        s.save(self.setup_path)
+        w = self.open(restore=True)
+        g = w.gmid_tab
+        self.assertEqual([g.p_vgs.itemText(k) for k in range(g.p_vgs.count())],
+                         ["vvdd", "vvgs", "vvds", "len_n", "nf"])
+        self.assertEqual((g.p_L.currentText(), g.p_vgs.currentText(), g.p_vds.currentText(), g.p_vdd.currentText()),
+                         ("len_n", "vvgs", "vvds", "vvdd"))
+        self.assertEqual(g.devices.item(0, 4).text(), "2")                # nf from the design variable
+        self.assertFalse([m for m in g.validate() if "does not occur" in m or "nf" in m])
+        g.suggest()
+        self.assertEqual(w.setup.gmid["devices"][0]["nf"], "2")
+
     def test_gmid_characterize_with_stub_tool(self):
         w, tool = gmid_stub_window(self)
         g = w.gmid_tab

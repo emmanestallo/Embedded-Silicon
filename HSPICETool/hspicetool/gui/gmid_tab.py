@@ -26,9 +26,10 @@ __all__ = ["GmidTab", "CONTRACT"]
 CONTRACT = ("Testbench contract (GMIDTool README, 'The testbench netlist'): NMOS gate = vgs, drain = vds, "
             "source = bulk = 0; PMOS gate = vdd − vgs, drain = vdd − vds, source = bulk = vdd. Every device "
             "under test has l = L (the length parameter); W and nf are fixed in the schematic. vgs, vds, vdd and "
-            "the length parameter(s) are top-level .PARAMs. vdd is held fixed, so for PMOS the swept values are "
-            "VSG and VSD: all voltages in the LUTs are magnitudes. For noise runs the device's first node must be "
-            "the drain. gmid_char.py removes the netlist's analyses, .temp and output options and adds its own.")
+            "the length parameter(s) must be used by the netlist (source values, l = ...); a .PARAM definition of "
+            "them is optional, because gmid_char.py defines them. vdd is held fixed, so for PMOS the swept values "
+            "are VSG and VSD: all voltages in the LUTs are magnitudes. For noise runs the device's first node must "
+            "be the drain. gmid_char.py removes the netlist's analyses, .temp and output options and adds its own.")
 
 
 class GmidTab(QtWidgets.QWidget):
@@ -150,12 +151,12 @@ class GmidTab(QtWidgets.QWidget):
         if s.gmid:
             self.form = gl.GmidForm.from_dict(s.gmid)
         elif nl is not None:
-            self.form = gl.suggest(nl)
+            self.form = gl.suggest(nl, s)
             self.form.lut_dir = ""
         else:
             self.form = gl.GmidForm()
         f = self.form
-        names = [p.name for p in nl.params.values()] if nl is not None else []
+        names = gl.param_names(nl, s) if nl is not None else []
         for cb, val in ((self.p_L, " ".join(f.param_L)), (self.p_vgs, f.param_vgs), (self.p_vds, f.param_vds),
                         (self.p_vdd, f.param_vdd)):
             cb.clear()
@@ -239,8 +240,9 @@ class GmidTab(QtWidgets.QWidget):
     def on_setup_changed(self, what):
         if what == "all":
             self.load()
-        elif what == "netlist":
-            names = [p.name for p in self.win.netlist.params.values()] if self.win.netlist is not None else []
+        elif what in ("netlist", "params"):
+            nl = self.win.netlist
+            names = gl.param_names(nl, self.win.setup) if nl is not None else []
             self._busy = True
             for cb in (self.p_L, self.p_vgs, self.p_vds, self.p_vdd):
                 t = cb.currentText()
@@ -248,7 +250,7 @@ class GmidTab(QtWidgets.QWidget):
                 cb.addItems(names)
                 cb.setEditText(t)
             self._busy = False
-            if not self.win.setup.gmid and self.win.netlist is not None:
+            if not self.win.setup.gmid and nl is not None:
                 self.load()
             else:
                 self.validate()
@@ -342,7 +344,7 @@ class GmidTab(QtWidgets.QWidget):
             self.win.status("The netlist has not been read yet.")
             return
         keep = self.read_form()
-        f = gl.suggest(self.win.netlist)
+        f = gl.suggest(self.win.netlist, self.win.setup)
         f.lut_dir, f.gmidtool_path, f.selection, f.n_jobs = keep.lut_dir, keep.gmidtool_path, keep.selection, \
             keep.n_jobs
         self.win.setup.gmid = f.to_dict()

@@ -27,12 +27,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .deck import expand_runs, param_lines, fmt_temp, deck_stem, output_root
-from .netlist import rewrite_body, OWNED_OPTION_KEYS
+from .netlist import (rewrite_body, tokenize, split_kv, OWNED_OPTION_KEYS, PARAM_KEYWORDS, _SOURCE_WORDS,
+                      _E_G_WORDS)
 from .setup import atomic_write_text
 from .units import parse_eng
 
-__all__ = ["GmidForm", "GmidRun", "DEFAULT_PROBES", "find_gmidtool", "suggest", "selected_runs", "build",
-           "validate", "prepare", "commands", "explorer_command", "config_text"]
+__all__ = ["GmidForm", "GmidRun", "DEFAULT_PROBES", "find_gmidtool", "suggest", "used_names", "defined_names",
+           "param_names", "selected_runs", "build", "validate", "prepare", "commands", "explorer_command",
+           "config_text"]
 
 DEFAULT_PROBES = OrderedDict([("ID", "id"), ("GM", "gm"), ("GDS", "gds"), ("CGG", "cgg"), ("CGD", "cgd"),
                               ("CGS", "cgs")])
@@ -136,53 +138,234 @@ def find_gmidtool(setting_path=None):
     return None
 
 
+# ======================================================================== names the netlist uses
+# expression token: a number (with scale suffix), a name (with a following `(` for a call), any other character
+_EXPR_TOK = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?[A-Za-z]*|([A-Za-z_]\w*)(\s*\()?|.", re.S)
+_IDENT = re.compile(r"^[A-Za-z_]\w*$")
+_NODE_FUNCS = {"v", "vr", "vi", "vm", "vp", "vdb", "vt", "i", "ir", "ii", "im", "ip", "idb", "it",
+               "i1", "i2", "i3", "i4", "p"}          # their arguments are nodes or elements, not parameters
+_BUILTINS = {"temper", "hertz", "time", "pi"}
+_L_PATTERNS = [r"^l$", r"^len", r"^l_", r"^lch"]
+
+
+def _idents(text):
+    """Parameter names in an expression or value text, in order (repeats kept).
+
+    Numbers, called names (functions) and the arguments of v(), i() and the like are left out.
+    """
+    s, pos, out = str(text or ""), 0, []
+    while pos < len(s):
+        m = _EXPR_TOK.match(s, pos)
+        pos = m.end()
+        name = m.group(1)
+        if name is None:
+            continue
+        if m.group(2):
+            if name.lower() in _NODE_FUNCS:
+                depth = 1
+                while pos < len(s) and depth:
+                    depth += {"(": 1, ")": -1}.get(s[pos], 0)
+                    pos += 1
+            continue
+        if name.lower() not in _BUILTINS:
+            out.append(name)
+    return out
+
+
+def _element_names(inst):
+    """Names used by one element: its parameter values and its value text (source keywords, model left out)."""
+    out = []
+    for _k, v in inst.params:
+        out += _idents(v)
+    skip = {(inst.model or "").lower()}
+    if inst.letter in "vi":
+        skip |= _SOURCE_WORDS
+    elif inst.letter in "efgh":
+        skip |= _E_G_WORDS
+    out += [n for n in _idents(inst.value) if n.lower() not in skip]
+    return out
+
+
+def used_names(netlist, sources_only=False):
+    """Names the netlist references, in order of first appearance (file, line), case of the first use.
+
+    Looked at: parameter values and value text of the top-level elements and of the elements in
+    subcircuit bodies (minus the subcircuit's own parameters), .SUBCKT parameter defaults, and the
+    values of every .PARAM statement. Analyses and other control statements are not uses.
+    sources_only: the value text of top-level V sources only. Time O(netlist text).
+    """
+    files = {f: k for k, f in enumerate(netlist.files)}
+
+    def key(file, line):
+        return (files.get(file, len(files)), line)
+
+    entries = []                                    # (key, [names])
+    for i in netlist.instances:
+        if not sources_only or i.letter == "v":
+            entries.append((key(i.file, i.line), _element_names(i)))
+    if not sources_only:
+        defs, stack = [], list(netlist.subckts.values())
+        seen = set()
+        while stack:                                # every definition, nested ones too
+            d = stack.pop(0)
+            if id(d) in seen:
+                continue
+            seen.add(id(d))
+            defs.append(d)
+            stack.extend(d.nested.values())
+        local = {}                                  # lower subckt name -> its own parameter names
+        for d in defs:
+            local.setdefault(d.name.lower(), set()).update(k.lower() for k, _v in d.params)
+        for st in netlist.statements:
+            if st.keyword in PARAM_KEYWORDS and st.in_subckt:
+                for t in tokenize(st.text)[1:]:
+                    kv = split_kv(t)
+                    if kv:
+                        local.setdefault(st.in_subckt.lower(), set()).add(kv[0].lower())
+
+        def scope(d):
+            out = set()
+            while d is not None:
+                out |= local.get(d.name.lower(), set())
+                d = d.parent
+            return out
+
+        byname = {d.name.lower(): d for d in reversed(defs)}
+        for d in defs:
+            outer = scope(d.parent)
+            entries.append((key(d.file, d.line), [n for _k, v in d.params for n in _idents(v)
+                                                  if n.lower() not in outer]))
+            inner = scope(d)
+            for i in d.instances:
+                entries.append((key(i.file, i.line), [n for n in _element_names(i) if n.lower() not in inner]))
+        for st in netlist.statements:
+            if st.keyword not in PARAM_KEYWORDS:
+                continue
+            inner = scope(byname.get(st.in_subckt.lower())) if st.in_subckt else set()
+            names = []
+            for t in tokenize(st.text)[1:]:
+                kv = split_kv(t)
+                if kv:
+                    names += [n for n in _idents(kv[1]) if n.lower() not in inner]
+            entries.append((key(st.file, st.line), names))
+    entries.sort(key=lambda e: e[0])
+    out = OrderedDict()
+    for _k, names in entries:
+        for n in names:
+            out.setdefault(n.lower(), n)
+    return list(out.values())
+
+
+def _design_vars(setup):
+    """Enabled design variables of a setup: OrderedDict lower name -> (name, value text); first wins."""
+    out = OrderedDict()
+    for p in (setup.params if setup is not None else []):
+        k = p.name.strip()
+        if p.enabled and k:
+            out.setdefault(k.lower(), (k, p.value_text))
+    return out
+
+
+def defined_names(netlist, setup=None):
+    """Lower names the testbench copy defines: netlist .PARAMs, design variables, enabled corners' parameters."""
+    out = set(netlist.params)
+    out |= set(_design_vars(setup))
+    for c in (setup.corners if setup is not None else []):
+        if c.enabled:
+            out |= {k.strip().lower() for k in c.params if k.strip()}
+    return out
+
+
+def param_names(netlist, setup=None):
+    """Names for the parameter pickers: netlist .PARAMs, names the netlist uses, enabled design variables."""
+    out = OrderedDict()
+    for p in netlist.params.values():
+        out.setdefault(p.name.lower(), p.name)
+    for n in used_names(netlist):
+        out.setdefault(n.lower(), n)
+    for k, (n, _v) in _design_vars(setup).items():
+        out.setdefault(k, n)
+    return list(out.values())
+
+
 # ======================================================================== suggestions
-def _num_um(text):
-    """Width text of a netlist -> um text ('' if unknown). Values < 1e-3 are taken as metres."""
+def _um_text(v):
+    """Width in the netlist's unit -> um text ('' if not positive). Values < 1e-3 are taken as metres."""
+    if v is None or v <= 0:
+        return ""
+    return "%g" % (v * 1e6 if v < 1e-3 else v)
+
+
+def _number(text, tables, depth=0):
+    """Value of a number or a parameter name, looked up in `tables` (dicts lower name -> value text) in
+    order and followed through further names; None when it is an expression or not found."""
+    t = (text or "").strip().strip("'\"{}").strip()
     try:
-        v = parse_eng(text)
+        return parse_eng(t)
     except ValueError:
-        return ""
-    if v <= 0:
-        return ""
-    um = v * 1e6 if v < 1e-3 else v
-    return "%g" % um
+        pass
+    if depth > 8 or not _IDENT.match(t):
+        return None
+    for tab in tables:
+        if t.lower() in tab:
+            return _number(tab[t.lower()], tables, depth + 1)
+    return None
 
 
-def suggest(netlist):
-    """A GmidForm pre-filled from a scanned netlist: parameter names and MOSFET/X instances."""
+def _length_names(text):
+    """Length parameter name(s) in an l= value: a bare name, else the one name of an expression (or its one
+    name that looks like a length); [] when there is none or it is ambiguous."""
+    t = (text or "").strip().strip("'\"{}").strip()
+    if _IDENT.match(t):
+        return [t]
+    ids = list(OrderedDict((n.lower(), n) for n in _idents(t)).values())
+    if len(ids) == 1:
+        return ids
+    ls = [n for n in ids if any(re.match(p, n.lower()) for p in _L_PATTERNS)]
+    return ls if len(ls) == 1 else []
+
+
+def suggest(netlist, setup=None):
+    """A GmidForm pre-filled from a scanned netlist (and the setup's design variables, when given).
+
+    Parameter names are found by their use in the netlist (l= of the devices, source values) as well
+    as by .PARAM definitions; W and nf are resolved through the design variables and the netlist's
+    .PARAMs and left empty when they cannot be resolved (validate then asks for them).
+    """
     f = GmidForm()
-    names = OrderedDict((k, p.name) for k, p in netlist.params.items())
+    dvars = _design_vars(setup)
+    dvals = OrderedDict((k, v) for k, (_n, v) in dvars.items())
+    nvals = OrderedDict((k, p.value) for k, p in netlist.params.items())
+    cands = OrderedDict((n.lower(), n) for n in param_names(netlist, setup))
+    src = OrderedDict((n.lower(), n) for n in used_names(netlist, sources_only=True))
 
-    def pick(patterns):
-        for pat in patterns:
-            for k, n in names.items():
-                if re.match(pat, k):
-                    return n
+    def pick(patterns, pools=(src, cands)):
+        for pool in pools:                          # a name a voltage source uses wins
+            for pat in patterns:
+                for k, n in pool.items():
+                    if re.match(pat, k):
+                        return n
         return ""
 
     devs = [i for i in netlist.instances if i.letter == "m" or (i.letter == "x" and i.param("l") is not None)]
-    lnames = []
+    lnames = OrderedDict()
     for i in devs:
-        lv = (i.param("l") or "").strip().strip("'\"{}").strip()
-        if lv.lower() in names and names[lv.lower()] not in lnames:
-            lnames.append(names[lv.lower()])
-    f.param_L = lnames or ([pick([r"^l$", r"^len", r"^l_", r"^lch"])] if pick([r"^l$", r"^len", r"^l_", r"^lch"])
-                           else ["L"])
+        for n in _length_names(i.param("l")):
+            p = netlist.params.get(n.lower())
+            lnames.setdefault(n.lower(), p.name if p is not None else n)
+    lpick = pick(_L_PATTERNS, (cands,))
+    f.param_L = list(lnames.values()) or ([lpick] if lpick else ["L"])
     f.param_vgs = pick([r"^v?vgs$", r"^vgs", r"^vg$"]) or "vgs"
     f.param_vds = pick([r"^v?vds$", r"^vds", r"^vd$"]) or "vds"
     f.param_vdd = pick([r"^v?vdd$", r"^vdd", r"^vsup", r"^supply"]) or "vdd"
-    vdd = netlist.params.get(f.param_vdd.lower())
-    if vdd is not None:
-        try:
-            v = parse_eng(vdd.value.strip("'\" "))
-            if v > 0:
-                f.vdd = "%g" % v
-                f.vgs = "0 %g 0.001" % v
-                f.vds = "0 %g 0.01" % v
-        except ValueError:
-            pass
+    v = _number(f.param_vdd, (nvals, dvals))          # the netlist definition, else the design variable
+    if v is not None and v > 0:
+        f.vdd = "%g" % v
+        f.vgs = "0 %g 0.001" % v
+        f.vds = "0 %g 0.01" % v
     used = set()
+    # W and nf as the testbench copy sees them: a design variable replaces the netlist's definition there
+    tables = (dvals, nvals)
     for i in devs:
         model = i.model or i.name
         ml = model.lower()
@@ -191,9 +374,11 @@ def suggest(netlist):
         if name.lower() in used:
             name = re.sub(r"[^\w]", "_", "%s_%s" % (model, i.name))
         used.add(name.lower())
+        nf = i.param("nf")
+        nfv = 1.0 if nf is None else _number(nf, tables)
+        nf_text = "%d" % nfv if nfv is not None and nfv >= 1 and nfv == int(nfv) else ""
         f.devices.append(OrderedDict([("name", name), ("type", typ), ("instance", i.name),
-                                      ("W", _num_um(i.param("w") or "") or "1"),
-                                      ("nf", (i.param("nf") or "1").strip("'\" ") or "1")]))
+                                      ("W", _um_text(_number(i.param("w"), tables))), ("nf", nf_text)]))
     f.lut_dir = os.path.join(netlist.dir, "luts")
     return f
 
@@ -237,9 +422,28 @@ def validate(setup, netlist, form):
     names = [x.lower() for x in form.param_L + [form.param_vgs, form.param_vds, form.param_vdd]]
     if len(set(names)) != len(names):
         p.append("the L, vgs, vds and vdd parameters must have different names")
+    # gmid_char.py defines the swept names itself: they must be used, a definition is optional
+    used = {n.lower() for n in used_names(netlist)}
+    defined = defined_names(netlist, setup)
     for n in form.param_L + [form.param_vgs, form.param_vds, form.param_vdd]:
-        if n and n.lower() not in netlist.params:
-            p.append("parameter %s is not defined by a top-level .PARAM in the netlist" % n)
+        if not n or not _IDENT.match(n):
+            continue
+        if n.lower() not in used and n.lower() not in defined:
+            p.append("parameter %s does not occur in the netlist (no element, source or .PARAM uses or defines "
+                     "it); check the name on the form" % n)
+        elif n.lower() not in used:
+            p.append("note: parameter %s is defined but no element, source or parameter value in the netlist "
+                     "uses it; sweeping it has no effect" % n)
+    swept = set(names)
+    missing = OrderedDict()
+    for d in form.devices:
+        inst = netlist.instance(str(d.get("instance", "")).strip().split(".")[0] or "-")
+        for n in (_element_names(inst) if inst is not None else []):
+            if n.lower() not in swept and n.lower() not in defined:
+                missing.setdefault(n.lower(), (n, inst.name))
+    for n, iname in missing.values():
+        p.append("note: instance %s uses parameter %s, which is defined neither in the netlist nor in the "
+                 "design variables; the simulator stops on it" % (iname, n))
     try:
         Ls = _floats(form.L)
         if not Ls or any(x <= 0 for x in Ls):

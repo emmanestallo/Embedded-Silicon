@@ -615,9 +615,9 @@ python3 hspice.py --view output
 
 ## GMIDTool link
 
-The gm/Id tab drives GMIDTool's `gmid_char.py` on a gm/Id testbench netlist opened in HSPICETool. The testbench follows the GMIDTool contract (GMIDTool README, section *The testbench netlist*): NMOS gate at `vgs`, drain at `vds`, source and bulk at `0`; PMOS gate at `vdd − vgs`, drain at `vdd − vds`, source and bulk at `vdd`; `l = L` on every device under test; `vgs`, `vds`, `vdd` and the length parameter(s) are top-level `.PARAM`s; for noise runs the first node of the device is the drain.
+The gm/Id tab drives GMIDTool's `gmid_char.py` on a gm/Id testbench netlist opened in HSPICETool. The testbench follows the GMIDTool contract (GMIDTool README, section *The testbench netlist*): NMOS gate at `vgs`, drain at `vds`, source and bulk at `0`; PMOS gate at `vdd − vgs`, drain at `vdd − vds`, source and bulk at `vdd`; `l = L` on every device under test; for noise runs the first node of the device is the drain. `vgs`, `vds`, `vdd` and the length parameter(s) must be used by the netlist (in a source value, an `l=` value or another parameter value); a `.PARAM` definition of them is optional, because `gmid_char.py` removes any definition of these names and appends its own `.param` line. A testbench exported from a schematic often has none.
 
-**Use.** **Suggest from netlist** fills the parameter names and the MOSFET instances; set the L list (µm), the vgs and vds sweeps (start stop step, V), vdd, the probes (ID, GM and GDS are required), optional noise settings, parallel runs and the LUT directory; tick corner × temperature pairs (none ticked: all runs). **Characterize** writes, per selected run:
+**Use.** **Suggest from netlist** fills the parameter names and the MOSFET instances (see *Suggestions* below); set the L list (µm), the vgs and vds sweeps (start stop step, V), vdd, the probes (ID, GM and GDS are required), optional noise settings, parallel runs and the LUT directory; tick corner × temperature pairs (none ticked: all runs). **Characterize** writes, per selected run:
 
 | File | Content |
 |---|---|
@@ -626,6 +626,17 @@ The gm/Id tab drives GMIDTool's `gmid_char.py` on a gm/Id testbench netlist open
 | `output/gmid/<run>/gmid_runs/` | GMIDTool's work directory |
 
 It then runs `gmid_char.py <config>` in the GMIDTool directory, one corner after the other; each starts its own parallel simulator runs. **Open LUTs in gm/Id Explorer** starts `gui_qt/gmid_gui_qt.py <LUT directory>`.
+
+**Suggestions.** The parameter lists offer the netlist's top-level `.PARAM`s, the names the netlist uses (element parameter values, source values, `.SUBCKT` parameter defaults and `.PARAM` values; names local to a subcircuit and the analyses do not count) and the enabled design variables.
+
+| Field | Suggested from |
+|---|---|
+| L parameter(s) | the `l=` value of each device under test: a bare name (quotes and braces removed), defined or not; in an expression its only name, or its only name that looks like a length (`l`, `len…`, `l_…`, `lch…`); several devices give several names |
+| vgs, vds, vdd parameters | name patterns (`vgs`, `vvgs`, `vg`; `vds`, `vvds`, `vd`; `vdd`, `vvdd`, `vsup…`, `supply…`), first among the names a voltage source uses, then among all listed names |
+| vdd value and the vgs, vds sweep ranges | the netlist's definition of the vdd parameter, else the design variable, else 0.8 V |
+| W and nf of a device | the number on the instance; a parameter name is resolved through the design variables, then the netlist's `.PARAM`s, as in the testbench copy, where a design variable replaces the netlist's definition. A value that cannot be resolved (an expression, an undefined name) leaves the field empty, and **Characterize** stays blocked until it is filled in |
+
+**Checks of the parameter names.** A name that the netlist neither uses nor defines (a `.PARAM`, a design variable or a corner parameter) blocks **Characterize**. A name that is defined but used nowhere gives a note: its sweep would have no effect. A parameter used on a device under test that is neither swept nor defined in the netlist, the design variables or a corner gives a note: the simulator would stop on it.
 
 **LUT names.** GMIDTool names each LUT `<device>_<corner>_<temperature>C.npz` in the LUT directory (default `<netlist dir>/luts`), with characters other than letters, digits and `_` replaced by `_`. The corner is the HSPICETool corner name and the temperature the run temperature, so corner `ss` at −40 °C gives `nch_ss__40C.npz` for device `nch`.
 
@@ -784,7 +795,7 @@ The G element carries the current −gneg·v + gcub·v³ from `out` to ground: a
 
 ## Verification status and limitations
 
-**Tested on synthetic data; six self-check runs against HSPICE.** All 495 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
+**Tested on synthetic data; six self-check runs against HSPICE.** All 504 unit tests use synthetic netlists, synthetic result files written by `hspicetool/results/synth.py`, and `tests/fake_hspice.py` as the simulator. The only observations on a real HSPICE are those of the [server self-check](#server-self-check) runs of 2026-12-12 (HSPICE 2020 or newer, main case only) and 2026-12-13 (five runs: main case and `--rf`, `--rf`, `--pn` twice, `--mc`), as the engineer reported them:
 
 | Observed | Consequence |
 |---|---|
@@ -814,9 +825,9 @@ Still unobserved: the names written for `.PHASENOISE` methods 1 and 2 and for el
 | Runner, command line, self-check evaluation | `test_runner`, `test_cli`, `test_selfcheck` | 73 |
 | Result readers | `test_postfile`, `test_measfile`, `test_lisfile`, `test_touchstone`, `test_dataset`, `test_collect`, `test_linparams` | 110 |
 | Calculator | `test_wavemath` | 53 |
-| Setup window and theme | `test_gui_setup`, `test_theme` | 47 |
+| Setup window and theme | `test_gui_setup`, `test_theme` | 48 |
 | Waveform viewer | `test_viewer_model`, `test_viewer_gui` | 100 |
-| gm/Id link | `test_gmidlink` | 5 |
+| gm/Id link | `test_gmidlink` | 13 |
 | Self-check schematics | `test_schematics` | 7 |
 | Reference check | `test_check_refs` | 3 |
 
@@ -891,6 +902,8 @@ When nothing fits there, the layout is inferred from the data and a "layout infe
 | The viewer shows no SN spectrum although `<stem>.snf0` exists | hover the run in the results tree: its tooltip lists the reader's warnings, among them the one for `<stem>.snf0` (for example "no layout fits") |
 | "not an ASCII post file" | set `POST` to 2 on the Options tab (binary output is not read) and run again |
 | Runs stay `queued` or HSPICE waits for a licence | lower *Parallel jobs* (Options tab) or `-j`; each simulator job takes a licence, and a Monte Carlo split multiplies the runs |
+| gm/Id tab: "parameter … does not occur in the netlist" | the name on the form is neither used by the netlist (source value, `l=` value, parameter value) nor defined; correct the name on the form or use **Suggest from netlist**. A `.PARAM` definition is not needed |
+| gm/Id tab: W or nf of a device is empty | the instance gives W or nf as a parameter or expression that could not be resolved; enter the value (W in µm, nf an integer) or define the parameter as a design variable |
 | gm/Id tab: GMIDTool not found | set the location on the tab or `export GMIDTOOL_HOME=<GMIDTool directory>`; the directory must contain `gmid_char.py` |
 | Viewer shows no measures | the measure files `<stem>.mt#/.ms#/.ma#` are missing: check that the `.MEASURE` lines are enabled and that the run is `ok` |
 | HSPICE stops with "definition … is used but contains an unresolved instance definition" or "missing model, subckt, or definition" | HSPICE does not name the missing definition. `python3 check_refs.py <netlist.sp>` lists every subcircuit and model name the netlist uses without defining it; with `--lib <model file> …` it also looks for each name in those files and reports the `.LIB` section it stands in (compare it with the corner's section). Names inside encrypted blocks cannot be seen. Common causes: a device kind whose section is not selected, device names of another netlist dialect, a lower-level cell that was not netlisted |
