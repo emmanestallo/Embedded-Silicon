@@ -1,3 +1,8 @@
 # Machine-local Claude Code settings
 settings.local.json
 .claude/settings.local.json
+
+# Local copies of other repositories and vendor manuals
+/GMIDTool/
+/HSPICEGuides/
+/ICDesigner/
