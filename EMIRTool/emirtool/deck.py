@@ -77,12 +77,12 @@ def deck_path(setup):
 
 
 def spf_file(setup):
-    """The power SPF file; the path as typed when it does not match exactly one file (a preview then still has a
-    text, the validation reports it)."""
+    """The power SPF file; the path as typed when no file matches (a preview then still has a text, the validation
+    reports it)."""
     try:
         return E.spf_path(setup.extraction)
     except FlowError:
-        return E.resolve(setup.extraction, setup.extraction.spf_file)
+        return core.join(E.verif_dir(setup.extraction), E.spf_text(setup.extraction))
 
 
 def path_of(setup, what):

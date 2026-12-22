@@ -26,6 +26,9 @@ class Registry(unittest.TestCase):
                 same = X.field_switches(s.field)
                 self.assertEqual(len(set((o.kind, o.default, o.required, o.minimum, o.label) for o in same)), 1, s)
                 self.assertTrue(s.label)
+                if s.choices:
+                    self.assertEqual(s.kind, "text")
+                    self.assertIn(s.default, s.choices)
         self.assertEqual([X.switches(s)[0].kind for s in X.STEPS], ["flag"] * 3)
         self.assertEqual([X.output_field(s) for s in X.STEPS], ["cdl_file", "gds_file", ""])
         self.assertEqual([X.producer(f) for f in ("cdl_file", "gds_file", "cfg_file")], ["cdl", "gds", ""])
@@ -45,12 +48,13 @@ class Registry(unittest.TestCase):
         checked = [e for e in known if e.verified]
         self.assertEqual([(e.step, e.name, e.default, e.source) for e in checked], [
             ("cdl", "-s", "./CDLOUT/{cell}.cdl", "engineer's statement, 2026-12-23"),
-            ("gds", "-l", "./STREAMOUT/{cell}.gds", "engineer's statement, 2026-12-23")])
+            ("gds", "-l", "./STREAMOUT/{cell}.gds", "engineer's statement, 2026-12-23"),
+            ("lpe", "-corner", "rcbest", "engineer's statement, 2026-12-23")])
         for e in known:
             self.assertEqual(e.source == "engineer's flow description, 2026-12-22", not e.verified)
         listed = [line.split()[0] for line in report if X.SOURCE in line]
         self.assertEqual(listed, [e.name for e in known if not e.verified])
-        self.assertIn("Unchecked: %d of %d switches" % (len(X.SWITCHES) - 2, len(X.SWITCHES)), report[0])
+        self.assertIn("Unchecked: %d of %d switches" % (len(X.SWITCHES) - 3, len(X.SWITCHES)), report[0])
         self.assertFalse([line for line in report if "confirmed by the engineer" in line or X.CONFIRMED in line])
 
     def test_readme_tables(self):

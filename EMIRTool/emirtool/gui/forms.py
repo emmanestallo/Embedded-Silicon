@@ -39,7 +39,9 @@ OWN = {
                 "and Cell come from the names of the folders in it; no file is read. Empty: no lists.", ""),
     "xcalibre": ("xcalibre command", _COMMAND + " One setting for the three steps that use it.", ""),
     "spf_file": (E.SPF_LABEL, "Path or pattern (* and ?) of the power SPF file this step writes. " + _NAMES +
-                 " Without it the step ends 'unverified'.", "path or pattern of the file this step writes"),
+                 " {date} is any run date, eight digits; {corner}, {temp} (-40 is m40) and {mode} are the values of "
+                 "this form. Of several matches the one modified last is used. Empty: the step ends 'unverified'.",
+                 "path or pattern of the file this step writes"),
     "subckt.instance": ("Instance name", "Name of the cell instance at the top level; starts with X.", ""),
     "subckt.subckt_file": ("Instance file", "File this step writes; the deck includes it. " + _EMIR_NAMES, ""),
     "sig.get_pins": ("SKILL file", "SKILL script that lists the pins of the cell, as Virtuoso finds it.", ""),
@@ -152,10 +154,13 @@ class Binder(object):
             w.editingFinished.connect(lambda: self.load(key))         # shows the absolute path
         return w
 
-    def pick(self, key, opening):
-        """A line edit with a list of names; opening(): called before the whole list opens, to read it again."""
+    def pick(self, key, opening=lambda: None):
+        """A line edit with a list of names, at first the known values of the registry; opening(): called before the
+        whole list opens, to read it again."""
         _, tip, placeholder = texts(key)
-        return self.add(key, PickEdit(opening, tip, placeholder))
+        w = self.add(key, PickEdit(opening, tip, placeholder))
+        w.set_names([c for s in _registry(key)[:1] for c in s.choices])
+        return w
 
     def box(self, key, lines=3):
         _, tip, placeholder = texts(key)
@@ -297,7 +302,8 @@ class Form(QtWidgets.QWidget):
         self.row += 1
 
     def long(self, key, browse="", state=False, widget=None, directory=False, buttons=()):
-        """A field over the whole row; browse: title of the file dialog; state: a line with the file and its state."""
+        """A field over the whole row; browse: title of the file dialog; state: a line with the file and its state,
+        "below": the state on a line of its own."""
         widget = widget or self.binder.line(key)
         self.label(key, widget, self.row, 0)
         cell = QtWidgets.QHBoxLayout()
@@ -311,7 +317,7 @@ class Form(QtWidgets.QWidget):
         self.grid.addLayout(cell, self.row, 1, 1, self.last - 1)
         self.row += 1
         if state:
-            self.states[key] = FileState()
+            self.states[key] = FileState(state == "below")
             self.grid.addWidget(self.states[key], self.row, 1, 1, self.last - 1)
             self.row += 1
         return widget

@@ -177,19 +177,16 @@ class Judge(RunBase):
         self.assertEqual(self.run_steps()["lpe"].status, "failed")
 
     def test_lpe_glob(self):
-        """Stale matches are named; glob characters of the cell name are not wildcards."""
+        """Matches of earlier runs are counted; glob characters of the cell name are not wildcards."""
         self.ex.cell = "my[c]ell"
         self.ex.spf_file = "out/{cell}*.spf*"
         self.write("out/my[c]ell.old.spf", b"old")
         self.write("out/mycell.spf", b"another cell")
         self.scenario("", "out/my[c]ell.spf")
         res = self.run_steps()
-        self.assertEqual(res["lpe"].status, "failed")
-        self.assertIn("lpe.fresh got unchanged: out/my[c]ell.old.spf expected", res["lpe"].first_error)
-        os.unlink(self.path("out/my[c]ell.old.spf"))
-        res = self.run_steps()
         self.assertEqual(res["lpe"].status, "ok")
-        self.assertIn("1 file(s), 60 bytes: out/my[c]ell.spf", res["lpe"].checks[2].got)
+        self.assertRegex(res["lpe"].checks[2].got, r"^out/my\[c\]ell\.spf, 60 bytes, modified \S+ \S+$")
+        self.assertEqual(res["lpe"].checks[3].got, "1 new or rewritten, 1 unchanged of earlier runs")
 
     def test_subckt_scan(self):
         cases = ((b"* .SUBCKT mycell\n.subcktx mycell\n", (0, "", False)),

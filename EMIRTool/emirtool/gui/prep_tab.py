@@ -197,11 +197,11 @@ class PrepTab(QtWidgets.QWidget):
     def _lpe(self, form):
         inner = Form(self.binder, 2)
         inner.long("xcalibre")
-        inner.short("mode", "corner")
+        inner.short("mode", ("corner", self.binder.pick("corner")))
         inner.short("res", "cap")
         inner.short("temp", "inc")
         inner.long("cfg_file")
-        inner.long("spf_file", state=True)
+        inner.long("spf_file", state="below")
         self.inputs = {}
         for name in [s.field for s in X.switches("lpe") if s.role == "input"]:
             label, tip, _ = texts(name)

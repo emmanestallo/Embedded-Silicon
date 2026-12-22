@@ -177,7 +177,7 @@ class Chain(FlowDir):
                 (b".SUBCKT mycell A VDD VSS\n", "subckt.pins", "missing in SPF: B"),
                 (b".SUBCKT mycell a B VDD VSS\n", "subckt.pins", "differ only in case"),
                 (b".SUBCKT MyCell A B VDD VSS\n", "subckt.spf", "MyCell, differs only in case"),
-                (b".SUBCKT other A B VDD VSS\n", "subckt.spf", "other expected .SUBCKT mycell"),
+                (b".SUBCKT other A B VDD VSS\n", "subckt.spf", "other in mycell.pwr.spf, modified "),
                 (b"* none\n", "subckt.spf", "no .SUBCKT line")):
             self.write("mycell.pwr.spf", spf)
             self.failed("subckt", check, text, ["subckt"])
@@ -272,7 +272,8 @@ class Rules(FlowDir):
         self.extracted()
         self.assertEqual(P.validate(self.s, ["subckt"])[0], [])
         self.write("mycell.2.spf", b"x")
-        self.check(0, ["subckt"], "spf_file", "2 files match mycell*.spf: mycell.2.spf, mycell.pwr.spf",
+        os.utime(self.path("mycell.2.spf"), (1, 1))
+        self.check(1, ["subckt"], "spf_file", "2 files match in one folder, the newest is used: mycell.pwr.spf",
                    extraction__spf_file="{cell}*.spf")
         for bad in ("", "I0", "X I", "X'0"):
             self.check(0, ["subckt"], "subckt.instance", "must start with X", subckt__instance=bad)

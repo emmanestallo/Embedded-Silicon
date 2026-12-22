@@ -15,6 +15,7 @@ import re
 
 from . import core
 from .core import FlowError, check
+from .xcalibre import SPF_EXACT
 
 __all__ = ["cdl_pins", "spf_definition", "spf_quick", "compare_pins", "instance_text", "instance_words", "make",
            "preview"]
@@ -159,8 +160,8 @@ def preview(cdl, cell, instance):
 
 
 def make(cell, cdl, spf, instance, out, force=False, base="."):
-    """Check both files and write the instance file: (checks, note lines). `spf` is a glob pattern that must match one
-    file; relative paths are seen from base."""
+    """Check both files and write the instance file: (checks, note lines). `spf` is a glob pattern, core.newest()
+    chooses among several matches; relative paths are seen from base."""
     checks, notes, pins, other = [], [], None, None
     want = ".SUBCKT %s" % cell
     try:
@@ -169,13 +170,18 @@ def make(cell, cdl, spf, instance, out, force=False, base="."):
     except FlowError as e:
         checks.append(check("subckt.cdl", False, e, "one definition %s" % want))
     try:
-        path = core.one_match(base, spf, "power SPF file")
-        name, other = spf_definition(path)
+        chosen = core.pick(base, spf, "power SPF file")
+        notes.append("power SPF file: %s" % chosen.text())
+        if chosen.beside:
+            notes.append("warning: power SPF file: %s. %s" % (chosen.warning(base), SPF_EXACT))
+        name, other = spf_definition(chosen.path)
         same = name == cell
         got = "%s, %d pins" % (name, len(other)) if same else "%s%s" % (
             name or "no name", ", differs only in case" if name.lower() == cell.lower() else "")
+        got += " in %s, modified %s" % (core.seen_from(base, chosen.path), core.stamp(chosen.signature))
+        if chosen.beside:
+            got += ", the newest of %d matches in its folder" % (len(chosen.beside) + 1)
         checks.append(check("subckt.spf", same, got, want))
-        notes.append("power SPF file: %s" % path)
         other = other if same else None
     except FlowError as e:
         checks.append(check("subckt.spf", False, e, want))

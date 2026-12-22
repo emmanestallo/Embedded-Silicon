@@ -5,7 +5,8 @@ One JSON file, by default `emirtool.json` in the current directory. The top-leve
 the folders and the CDL, GDS and LPE steps; `subckt`, `sig` and `vec` the other preprocessing steps; `run` the XA run.
 A missing section or key gets its default. Keys this version does not know, at the top level and inside a section, are
 kept and written back. The section of a removed step (REMOVED_STEP) is dropped, with a line in Setup.notes when the step
-was selected. Saving is atomic (temporary file + rename).
+was selected; the former default of spf_file is replaced, with a line as well. Saving is atomic (temporary file and
+rename).
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
 lies under its directory. extraction.verif_dir (the extraction commands), extraction.lib_dir (the libraries that are
@@ -30,6 +31,8 @@ __all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "REMOVED_STEP", "REMOVE
 SCHEMA_VERSION = 2
 SETUP_NAME = "emirtool.json"
 OLD_SPF_KEY = "lpe_output"                                    # name of extraction.spf_file in version 0.1.0
+OLD_SPF_DEFAULT = "{cell}.pwr.spf"                            # its default, a guess, up to version 0.5.0
+OLD_SPF_TEXT = "spf_file was the former default %s, a guess, and is now %s" % (OLD_SPF_DEFAULT, X.SPF_DEFAULT)
 REMOVED_STEP = "config"                                       # step and section of the versions 0.2.0 to 0.3.4
 REMOVED_TEXT = "the step %s was removed in version 0.4.0: the verification folder is expected to exist" % REMOVED_STEP
 _tmp_ids = itertools.count(1)
@@ -134,7 +137,7 @@ class Extraction:
     temp: str = X.field_default("temp")
     inc: str = X.field_default("inc")
     cfg_file: str = X.field_default("cfg_file")
-    spf_file: str = "{cell}.pwr.spf"                      # path or glob of the power SPF file the LPE writes
+    spf_file: str = X.SPF_DEFAULT                         # path or glob of the power SPF file the LPE writes
     extra_args: dict = field(default_factory=_all_steps(""))      # step -> further arguments (shlex)
     steps: dict = field(default_factory=_all_steps(True))         # step -> selected
     cfg: list = field(default_factory=X.cfg_defaults)             # [[key, value], ...] in file order
@@ -399,6 +402,9 @@ class Setup:
             raise SetupError("setup %s: %s" % (path, e))
         if isinstance(removed, dict) and removed.get("selected") is True:
             s.notes.append("setup %s: %s" % (path, REMOVED_TEXT))
+        if s.extraction.spf_file == OLD_SPF_DEFAULT:
+            s.extraction.spf_file = X.SPF_DEFAULT
+            s.notes.append("setup %s: %s" % (path, OLD_SPF_TEXT))
         if ver == 1:
             s._upgrade(d, base)
         s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction") + tuple(SECTIONS))

@@ -252,7 +252,7 @@ class Plan:
 
 def notes(setup, p):
     """Lines for a view: output directory, the window line, what the control files have in force, errors."""
-    out = ["Output directory: %s" % (p.output or "not known")]
+    out = ["Output directory: %s" % (p.output or "not known"), "Power SPF file: %s" % E.spf_line(setup.extraction)]
     if setup.run.mode == "emir" and p.ratcl is not None:
         out.append("Time windows: %s" % window_change(setup, p))
     out.append("In force in %s: %s" % (setup.run.xa_cfg or "the command file", in_force(p.xa_cfg)))
@@ -581,6 +581,7 @@ def validate(setup):
     if not base:                                              # no file can be looked for
         return problems, warnings
     files = _check_deck_files(setup, problems)
+    E.check_spf(setup.extraction, warnings)
     if files.get("subckt.subckt_file") and os.path.isfile(files["subckt.subckt_file"]):
         _check_instance(setup, warnings)
 
@@ -669,7 +670,7 @@ def prepare(setup, force=False):
     path = D.deck_path(setup)
     data = D.deck_text(setup).encode("utf-8")
     core.write_owned(setup.extraction.workdir, path, data, force)
-    notes, windows = ["deck: %s" % path], None
+    notes, windows = ["deck: %s" % path, "power SPF file: %s" % E.spf_line(setup.extraction)], None
     if edits_windows(setup):
         ratcl = D.resolve(setup, "ratcl")
         old, new, backup = edit_windows(ratcl, setup.run.windows)

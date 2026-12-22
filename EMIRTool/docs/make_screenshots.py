@@ -83,9 +83,9 @@ def make_demo_dir():
         json.dump(SETUP, fh)
     os.environ["PATH"] = os.path.join(top, "bin") + os.pathsep + os.environ.get("PATH", "")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(top, "config")
-    os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_OUT": "mycell.pwr.spf", "FAKE_VCD2VEC": "",
+    os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_DATE": "20261223", "FAKE_VCD2VEC": "",
                        "FAKE_XA": "sleep=0.4"})
-    for name in ("FAKE_XCALIBRE_TRACE", "FAKE_VCD2VEC_TRACE", "FAKE_XA_TRACE"):
+    for name in ("FAKE_XCALIBRE_TRACE", "FAKE_XCALIBRE_LPE_OUT", "FAKE_VCD2VEC_TRACE", "FAKE_XA_TRACE"):
         os.environ.pop(name, None)
     return top, path
 
@@ -165,7 +165,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Regenerate the README screenshots (synthetic data only).")
     ap.add_argument("--out", default=os.path.join(HERE, "screenshots"), help="output directory")
     out = os.path.abspath(ap.parse_args(argv).out)
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.makedirs(out, exist_ok=True)
     written = shoot(out)
     if len(written) != len(NAMES):

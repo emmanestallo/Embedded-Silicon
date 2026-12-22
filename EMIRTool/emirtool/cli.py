@@ -34,6 +34,7 @@ import sys
 import time
 
 from . import __version__, internal
+from . import extract as E
 from . import libscan as S
 from . import prep as P
 from . import vcd2vec as V
@@ -100,7 +101,8 @@ def build_parser():
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
     o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
-                   help="power SPF file the extraction writes (path or glob)")
+                   help="power SPF file the extraction writes (path or glob; {date} is a run date, eight digits); of "
+                        "several matches the one modified last is used")
     o.add_argument("--rundir", metavar="DIR", help="EMIR folder, in which xa is started, seen from the work area")
     o.add_argument("--mode", choices=XA.MODES, help="deck of the XA run")
     p.add_argument("--version", action="version", version="EMIRTool %s" % __version__)
@@ -178,6 +180,8 @@ def _cmd_print(args, setup):
             print("%s (in %s): %s" % (step, P.step_dir(setup, step), command_line(P.step_command(setup, step))))
         except FlowError as e:
             print("%s: no command (%s)" % (step, e))
+    if set(("lpe", "subckt")) & set(P.selected_steps(setup, args.steps)):
+        print("power SPF file: %s" % E.spf_line(setup.extraction))
     for item in P.file_texts(setup, args.steps):
         what = "cfg file" if item.step == "lpe" else P.TITLES[item.step].lower()
         print("%s: %s" % (what, "%s (%s)" % (item.path, item.state) if item.path else item.state))
@@ -203,6 +207,7 @@ def _cmd_print_run(args, setup):
         print("environment: %s=%s" % (name, value))
     print("deck: %s (%s)" % (p.deck_path, p.deck_state))
     sys.stdout.write(p.deck_text)
+    print("power SPF file: %s" % E.spf_line(setup.extraction))
     print("command: %s" % (command_line(p.argv) if p.argv else "none"))
     if p.windows:
         print("old line: %s" % p.windows[0].strip())

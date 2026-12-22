@@ -68,7 +68,8 @@ class WorkDir(unittest.TestCase):
             os.mkdir(os.path.join(self.d, name))
         self.trace_file = os.path.join(self.d, "trace.jsonl")
         env = mock.patch.dict(os.environ, {"FAKE_XCALIBRE_TRACE": self.trace_file, "FAKE_XCALIBRE": "",
-                                           "FAKE_XCALIBRE_LPE_OUT": "mycell.spf", "PYTHONDONTWRITEBYTECODE": "1"})
+                                           "FAKE_XCALIBRE_LPE_OUT": "mycell.spf", "FAKE_XCALIBRE_LPE_DATE": "",
+                                           "PYTHONDONTWRITEBYTECODE": "1"})
         env.start()
         self.addCleanup(env.stop)
         self.ex = Extraction(workdir=self.d, verif_dir=".", xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
@@ -127,7 +128,7 @@ class FlowDir(WorkDir):
             "FAKE_VCD2VEC_TRACE": self.path("vec.jsonl"), "FAKE_XA_TRACE": self.path("xa.jsonl")})
         env.start()
         self.addCleanup(env.stop)
-        self.ex.spf_file = "{cell}.pwr.spf"
+        self.ex.spf_file = "./{cell}.pwr.spf"                  # not the former default, which a load replaces
         self.s = s = Setup(self.ex, self.path("emirtool.json"))
         s.run.rundir = "."
         s.sig.vih = s.sig.voh = "0.9"

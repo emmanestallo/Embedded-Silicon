@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import FAKE_CMD, GOLDEN, ROOT, FlowDir, alive, wait_for  # noqa: E402
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 _CFG = tempfile.TemporaryDirectory(prefix="emir gui cfg ")
 atexit.register(_CFG.cleanup)
 os.environ["XDG_CONFIG_HOME"] = _CFG.name            # the theme must not touch the user's settings
@@ -129,7 +129,7 @@ class GuiBase(FlowDir):
         """A window whose setup can run with the stub."""
         return self.open(**dict({"xcalibre": FAKE_CMD, "lib": "mylib", "cell": "mycell",
                                  "verif_dir": ".",
-                                 "spf_file": "{cell}.pwr.spf"}, **overrides))
+                                 "spf_file": "./{cell}.pwr.spf"}, **overrides))
 
     def flow(self, *steps, **run):
         """A window on the complete setup of the flow: `steps` are checked, run: fields of the Run tab."""
@@ -270,7 +270,7 @@ class Form(GuiBase):
                     self.assertTrue(os.path.isabs(got), key)
                     got = os.path.basename(got)
                 self.assertEqual(got, "x_" + key.replace(":", "").replace(".", "_"), key)
-        self.assertEqual(kinds, {"FieldEdit": len(want) - 13, "PickEdit": 2, "TextBox": 6, "CheckField": 1,
+        self.assertEqual(kinds, {"FieldEdit": len(want) - 14, "PickEdit": 3, "TextBox": 6, "CheckField": 1,
                                  "ChoiceField": 1,
                                  "RadioField": 1, "RowsField": 2})      # the last four: below and in RunTab
         w.jump("run.temp")
@@ -278,6 +278,17 @@ class Form(GuiBase):
         self.field("run.model_syntax").activated.emit(1)
         self.assertEqual(w.setup.run.model_syntax, "spice")
         self.assertEqual(json.loads(w.setup.dumps(self.d))["sig"]["scope"], "x_sig_scope")
+
+    def test_corner_has_a_list(self):
+        w = self.ready()
+        w.jump("corner")
+        self.assertEqual(self.field("corner").names, ["rcbest", "rcworst", "typical"])
+        self.field("corner")._picked("typical")
+        self.assertEqual(w.setup.extraction.corner, "typical")
+        self.type("corner", "slow")                                       # any other text is accepted, with a warning
+        self.assertEqual(w.setup.extraction.corner, "slow")
+        self.assertEqual([i.field for i in P.validate(w.setup)[1] if i.field == "corner"], ["corner"])
+        self.assertEqual([i.field for i in P.validate(w.setup)[0]], [])
 
     def test_texts_come_from_the_registries(self):
         w = self.open()

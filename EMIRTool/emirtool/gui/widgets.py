@@ -477,13 +477,13 @@ class ElidedLabel(QtWidgets.QLabel):
 
 
 class FileState(QtWidgets.QWidget):
-    """Path of a file, elided in the middle, and its state."""
+    """Path of a file, elided in the middle, and its state beside it or, for a long path or state, below it."""
 
-    def __init__(self, parent=None):
+    def __init__(self, below=False, parent=None):
         super(FileState, self).__init__(parent)
-        lay = QtWidgets.QHBoxLayout(self)
+        lay = QtWidgets.QVBoxLayout(self) if below else QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 2)
-        lay.setSpacing(10)
+        lay.setSpacing(0 if below else 10)
         self.path = ElidedLabel()
         self.path.setObjectName("hint")
         self.state = hint("", False)

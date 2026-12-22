@@ -111,9 +111,9 @@ def folders(setup):
 
 
 # ======================================================================== commands
-def _expand(setup, field, value, escape=None):
+def _expand(setup, field, value):
     try:
-        return E.expand(value, setup.extraction, escape)
+        return E.expand(value, setup.extraction)
     except FlowError as e:
         raise FlowError("%s: %s" % (field, e))
 
@@ -143,15 +143,16 @@ def step_command(setup, step, force=False, report=""):
         return _command(setup, setup.vec.vcd2vec, "vcd2vec command", V.SWITCHES, setup.vec.extra_args, step)
     flags = ["force"] if force else []
 
-    def seen(field, escape=None):
-        """The field as typed, seen from the work area, where these steps start."""
-        text = _expand(setup, field, setup.get(field), escape)
+    def seen(field):
+        """The field as typed, seen from the work area, where these steps start; the power SPF file as a pattern, the
+        step picks the file when it starts."""
+        text = E.spf_pattern(ex) if field == "spf_file" else _expand(setup, field, setup.get(field))
         folder = core.seen_from(ex.workdir, base(setup, field))
         if folder == "." or not text:
             return text
-        return os.path.normpath(os.path.join(escape(folder) if escape else folder, text))
+        return os.path.normpath(os.path.join(glob.escape(folder) if field == "spf_file" else folder, text))
     if step == "subckt":
-        options = [("cell", ex.cell), ("cdl", seen("cdl_file")), ("spf", seen("spf_file", glob.escape)),
+        options = [("cell", ex.cell), ("cdl", seen("cdl_file")), ("spf", seen("spf_file")),
                    ("instance", setup.subckt.instance), ("out", seen("subckt.subckt_file"))]
         name = internal.COMMANDS[0]
     else:
@@ -222,7 +223,11 @@ def step_files(setup, step):
         field = name if section == "extraction" else "%s.%s" % (section, name)
         try:
             if name == "spf_file" and (step != "lpe" or E.spf_files(setup.extraction)):
-                path = E.spf_path(setup.extraction)
+                chosen = E.spf_pick(setup.extraction)
+                out.append(FileInfo(field, role, chosen.path, chosen.state()))
+                continue
+            if name == "spf_file" and setup.extraction.spf_file:
+                path = core.join(E.verif_dir(setup.extraction), E.spf_text(setup.extraction))
             elif getattr(getattr(setup, section), name):
                 path = _path(setup, section, name)
             else:
@@ -281,7 +286,8 @@ def _validate_subckt(setup, steps, problems, warnings):
             _check_file(setup, "extraction", "cdl_file", problems, warnings, " and step cdl is not selected")
         if not ex.spf_file:
             problems.append(Issue("spf_file", E.NO_SPF))
-        elif core.check_path("spf_file", ex.spf_file, E.names(ex), problems, warnings, glob.escape, False):
+        elif core.check_path("spf_file", ex.spf_file, E.spf_names(ex), problems, warnings, on_command_line=False):
+            E.check_spf(ex, warnings)
             try:
                 E.spf_path(ex)
             except FlowError as e:

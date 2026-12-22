@@ -1,4 +1,4 @@
 """EMIRTool: automation around the PrimeSim XA EM/IR flow. Preprocessing (extraction with
 `xcalibre`, instance, signal and vector files) and the XA run."""
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

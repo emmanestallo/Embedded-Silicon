@@ -126,7 +126,7 @@ class Validation(WorkDir):
                 self.bad(f, "starts with '-'", **{f: "-ab"})
         self.bad("xcalibre", "line break or control", xcalibre="x\ny")
         self.bad("workdir", "line break or control", workdir=self.d + "\x07")
-        self.good(corner="-5")                                             # a number
+        self.good(mode="-5")                                               # a number
 
     def test_numbers(self):
         for f in ("res", "cap", "temp"):

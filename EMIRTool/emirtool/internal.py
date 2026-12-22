@@ -35,7 +35,8 @@ def build_parser():
     s = sub.add_parser(COMMANDS[0], allow_abbrev=False, help="write the instance file of a cell")
     s.add_argument("--cell", required=True)
     s.add_argument("--cdl", required=True, help="CDL netlist that defines the cell")
-    s.add_argument("--spf", required=True, help="power SPF file (path or pattern that matches one file)")
+    s.add_argument("--spf", required=True,
+                   help="power SPF file (path or pattern; of several matches the one modified last)")
     s.add_argument("--instance", default="XI0")
     s.add_argument("--out", default="I0.subckt")
     g = sub.add_parser(COMMANDS[1], allow_abbrev=False, help="write the signal file from the raw pin list")

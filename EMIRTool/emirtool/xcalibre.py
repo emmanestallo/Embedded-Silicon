@@ -3,8 +3,8 @@ xcalibre.py -- registry of the extraction wrapper `xcalibre`: every switch and e
 
 Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known). Everything in this file comes from the
 engineer's description of the flow and is UNCHECKED unless its entry says `verified`: the meaning and unit of a switch,
-its allowed values, whether it may be omitted, the exit code on failure, the console messages and the name of the file
-the LPE step writes.
+its allowed values, whether it may be omitted, the exit code on failure and the console messages. Folder and name of the
+file the LPE step writes are the engineer's statement (SPF_DEFAULT).
 
 This is the only place where a switch or a cfg key is spelled. The command generator, the validation, the help
 texts, the --unchecked report and the GUI forms are derived from it.
@@ -16,7 +16,8 @@ written by one step and read by another), so a path exists only once. `role` say
 """
 from dataclasses import dataclass
 
-__all__ = ["STEPS", "STEP_TITLES", "DEFAULT_COMMAND", "NO_VERIF", "SOURCE", "Switch", "CfgKey", "SWITCHES",
+__all__ = ["STEPS", "STEP_TITLES", "DEFAULT_COMMAND", "NO_VERIF", "SOURCE", "SPF_FIELDS", "SPF_DATE",
+           "SPF_DEFAULT", "SPF_EXACT", "Switch", "CfgKey", "SWITCHES",
            "CFG_KEYS", "describe", "switches", "field_switches", "field_default", "output_field", "producer",
            "cfg_defaults", "cfg_key", "unchecked_report"]
 
@@ -28,6 +29,14 @@ NO_VERIF = ("the verification folder %s does not exist: `xcalibre -config` makes
             "correct Work area or Verification folder")
 SOURCE = "engineer's flow description, 2026-12-22"
 CONFIRMED = "engineer's statement, 2026-12-23"
+# Power SPF file of the LPE step, seen from the verification folder; source of folder and name: CONFIRMED. The wrapper
+# makes the folder LPE_RUNS/<cell>_<yyyymmdd> and names the file: <cell>_<corner>_<temp>C.pwr.spf with the config file,
+# <cell>_<corner>_<temp>C.spf (the SPF, not used here) without it. A minus sign of the temperature is written as `m`.
+SPF_FIELDS = ("corner", "temp", "mode")       # placeholders of this field only: values of the LPE switches
+SPF_DATE = "date"                             # the same: any run date, eight digits
+SPF_DEFAULT = "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf"
+SPF_EXACT = "The placeholders %s in the field Power SPF file make the pattern exact" % ", ".join(
+    "{%s}" % p for p in SPF_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -40,6 +49,7 @@ class Switch:
     required: bool = True             # False: the switch is left out when its field is empty
     role: str = ""                    # file fields: output | input | cfg
     minimum: object = None            # kind number: smallest allowed value
+    choices: tuple = ()               # kind text: the known values; any other one gives a warning
     label: str = ""                   # form label
     note: str = ""
     verified: bool = False
@@ -91,7 +101,8 @@ SWITCHES = (
     Switch("-cap", "lpe", "cap", "number", "10e-15", required=False, minimum=0, label="Capacitance",
            note="meaning and unit unknown"),
     Switch("-corner", "lpe", "corner", "text", "rcbest", label="Corner",
-           note="parasitic corner; allowed values unknown"),
+           choices=("rcbest", "rcworst", "typical"), verified=True, source=CONFIRMED,
+           note="RC corner: rcbest, rcworst or typical"),
     Switch("-temp", "lpe", "temp", "number", "125", label="Temperature", note="unit unknown"),
     Switch("-inc", "lpe", "inc", "text", "lvs_vconn", required=False, label="Include",
            note="meaning unknown"),
@@ -123,7 +134,8 @@ CFG_KEYS = (
 _UNKNOWN = (
     "exit code of the wrapper when a step fails",
     "text of the console messages (saved, never interpreted)",
-    "name and location of the file the LPE step writes (setup field spf_file; described as *.pwr.spf)",
+    "how a temperature that is not a whole number is spelled in the name of the power SPF file",
+    "whether a second LPE run of a cell on one day writes into the same folder",
     "whether the CDL and GDS steps make a missing folder of their output file (EMIRTool does not)",
     "whether the config file accepts comment lines (none is written)",
 )

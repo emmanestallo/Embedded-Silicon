@@ -32,7 +32,8 @@ class SetupFile(WorkDir):
         self.assertEqual(ex.workdir, self.d)
         new = Setup.new(self.path("emirtool.json"))
         self.assertEqual((ex.verif_dir, ex.lib_dir, new.run.rundir), ("verification", "versic_libs", ""))
-        self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file), ("xcalibre", "", "", "{cell}.pwr.spf"))
+        self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file),
+                         ("xcalibre", "", "", "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf"))
         self.assertEqual((ex.cdl_file, ex.gds_file, ex.cfg_file),
                          ("./CDLOUT/{cell}.cdl", "./STREAMOUT/{cell}.gds", "emir.cfg"))
         self.assertEqual((ex.res, ex.cap, ex.corner, ex.temp, ex.inc, ex.mode),
@@ -81,7 +82,26 @@ class SetupFile(WorkDir):
             self.assertEqual(d[key], old["extraction"][key])
         old["extraction"]["lpe_output"] = ""                              # its default: the new default applies
         self.write("emirtool.json", json.dumps(old).encode())
-        self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.spf_file, "{cell}.pwr.spf")
+        self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.spf_file,
+                         "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf")
+
+    def test_former_default_of_the_spf_file(self):
+        """It was a guess: replaced at load, with one note; every other value is kept."""
+        new = "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf"
+        for key, value, want, notes in (("spf_file", "{cell}.pwr.spf", new, 1),
+                                        ("lpe_output", "{cell}.pwr.spf", new, 1),
+                                        ("spf_file", "{cell}.spf", "{cell}.spf", 0), ("spf_file", "", "", 0),
+                                        ("spf_file", None, new, 0), ("spf_file", new, new, 0)):
+            for version in (1, 2):
+                self.write("emirtool.json", json.dumps({"version": version, "extraction": {key: value}}).encode())
+                s = Setup.load(self.path("emirtool.json"))
+                self.assertEqual((s.extraction.spf_file, len(s.notes)), (want, notes), (key, value, version))
+        self.write("emirtool.json", b'{"version": 2, "extraction": {"spf_file": "{cell}.pwr.spf"}}')
+        s = Setup.load(self.path("emirtool.json"))
+        self.assertEqual(s.notes, ["setup %s: spf_file was the former default {cell}.pwr.spf, a guess, and is now "
+                                   "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf" % s.path])
+        s.save()
+        self.assertEqual(Setup.load(s.path).notes, [])
 
     def test_sections(self):
         s = Setup(self.ex, self.path("emirtool.json"))

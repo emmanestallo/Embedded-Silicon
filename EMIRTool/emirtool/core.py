@@ -20,7 +20,7 @@ import shutil
 import threading
 import time
 import unicodedata
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -30,6 +30,7 @@ from .setup import atomic_write_bytes, atomic_write_text
 
 RUNS = "emirtool_runs"                        # tool-owned directory in the work area
 CHUNK = 65536
+DATE_GLOB, DATE_TEXT = "[0-9]" * 8, "<yyyymmdd>"      # a run date in a pattern and in a message
 GZIP_MAGIC = b"\x1f\x8b"
 _NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
 _SCALES = (("meg", 6), ("t", 12), ("g", 9), ("k", 3), ("m", -3), ("u", -6), ("n", -9), ("p", -12), ("f", -15),
@@ -193,21 +194,62 @@ def matches(base, pattern):
     return sorted(set(os.path.normpath(p) for p in glob.glob(full) if os.path.isfile(p)))
 
 
-def one_match(base, pattern, what):
-    """The one file matching the pattern; FlowError that names them when there are several, or none."""
-    found = matches(base, pattern)
-    if len(found) == 1:
-        return found[0]
-    raise FlowError("%s: %s" % (what, "no file matches %s" % pattern if not found else "%d files match %s: %s" % (
-        len(found), pattern, some([seen_from(base, p) for p in found]))))
+def signatures(paths):
+    """{path: signature} of the files that exist, in the given order."""
+    found = ((p, signature(p)) for p in paths)
+    return OrderedDict((p, sig) for p, sig in found if sig is not None)
+
+
+class Pick(namedtuple("Pick", "path signature beside elsewhere")):
+    """The file newest() chose. beside: the other files of its folder, elsewhere: those of other folders."""
+    __slots__ = ()
+
+    def state(self):
+        n = len(self.elsewhere)
+        return "exists, modified %s%s" % (stamp(self.signature), "; %d more in other folders" % n if n else "")
+
+    def text(self):
+        return "%s (%s)" % (self.path, self.state())
+
+    def warning(self, base):
+        """Other files in the same folder: the pattern does not name one file. '' when there are none."""
+        if not self.beside:
+            return ""
+        return "%d files match in one folder, the newest is used: %s, modified %s; not used: %s" % (
+            len(self.beside) + 1, seen_from(base, self.path), stamp(self.signature),
+            some([seen_from(base, p) for p in self.beside]))
+
+
+def newest(found):
+    """The rule for several matches of one pattern: Pick of the file modified last, of the last path in sorted order
+    when the times are equal; None for no file. found: {path: signature}. O(n log n)."""
+    if not found:
+        return None
+    path = max(found, key=lambda p: (found[p][0], p))
+    others, folder = sorted(p for p in found if p != path), os.path.dirname(path)
+    return Pick(path, found[path], [p for p in others if os.path.dirname(p) == folder],
+                [p for p in others if os.path.dirname(p) != folder])
+
+
+def pick(base, pattern, what):
+    """newest() of the files matching the pattern; FlowError when there is none."""
+    chosen = newest(signatures(matches(base, pattern)))
+    if chosen is None:
+        raise FlowError("%s: no file matches %s" % (what, pattern.replace(DATE_GLOB, DATE_TEXT)))
+    return chosen
+
+
+def stamp(sig):
+    """Modification time of a signature as local time."""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(sig[0] // 10 ** 9))
 
 
 def file_state(path):
     try:
-        st = os.stat(path)
+        sig = signature(path)
     except (OSError, ValueError):
-        return "not there yet"
-    return "exists, modified " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))
+        sig = None
+    return "exists, modified " + stamp(sig) if sig else "not there yet"
 
 
 def sha256(data):

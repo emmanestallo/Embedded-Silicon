@@ -6,9 +6,12 @@ Started like the wrapper: fake_xcalibre.py -cdl|-gds|-lpe [switch value ...].
 Without a scenario it writes
   -cdl  a small CDL with `.SUBCKT <cell> A B VDD VSS` at the path of -s
   -gds  a file starting with a GDSII HEADER record at the path of -l
-  -lpe  a small SPF file with the same .SUBCKT line at the path FAKE_XCALIBRE_LPE_OUT (relative to the current
-           directory; none when unset)
-It creates no directory: when the one of its output file is missing it ends with a message and exit code 1.
+  -lpe  a small SPF file with the same .SUBCKT line. With FAKE_XCALIBRE_LPE_DATE=<yyyymmdd> it lies in the folder
+           LPE_RUNS/<cell>_<yyyymmdd> of the current directory, which the stub makes, as the engineer describes the
+           wrapper; its name is <cell>_<corner>_<temp>C.pwr.spf with -cfg and <cell>_<corner>_<temp>C.spf without
+           it (a temperature of -40 is written m40), or FAKE_XCALIBRE_LPE_OUT. Without a date it is the path
+           FAKE_XCALIBRE_LPE_OUT (none when unset)
+It creates no other directory: when the one of its output file is missing it ends with a message and exit code 1.
 
 Environment FAKE_XCALIBRE, comma-separated directives (<step> is cdl, gds or lpe):
   exit-<step>=<n>     exit code n of that step (the files are written as usual)
@@ -91,7 +94,12 @@ def main(argv):
         if "compressed-gds" in do:
             data = gzip.compress(data)
     else:
-        path = os.environ.get("FAKE_XCALIBRE_LPE_OUT", "")
+        path, date = os.environ.get("FAKE_XCALIBRE_LPE_OUT", ""), os.environ.get("FAKE_XCALIBRE_LPE_DATE", "")
+        if date:
+            folder = os.path.join("LPE_RUNS", "%s_%s" % (cell, date))
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, path or "%s_%s_%sC%s.spf" % (
+                cell, value("-corner"), value("-temp").replace("-", "m"), ".pwr" if "-cfg" in argv else ""))
         data = ("* fake extracted netlist\n.SUBCKT %s %s VDD VSS\n.ENDS\n"
                 % (cell, "B A" if "swap-pins" in do else "A B")).encode()
     if path and "no-output-" + step not in do and "stale-" + step not in do:

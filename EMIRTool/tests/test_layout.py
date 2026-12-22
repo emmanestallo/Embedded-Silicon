@@ -24,6 +24,10 @@ HAND_MADE = {"models.list": b"x\n", "rules.tcl": b"x\n", "mycell.vcd": VCD,
              "ra.ratcl": b"temp 125\nsource rules.tcl\n  swin 1n 2n\nlast 1\n"}
 
 
+SPF = "LPE_RUNS/mycell_20261223/mycell_rcbest_125C.pwr.spf"           # what the stub writes, see Area
+MADE_BY_STUB = ["LPE_RUNS", "LPE_RUNS/mycell_20261223"]
+
+
 def golden(name):
     with open(os.path.join(HERE, "golden", name), "rb") as fh:
         return fh.read()
@@ -39,7 +43,7 @@ class Area(WorkDir):
         self.verif, self.emir = os.path.join(self.area, "verification"), os.path.join(self.area, "emir_mycell")
         for name in OUT_FOLDERS:
             os.makedirs(os.path.join(self.verif, name))
-        for name, value in (("FAKE_XCALIBRE_LPE_OUT", "mycell.pwr.spf"),
+        for name, value in (("FAKE_XCALIBRE_LPE_OUT", ""), ("FAKE_XCALIBRE_LPE_DATE", "20261223"),
                             ("FAKE_VCD2VEC_TRACE", self.path("vec.jsonl")), ("FAKE_XA_TRACE", self.path("xa.jsonl"))):
             os.environ[name] = value                          # restored by the patch of WorkDir
         self.s = s = Setup(Extraction(workdir=self.area, xcalibre=FAKE_CMD, lib="mylib", cell="mycell"),
@@ -93,14 +97,14 @@ class Flow(Area):
         self.s.save()
         rc, out = self.emir_py("--prep", "--steps", "cdl,gds,lpe")
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
-        self.assertEqual(self.dirs(), sorted(OUT_FOLDERS))    # the folders from before the run
+        self.assertEqual(self.dirs(), sorted(MADE_BY_STUB + list(OUT_FOLDERS)))           # EMIRTool made none
         self.assertEqual([(c["step"], c["cwd"]) for c in self.trace()], [
             ("cdl", self.verif), ("gds", self.verif), ("lpe", self.verif)])
         self.assertEqual(self.trace()[-1]["cfg"].encode(), golden("emir.cfg"))
         self.assertFalse(os.path.exists(self.emir))
         self.assertEqual(self.files(), sorted([
             "emirtool.json", "verification/CDLOUT/mycell.cdl", "verification/STREAMOUT/mycell.gds",
-            "verification/emir.cfg", "verification/mycell.pwr.spf"] + ["emirtool_runs/prep/mycell/" + n for n in (
+            "verification/emir.cfg", "verification/" + SPF] + ["emirtool_runs/prep/mycell/" + n for n in (
                 "cdl.console.log", "gds.console.log", "lpe.console.log", "run.json")]))
         self.by_hand()
         before = set(self.files())
@@ -132,7 +136,7 @@ class Flow(Area):
         self.assertEqual(P.confirmations(self.s), [])         # every file is known as the tool's own
         self.assertEqual([f.state for f in P.file_texts(self.s)], ["same"] * 3)
         self.assertEqual(self.go(list(P.STEPS)), "PREP PASS: 6 of 6 steps ok")
-        self.assertEqual(self.dirs(), sorted(OUT_FOLDERS))
+        self.assertEqual(self.dirs(), sorted(MADE_BY_STUB + list(OUT_FOLDERS)))
 
     def test_emir_folder_is_made_by_the_first_file(self):
         """The raw pin file and the VCD file lie elsewhere; nothing exists in the EMIR folder yet."""
@@ -165,7 +169,7 @@ class Defaults(WorkDir):
 
     def test_files_of_the_extraction(self):
         self.install()
-        os.environ["FAKE_XCALIBRE_LPE_OUT"] = "mycell.pwr.spf"
+        os.environ.update(FAKE_XCALIBRE_LPE_OUT="", FAKE_XCALIBRE_LPE_DATE="20261223")
         area, verif = self.path("area"), self.path("area", "verification")
         for name in OUT_FOLDERS:
             os.makedirs(os.path.join(verif, name))
@@ -189,8 +193,8 @@ class Defaults(WorkDir):
         self.assertEqual(sorted(os.listdir(area)), ["emirtool.json", "emirtool_runs", "verification"])
         self.assertEqual(sorted(os.path.relpath(os.path.join(d, n), area) for d, _, found in os.walk(verif)
                                 for n in found),
-                         ["verification/CDLOUT/mycell.cdl", "verification/STREAMOUT/mycell.gds",
-                          "verification/emir.cfg", "verification/mycell.pwr.spf"])
+                         ["verification/CDLOUT/mycell.cdl",
+                          "verification/" + SPF, "verification/STREAMOUT/mycell.gds", "verification/emir.cfg"])
 
 
 class Rules(Area):
@@ -328,7 +332,8 @@ class Rules(Area):
     def test_step_commands(self):
         """The internal steps start in the work area and name the files from there."""
         self.assertEqual([a for a in P.step_command(self.s, "subckt") if a.startswith(("--cdl", "--spf", "--out"))], [
-            "--cdl=verification/CDLOUT/mycell.cdl", "--spf=verification/mycell.pwr.spf",
+            "--cdl=verification/CDLOUT/mycell.cdl",
+            "--spf=verification/LPE_RUNS/mycell_%s/mycell_rcbest_125C.pwr.spf" % ("[0-9]" * 8),
             "--out=emir_mycell/I0.subckt"])
         self.assertEqual([P.step_dir(self.s, s) for s in P.STEPS],
                          [self.verif] * 3 + [self.area] * 2 + [self.emir])
@@ -377,11 +382,13 @@ class Version1(WorkDir):
             "xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl",
             "vcd2vec -nvcd mycell.vcd -nsig mycell.sig -nvec mycell.vec"])
         argv = P.step_command(s, "subckt")
-        for word in ("--cdl=./CDLOUT/mycell.cdl", "--spf=mycell.pwr.spf", "--out=I0.subckt"):
+        for word in ("--cdl=./CDLOUT/mycell.cdl", "--spf=LPE_RUNS/mycell_%s/mycell_rcbest_125C.pwr.spf" % ("[0-9]" * 8),
+                     "--out=I0.subckt"):
             self.assertIn(word, argv)
         self.assertEqual([P.step_dir(s, x) for x in P.STEPS], [work] * 6)
         self.assertEqual((E.run_dir(s.extraction), xarun.run_dir(s)), (
             os.path.join(work, "emirtool_runs/prep/mycell"), os.path.join(work, "emirtool_runs/xa/mycell/emir")))
+        s.extraction.spf_file = "mycell.pwr.spf"
         for name in ("CDLOUT/mycell.cdl", "mycell.pwr.spf"):
             self.write("top/work/" + name, b".SUBCKT mycell A B VDD VSS\n.ENDS\n")
         self.assertEqual((D.rundir(s), D.deck_path(s)), (work, os.path.join(work, "mycell_emir.sp")))
