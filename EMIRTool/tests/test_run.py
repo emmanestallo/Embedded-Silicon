@@ -32,7 +32,8 @@ class RunBase(WorkDir):
         """{step: JobResult} of a run as the CLI does it."""
         if "lpe" in E.selected_steps(self.ex, steps):
             E.write_cfg(self.ex)
-        jobs = P.build_run(Setup(self.ex), steps, self.path("emirtool.json"))
+        s = Setup(self.ex)
+        jobs = P.build_run(s, steps, self.path("emirtool.json"), overwrite=P.targets(s, steps))
         return dict(zip([j.label for j in jobs], R.JobRunner().run_all(jobs, on_event, chain=True)))
 
     def states(self, result):
@@ -99,20 +100,16 @@ class Judge(RunBase):
         self.assertFalse(r.busy())
 
     def test_failing_scenarios(self):
-        old_cdl = b".subckt mycell\n"
         for scenario, step, check in (
                 ("exit-cdl=3", "cdl", "exit"), ("no-output-cdl", "cdl", "file"), ("empty-cdl", "cdl", "file"),
-                ("wrong-subckt", "cdl", "subckt"), ("stale-cdl", "cdl", "fresh"),
+                ("wrong-subckt", "cdl", "subckt"),
                 ("exit-gds=1", "gds", "exit"), ("no-output-gds", "gds", "file"), ("bad-header", "gds", "header"),
                 ("empty-gds", "gds", "file"),
-                ("exit-lpe=2", "lpe", "exit"), ("no-output-lpe", "lpe", "output"), ("empty-lpe", "lpe", "output"),
-                ("stale-lpe", "lpe", "fresh")):
+                ("exit-lpe=2", "lpe", "exit"), ("no-output-lpe", "lpe", "output"), ("empty-lpe", "lpe", "output")):
             with self.subTest(scenario):
                 for name in ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds", "mycell.spf", "emir.cfg"):
                     if os.path.exists(self.path(name)):
                         os.unlink(self.path(name))
-                if scenario.startswith("stale"):
-                    self.write("CDLOUT/mycell.cdl" if step == "cdl" else "mycell.spf", old_cdl)
                 self.scenario(scenario)
                 res = self.run_steps()
                 self.assertEqual(res[step].status, "failed")
@@ -136,6 +133,7 @@ class Judge(RunBase):
     def test_signature_sees_a_copy_with_the_old_time(self):
         path = self.write("mycell.spf", b"old")
         os.utime(path, ns=(10 ** 18, 10 ** 18))
+        self.ex.spf_file = "{cell}*.spf"                      # with a wildcard: no question, nothing is deleted
         judge = E.Judge(self.ex, "lpe")
         E.write_cfg(self.ex)
         judge.before()

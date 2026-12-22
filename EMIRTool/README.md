@@ -16,7 +16,7 @@ The window has one tab for each part. The command line runs the same steps from 
 
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. It has not run on the server yet. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, and folder and name of the power SPF file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. It has not run on the server yet. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the power SPF file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -37,7 +37,7 @@ The window has one tab for each part. The command line runs the same steps from 
 
 ## Directories
 
-EMIRTool works with the work area and three folders, by default all in the work area. The assumptions below are the [open questions](#verification-status-and-limitations) 13 to 17.
+EMIRTool works with the work area and three folders, by default all in the work area. The assumptions below are the [open questions](#verification-status-and-limitations) 12 to 16.
 
 ```text
 <work area>/                         .../workareas/<user>
@@ -249,7 +249,7 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 - **One chain at a time:** while one runs, both tabs are blocked for a new run. The status bar names the one that is running.
 - **Stop** sends SIGTERM to the process group, and SIGKILL after 5 s. Closing the window during a run asks first, then stops in the same way.
 - **Log:** commands, console output with the step as prefix, check lines and verdicts of both tabs; the last 5000 lines.
-- **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. **Cancel** starts nothing.
+- **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. Result files of the extraction that exist already are shown in [a second one](#existing-result-files). **Cancel** starts nothing.
 - **File states:** the lines under the file fields are updated 150 ms after an edit, when a tab is shown, when the window is activated and after a run.
 - **Further keys:** Ctrl+1 and Ctrl+2 select the tab, Ctrl+S saves now, Ctrl+Q closes. The theme button switches between dark and light.
 
@@ -264,6 +264,26 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 | Run | the pins of the instance file differ from the definition of the cell in the netlist: the instance connects the wrong nets, because the simulator binds pins by position |
 
 On the command line, `--force` confirms all of them; without it the run is not started and every item is listed.
+
+#### Existing result files
+
+`xcalibre` does not rewrite an existing file. The engineer's statement of 2026-12-23: "Whenever we run, if there exists an exact spf filename, it will not rewrite it and thus we have to delete the generated files first. This is same even in CDLOUT, STREAMOUT for the .cdl and .gds." A run over an existing file is therefore useless, and EMIRTool asks before it starts one.
+
+![Question before a run whose result files exist](docs/screenshots/prep_overwrite.png)
+
+| Step | File that is looked for |
+|---|---|
+| `cdl` | the CDL file |
+| `gds` | the GDS file |
+| `lpe` | the power SPF file with `{date}` as the date of today; files of other dates, corners and temperatures are not concerned |
+
+- **Window:** the question lists each file of the checked steps with size and modification time. **Overwrite** deletes them and runs the steps; **Cancel** deletes nothing and starts nothing.
+- **Command line:** without `--overwrite`, `--prep` lists each file as `needs --overwrite: …`, starts nothing and ends with exit code 1. `--force` and `--overwrite` do not imply each other.
+- **Time of the deletion:** each file is deleted right before its own step starts. When an earlier step fails, the files of the later steps are still there. When the step itself fails or is stopped, its old file is gone.
+- **Only confirmed files:** a file that appears or changes after the question is not deleted. Its step is `not started`, and the chain ends there.
+- **Links and folders:** a link is deleted, not the file it leads to. A folder, or a link that leads nowhere, is never deleted: the run is not started until it is moved away.
+- **Record:** every deletion is the first line of the console log of its step and an entry `deleted` in `run.json`, with path, size and modification time.
+- **Wildcard in Power SPF file:** which file `xcalibre` will write is then not known. A warning says so, nothing is deleted, and `lpe.fresh` fails when the file existed already.
 
 ## The preprocessing steps
 
@@ -289,6 +309,8 @@ The names in brackets are those of the option `--steps`. The settings are keys o
 | CDL file | `-s` | `./CDLOUT/{cell}.cdl` | written by this step, read by the extraction |
 | Extra arguments | none | empty | added at the end of the command |
 
+A CDL file that exists already is not rewritten: see [Existing result files](#existing-result-files).
+
 ### GDS stream (`gds`)
 
 | Field | Switch | Default | Meaning |
@@ -296,6 +318,8 @@ The names in brackets are those of the option `--steps`. The settings are keys o
 | Layout view | `-view` | `layout` | view to stream out |
 | GDS file | `-l` | `./STREAMOUT/{cell}.gds` | written by this step, read by the extraction |
 | Extra arguments | none | empty | added at the end of the command |
+
+A GDS file that exists already is not rewritten: see [Existing result files](#existing-result-files).
 
 ### Parasitic extraction (`lpe`)
 
@@ -329,6 +353,7 @@ The placeholders of the field:
 | `{corner}`, `{mode}` | the fields **Corner** and **Mode** of this form |
 | `{temp}` | the field **Temperature** as written in the file name: `125` stays `125`, `-40` becomes `m40`. For a value that is not a whole number the spelling is not known: a warning, and the value is used as typed |
 
+- **Second run on one day:** it writes into the same run folder. A power SPF file of the same name is not rewritten: see [Existing result files](#existing-result-files).
 - **Several run dates:** the pattern then matches one file per date. The file modified last is used; with equal times, the last path in sorted order. The line below the field shows this file, its modification time and the number of the others.
 - **Several files in one run folder:** with the default pattern there is one file. A pattern with `*` or `?` may match more. The same rule applies, and a warning names the files.
 - **One rule for all readers:** the step **Instance file**, `--print`, `--print-run`, the deck and the XA run use the same file. A run on a later day therefore replaces it everywhere. The deck holds the full name, so an XA run keeps the file it was started with.
@@ -477,12 +502,12 @@ A step is judged from its files and its exit code. Console messages are saved an
 |---|---|
 | `cdl.exit`, `gds.exit`, `lpe.exit` | the exit code is 0 |
 | `cdl.file`, `gds.file` | the output file exists and is not empty |
-| `cdl.fresh`, `gds.fresh` | the step wrote or rewrote the output file |
+| `cdl.fresh`, `gds.fresh` | the step wrote the output file. For an unchanged file the line adds that `xcalibre` does not rewrite an existing file, and names **Overwrite** and `--overwrite` |
 | `cdl.subckt` | the CDL file holds a `.SUBCKT` line with the cell name (case ignored) |
 | `gds.header` | the file starts with a GDSII HEADER record; skipped for a gzip file |
 | `lpe.cfg` | the config file held the generated text when the step started |
 | `lpe.output` | the step wrote at least one matching power SPF file, and none that it wrote is empty. The line names the file, its size and its time; skipped when only files of earlier runs match |
-| `lpe.fresh` | at least one matching file was written or rewritten by the step, and the file that later steps would use is one of them. Unchanged files of earlier runs are counted |
+| `lpe.fresh` | at least one matching file was written or rewritten by the step, and the file that later steps would use is one of them. Unchanged files of earlier runs are counted. When all are unchanged, the line adds the same text as `cdl.fresh` |
 | `subckt.cdl` | the CDL file defines the cell exactly once |
 | `subckt.spf` | the first `.SUBCKT` line of the power SPF file names the cell; the line shows the file and its time |
 | `subckt.pins` | both have the same pins in the same order |
@@ -497,7 +522,7 @@ A step is judged from its files and its exit code. Console messages are saved an
 | `ok` | every check passed |
 | `failed` | at least one check failed; the first one is shown |
 | `unverified` | no check failed, but the name of a result file or the completion text is not set |
-| `not started` | the command could not be started, or the config file or the deck was changed during the run |
+| `not started` | the command could not be started, the config file or the deck was changed during the run, or a result file was in the way whose deletion was not confirmed or not possible |
 | `cancelled` | stopped by the engineer |
 | `skipped` | an earlier step did not end `ok` |
 
@@ -515,7 +540,8 @@ A step is judged from its files and its exit code. Console messages are saved an
 python3 emir.py [SETUP]                        open the window
 python3 emir.py [SETUP] --print                print the preprocessing commands and file texts; write nothing
 python3 emir.py [SETUP] --write-cfg [--force]  write only the config file
-python3 emir.py [SETUP] --prep [--force]       run the preprocessing
+python3 emir.py [SETUP] --prep [--force] [--overwrite]
+                                               run the preprocessing
 python3 emir.py [SETUP] --print-run            print the deck, the xa command and the values read; write nothing
 python3 emir.py [SETUP] --run [--force]        start the XA run
 python3 emir.py --scopes VCD                   list the scope paths of a VCD file
@@ -530,7 +556,8 @@ python3 emir.py make-subckt --help             the steps subckt and sig (make-si
 |---|---|
 | `SETUP` | setup file; default `emirtool.json` in the current directory |
 | `--steps LIST` | steps for `--print` and `--prep`, for example `cdl,gds`; default: the selection in the setup |
-| `--force` | confirm every item of [Confirmations](#confirmations) |
+| `--force` | confirm every item of the table in [Confirmations](#confirmations) |
+| `--overwrite` | with `--prep`: delete the [existing result files](#existing-result-files) of the selected steps, each right before its step. `--print` names the steps that need it |
 | `--workarea DIR` (or `--workdir`) | override the work area; seen from the current directory |
 | `--verif-dir DIR`, `--rundir DIR` | override the verification folder and the EMIR folder; seen from the work area |
 | `--lib-dir DIR` | override the libraries folder; seen from the work area; `''` for no lists |
@@ -564,8 +591,8 @@ python3 emir.py --prep --lib mylib --cell mycell
 # the power SPF file of one run date, for the deck
 python3 emir.py --print-run --spf 'LPE_RUNS/{cell}_20261223/{cell}_{corner}_{temp}C.pwr.spf'
 
-# repeat only the parasitic extraction of a saved setup
-python3 emir.py emirtool.json --prep --steps lpe
+# repeat only the parasitic extraction of a saved setup; the power SPF file of today is deleted first
+python3 emir.py emirtool.json --prep --steps lpe --overwrite
 
 # deck and command of the EM/IR run, then the run
 python3 emir.py --print-run --mode emir
@@ -580,7 +607,7 @@ Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` wi
 |---|---|
 | `emirtool.json` | the setup, in the start directory or at the path given |
 | `<verification folder>/emir.cfg` | the config file (path from the form **Parasitic extraction**) |
-| `<work area>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, SHA-256 of the config |
+| `<work area>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, deleted result files, SHA-256 of the config |
 | `<work area>/emirtool_runs/prep/<cell>/<step>.console.log` | console output of each step of the last run |
 | `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
 | `<work area>/emirtool_runs/written.json` | hashes of the files EMIRTool wrote |
@@ -596,23 +623,22 @@ Missing directories of these files are created, except the verification folder a
 
 **Open questions for the engineer**
 
-1. **Second run on one day:** does a second extraction of a cell on the same day write into the same folder `<cell>_<yyyymmdd>`? Assumed: yes. A folder with another name would not be found.
-2. **Command:** is `xcalibre` an executable file, or an alias or function of the shell?
-3. **End of the command:** does the wrapper wait until the job has ended, or submit it and return? In the second case the files are checked too early.
-4. **Helper processes:** does the wrapper leave processes running after it has ended?
-5. **Thresholds:** what do `-res` and `-cap` mean, and in which units?
-6. **Allowed values:** which values does `-mode` accept?
-7. **Comments:** does the config file accept comment lines?
-8. **Complete run:** which text ends the log of a complete `xa` run (`run.done_text`)?
-9. **Several supplies:** do several `set_powernet_option -supply_node` lines add up, or does the last one win?
-10. **Single pins:** does the signal file need `<2>` rewritten in the way bus ranges are?
-11. **Initial run:** does `xa.cfg` keep `set_ra_option -pwra 1` during the initial run? EMIRTool leaves the file as it is and shows a warning.
-12. **Signal file layout:** EMIRTool writes the parameter lines before the pin lines. Does `vcd2vec` accept that order?
-13. **Extraction:** in which folder are `xcalibre -cdl`, `-gds` and `-lpe` typed? Assumed: `verification`.
-14. **Instance, signal and vector files:** in which folder are they kept, and in which one is `vcd2vec` typed? Assumed: the EMIR folder for both.
-15. **Libraries folder:** is every folder in `versic_libs` one library, every folder in a library one cell, and every folder in a cell one view? Assumed: yes.
-16. **Other entries:** does the folder of a library hold folders that are not cells? Assumed: none, except names that begin with a dot; files are ignored.
-17. **Special characters:** do names with characters such as `-` or `.` exist, and is the folder of a cell `my-cell` named `my#2dcell`? Assumed: `#` and two hexadecimal digits stand for one character.
+1. **Command:** is `xcalibre` an executable file, or an alias or function of the shell?
+2. **End of the command:** does the wrapper wait until the job has ended, or submit it and return? In the second case the files are checked too early.
+3. **Helper processes:** does the wrapper leave processes running after it has ended?
+4. **Thresholds:** what do `-res` and `-cap` mean, and in which units?
+5. **Allowed values:** which values does `-mode` accept?
+6. **Comments:** does the config file accept comment lines?
+7. **Complete run:** which text ends the log of a complete `xa` run (`run.done_text`)?
+8. **Several supplies:** do several `set_powernet_option -supply_node` lines add up, or does the last one win?
+9. **Single pins:** does the signal file need `<2>` rewritten in the way bus ranges are?
+10. **Initial run:** does `xa.cfg` keep `set_ra_option -pwra 1` during the initial run? EMIRTool leaves the file as it is and shows a warning.
+11. **Signal file layout:** EMIRTool writes the parameter lines before the pin lines. Does `vcd2vec` accept that order?
+12. **Extraction:** in which folder are `xcalibre -cdl`, `-gds` and `-lpe` typed? Assumed: `verification`.
+13. **Instance, signal and vector files:** in which folder are they kept, and in which one is `vcd2vec` typed? Assumed: the EMIR folder for both.
+14. **Libraries folder:** is every folder in `versic_libs` one library, every folder in a library one cell, and every folder in a cell one view? Assumed: yes.
+15. **Other entries:** does the folder of a library hold folders that are not cells? Assumed: none, except names that begin with a dot; files are ignored.
+16. **Special characters:** do names with characters such as `-` or `.` exist, and is the folder of a cell `my-cell` named `my#2dcell`? Assumed: `#` and two hexadecimal digits stand for one character.
 
 **Limitations**
 
@@ -630,8 +656,8 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | 1. Setup and tests | `./setup_emirpy.sh --test` in `EMIRTool/`, then enable the environment | the last check is `PASS emirtool.tests` and `SETUP PASS` follows; `qt.display` is `PASS` in a shell with a display |
 | 2. Libraries | `python3 <path>/EMIRTool/emir.py --libs`, then `--cells <lib>` for one library | exit code 0, and the numbers in the two last lines equal those of the Library Manager. Report the numbers and the times in ms, not the names |
 | 3. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` | exit code 0, the folders are the right ones, each `xcalibre` command is started in `verification`, and the commands equal the ones typed by hand. Without a folder `verification` the exit code is 1 and the problem names the missing folder: run `xcalibre -config` as usual first |
-| 4. Run | the same with `--prep` in place of `--print` | the last line is `PREP PASS: 3 of 3 steps ok`, and `lpe.output` names the power SPF file in the run folder of today |
-| 5. Window | `python3 <path>/EMIRTool/emir.py` | the window opens without a cut label on both tabs, the lists of **Library** and **Cell** show the numbers of step 2, and a run of the same cell ends with `PREP PASS` |
+| 4. Run | the same with `--prep` in place of `--print` | the last line is `PREP PASS: 3 of 3 steps ok`, and `lpe.output` names the power SPF file in the run folder of today. When it lists files as `needs --overwrite`, results of an earlier run are there: add `--overwrite` if they may be deleted |
+| 5. Window | `python3 <path>/EMIRTool/emir.py` | the window opens without a cut label on both tabs, the lists of **Library** and **Cell** show the numbers of step 2, a run of the same cell asks about the three files of step 4, and after **Overwrite** it ends with `PREP PASS` |
 | 6. Instance and vector files | enter the EMIR folder `<folder>` and the fields of these steps in the window, close it, then `python3 <path>/EMIRTool/emir.py --prep --steps subckt,sig,vec` | the last line is `PREP PASS: 3 of 3 steps ok`, and the files equal the ones made by hand |
 | 7. Deck | `python3 <path>/EMIRTool/emir.py --print-run --mode emir`, with `xa.cfg`, `ra.ratcl` and the models file in `<folder>` | exit code 0, and the deck matches the one written by hand |
 | 8. XA run | `python3 <path>/EMIRTool/emir.py --run --mode initial`, then `--mode emir` | the last line is `RUN PASS`, or `RUN UNVERIFIED` as long as `run.done_text` is not set |
@@ -655,20 +681,23 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | Note "the step config was removed in version 0.4.0" | the setup file is from an older version. Nothing to do: its section `config` is dropped with the next save |
 | The list of **Library** or **Cell** is empty | the line below the field says why. Check **Work area** and **Libraries folder**; `--libs` prints the folder that is read |
 | A library or cell is missing from the list | it lies in another folder, for example a library that is only named in the library definitions. Type the name: it is accepted, and the warning does not block the run |
-| Warning "there is no library …", "there is no cell …" or "has no view …" | the name is spelled differently on disk, or the layout of the folder differs from the assumptions (questions 15 to 17). The run is not blocked |
+| Warning "there is no library …", "there is no cell …" or "has no view …" | the name is spelled differently on disk, or the layout of the folder differs from the assumptions (questions 14 to 16). The run is not blocked |
 | Opening a list takes long | the folder is read over the network. Report the time that `--libs` or `--cells` prints; an empty **Libraries folder** switches the lists off |
 | Problem "`run.rundir` is empty" | enter the **EMIR folder** above the tabs |
 | Problem "the EMIR folder … does not exist" | the XA run needs the folder with `xa.cfg` and `ra.ratcl`. Correct the name, or make the folder |
-| `cdl.fresh` or `lpe.fresh` fails | the step left an old file untouched. The console log of the step shows why |
+| "needs --overwrite", or the question "Files to delete before the run" | result files of an earlier run exist, and `xcalibre` would leave them as they are. Confirm with `--overwrite` or **Overwrite**, or move the files away to keep them |
+| An extraction step is `not started` because a file "exists" | the file appeared or changed after the question, or the date changed during the run. Start the run again: the question then names the file |
+| An extraction step is `not started` because a file "cannot be deleted" | the folder of the file is not writable for this user. Correct the permissions, or delete the file by hand |
+| `cdl.fresh` or `gds.fresh` fails with "unchanged" | the file existed and the step left it as it was. Run again with **Overwrite** or `--overwrite` |
 | `lpe.output` fails with "no file matching", or "no file matches" in another place | the message shows the pattern that was searched, seen from the verification folder. Compare it with the folder and file in `LPE_RUNS`: cell, corner and temperature are those of the form. When the wrapper names the file in another way, change **Power SPF file**, for example to `LPE_RUNS/{cell}_{date}/*.pwr.spf` |
 | Warning "… files match in one folder, the newest is used" | the pattern in **Power SPF file** has a wildcard and fits several files of one run folder. The placeholders `{corner}` and `{temp}` make it exact, as in the default |
 | Warning "temp is no whole number" | the spelling of such a temperature in the file name is not known. When no file is found, write that part of the name into **Power SPF file** in place of `{temp}` |
 | Note "spf_file was the former default" | the setup file is from version 0.5.0 or older. Nothing to do: the new default finds the file in `LPE_RUNS` |
-| `lpe.fresh` fails with "unchanged" | only files of earlier runs match: this run wrote none with the expected name. The console log shows why; look for a new folder in `LPE_RUNS` |
+| `lpe.fresh` fails with "unchanged" | only files of earlier runs match: this run wrote none with the expected name. With a wildcard in **Power SPF file**, the file of this run may have existed already: delete it, or use the placeholders of the default. Otherwise the console log shows why; look for a new folder in `LPE_RUNS` |
 | `lpe.fresh` fails with "is modified later and unchanged" | an older file has a later time than the new one, for example after a copy, and later steps would use it. Remove it from the run folder, or enter the date in place of `{date}` |
 | "the pins of … differ from the power SPF file" | the instance file is older than the extraction or was made by hand. Run the step **Instance file** again |
 | "the pins of … are not compared" | the file named in the message is missing, defines another cell, or has its first `.SUBCKT` line behind the first 4 MiB. Run the step **Instance file**, which reads the whole file |
-| A step ends at once and its file is missing | the wrapper may submit a job and return (question 3) |
+| A step ends at once and its file is missing | the wrapper may submit a job and return (question 2) |
 | `Could not load the Qt platform plugin "xcb"` | run the [Qt report](#qt-report) in the same shell; the next rows explain its lines |
 | `Could not find the Qt platform plugin "…" in ""` without a list of available plugins, a segmentation fault at the start, `qt.plugins` fails, or "the window does not open: PyQt5 5.15.12 is not usable" | PyQt5 5.15.12 is installed. Run `setup_emirpy.sh` again: it installs the version of `requirements.txt` |
 | The same message with another version of PyQt5 | Qt sees no plugin at all. The report shows where it looks (`PluginsPath`, `library path of Qt`) and which variant starts; set `EMIRTOOL_QT_ENV` to that one. Version 0.3.2 removed the Qt plugin variables: update EMIRTool |

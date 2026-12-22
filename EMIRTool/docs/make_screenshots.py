@@ -18,7 +18,7 @@ Output, light theme, window 1200 x 820:
     run_setup.png         Run tab in EM/IR mode, before a run
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
 Prints one line per image and the final line
-    PASS: 4/4 screenshots written, <total> MB in <dir>
+    PASS: 5/5 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -36,7 +36,7 @@ sys.path.insert(0, ROOT)
 
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
-NAMES = ("prep_extraction", "prep_signals", "run_setup", "run_result")
+NAMES = ("prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
@@ -83,8 +83,8 @@ def make_demo_dir():
         json.dump(SETUP, fh)
     os.environ["PATH"] = os.path.join(top, "bin") + os.pathsep + os.environ.get("PATH", "")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(top, "config")
-    os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_DATE": "20261223", "FAKE_VCD2VEC": "",
-                       "FAKE_XA": "sleep=0.4"})
+    os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_DATE": "20261223", "_EMIRTOOL_DATE": "20261223",
+                       "FAKE_VCD2VEC": "", "FAKE_XA": "sleep=0.4"})
     for name in ("FAKE_XCALIBRE_TRACE", "FAKE_XCALIBRE_LPE_OUT", "FAKE_VCD2VEC_TRACE", "FAKE_XA_TRACE"):
         os.environ.pop(name, None)
     return top, path
@@ -124,12 +124,12 @@ def shoot(out):
         win.resize(*SIZE)
         win.show()
 
-        def save(name):
+        def save(name, widget=win):
             spin(app, lambda: False, 0.4)
             path = os.path.join(out, name + ".png")
-            if win.grab().save(path, "PNG"):
+            if widget.grab().save(path, "PNG"):
                 written.append(name)
-                print("%-20s %4d x %-4d %7.1f kB" % (name + ".png", win.width(), win.height(),
+                print("%-20s %4d x %-4d %7.1f kB" % (name + ".png", widget.width(), widget.height(),
                                                      os.path.getsize(path) / 1024.0))
 
         def passes(word):
@@ -141,19 +141,28 @@ def shoot(out):
                 return True
             print("error: the demo run did not pass: %s" % text)
             return False
+
+        def question():
+            """The open question before a second run; it is answered with Cancel."""
+            box = app.activeModalWidget()
+            if box is not None:
+                save(NAMES[1], box)
+                box.reject()
         good = passes("PREP PASS")
         win.prep.select("lpe")
         if good:
             save(NAMES[0])
+            QtCore.QTimer.singleShot(300, question)
+            win.run()                             # returns after the question
         win.prep.select("sig")
-        save(NAMES[1])
-        win.tabs.setCurrentIndex(1)
         save(NAMES[2])
+        win.tabs.setCurrentIndex(1)
+        save(NAMES[3])
         good = passes("RUN PASS")
         bar = win.run_tab.page.verticalScrollBar()
         bar.setValue(bar.maximum())
         if good:
-            save(NAMES[3])
+            save(NAMES[4])
         win.close()
         QtCore.qInstallMessageHandler(None)
     finally:

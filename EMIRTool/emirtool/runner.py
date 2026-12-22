@@ -51,6 +51,7 @@ class Job:
     log_path: str = ""                # console output is written here ('' = discarded, no output events)
     env: dict = None                  # None = that of this process; tool_env() is applied to both
     setting_hint: str = ""            # which setting to change when the executable is missing
+    preface: list = field(default_factory=list)     # lines at the top of the console log; before() may set them
     before: object = None             # see the module text
     judge: object = None
     after: object = None
@@ -333,6 +334,8 @@ class JobRunner(object):
     def _start(self, job):
         """Popen with the output into the log file, or None with the reason: (proc, reason)."""
         with open(job.log_path or os.devnull, "wb") as log:       # the process keeps its own copy of the descriptor
+            log.write("".join(line + "\n" for line in job.preface).encode("utf-8", "replace"))
+            log.flush()
             try:
                 return subprocess.Popen(list(job.argv), cwd=job.cwd, env=tool_env(job.env),
                                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -385,6 +388,8 @@ class JobRunner(object):
                 self._terminate(proc)
             if job.log_path and self.output_events:
                 tail = _LogTail(job.log_path)
+            else:
+                self._emit(job, job.preface)
             rc = self._follow(job, proc, tail)
             if self._cancelled(job):
                 res = JobResult("cancelled", rc)

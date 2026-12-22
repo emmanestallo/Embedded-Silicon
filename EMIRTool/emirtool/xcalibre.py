@@ -17,7 +17,7 @@ written by one step and read by another), so a path exists only once. `role` say
 from dataclasses import dataclass
 
 __all__ = ["STEPS", "STEP_TITLES", "DEFAULT_COMMAND", "NO_VERIF", "SOURCE", "SPF_FIELDS", "SPF_DATE",
-           "SPF_DEFAULT", "SPF_EXACT", "Switch", "CfgKey", "SWITCHES",
+           "SPF_DEFAULT", "SPF_EXACT", "NO_REWRITE", "Switch", "CfgKey", "SWITCHES",
            "CFG_KEYS", "describe", "switches", "field_switches", "field_default", "output_field", "producer",
            "cfg_defaults", "cfg_key", "unchecked_report"]
 
@@ -37,6 +37,8 @@ SPF_DATE = "date"                             # the same: any run date, eight di
 SPF_DEFAULT = "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf"
 SPF_EXACT = "The placeholders %s in the field Power SPF file make the pattern exact" % ", ".join(
     "{%s}" % p for p in SPF_FIELDS)
+# CONFIRMED for the .cdl, .gds and .spf file: a step whose result file exists already leaves it as it is and ends
+NO_REWRITE = "xcalibre does not rewrite an existing file"
 
 
 @dataclass(frozen=True)
@@ -135,7 +137,6 @@ _UNKNOWN = (
     "exit code of the wrapper when a step fails",
     "text of the console messages (saved, never interpreted)",
     "how a temperature that is not a whole number is spelled in the name of the power SPF file",
-    "whether a second LPE run of a cell on one day writes into the same folder",
     "whether the CDL and GDS steps make a missing folder of their output file (EMIRTool does not)",
     "whether the config file accepts comment lines (none is written)",
 )

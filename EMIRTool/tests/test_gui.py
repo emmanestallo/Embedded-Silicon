@@ -969,6 +969,7 @@ class Runs(GuiBase):
         self.assertEqual(self.asked, [])
         self.check_step("cdl", False)                                       # the second run has its own rows
         self.check_step("gds", False)
+        self.answers = ["overwrite"]
         self.run_to_end()
         self.assertEqual(self.rows(), [("Parasitic extraction", "ok", "4 of 4 checks passed")])
         self.assertEqual(w.prep.status["cdl"], "ok")                      # of its last run in this session
@@ -1012,6 +1013,50 @@ class Runs(GuiBase):
         w.log(*["y"] * 6000)
         self.assertEqual(len(w.panel.log.lines()), 5000)
 
+    def test_existing_result_files(self):
+        """The question names each file with step, size and time. Cancel leaves everything, Overwrite runs."""
+        w = self.ready()
+        files = ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds", "mycell.pwr.spf")
+        for name in files:
+            os.utime(self.write(name, b"old"), (10 ** 9, 10 ** 9))
+        w.refresh()
+        self.assertFalse([i for i in w.warnings if i.field != "workdir"])                # no standing warning
+        self.answers = ["cancel", "overwrite"]
+        w.panel.run_btn.click()
+        title, text = self.asked[0]
+        self.assertEqual(title, "Files to delete before the run")
+        self.assertTrue(text.startswith("xcalibre does not rewrite an existing file. "))
+        for step, name in zip(("CDL netlist", "GDS stream", "Parasitic extraction"), files):
+            self.assertRegex(text, r"\n%s: %s\n3 bytes, modified 2001-09-0" % (step, name))
+        self.assertEqual((w.running, self.trace(), [self.read(n) for n in files]), ("", [], [b"old"] * 3))
+        self.assertEqual(self.status(), "Cancelled: nothing was deleted or started")
+        self.assertFalse(os.path.exists(self.path("emir.cfg")))
+        self.run_to_end()
+        self.assertTrue(w.statusBar().currentMessage().startswith("PREP PASS: 3 of 3"))
+        self.assertNotIn(b"old", [self.read(n) for n in files])
+        log = "\n".join(w.panel.log.lines())
+        for step, name in zip(("cdl", "gds", "lpe"), files):
+            self.assertEqual(log.count("[%s] [EMIRTool] deleted before the start: %s (3 bytes" % (
+                step, self.path(name))), 1)
+
+    def test_existing_result_and_foreign_config(self):
+        """Two questions, each with its own list; Cancel in the second starts nothing and writes nothing."""
+        w = self.ready()
+        self.write("emir.cfg", b"mine\n")
+        self.write("CDLOUT/mycell.cdl", b"old")
+        self.answers = ["run", "cancel"]
+        w.run()
+        self.assertEqual([t for t, _ in self.asked], ["Confirm before the run", "Files to delete before the run"])
+        self.assertNotIn("mycell.cdl", self.asked[0][1])
+        self.assertEqual((self.read("emir.cfg"), self.read("CDLOUT/mycell.cdl"), self.trace()), (b"mine\n", b"old", []))
+
+    def test_folder_in_the_place_of_a_result(self):
+        w = self.ready()
+        os.mkdir(self.path("STREAMOUT/mycell.gds"))
+        w.run()
+        self.assertIn("mycell.gds is a folder and is not deleted", self.status())
+        self.assertEqual((self.asked, self.trace(), w.running), ([], [], ""))
+
     def test_foreign_config(self):
         w = self.ready()
         mine = b"NUM_CORES: 2\nX_MINE: 1\n"
@@ -1038,6 +1083,8 @@ class Runs(GuiBase):
         for name in ("emir.cfg", "I0.subckt", "mycell.sig"):
             self.write(name, b"mine\n")
         self.flow("cdl", "gds", "lpe", "subckt", "sig")
+        for name in ("CDLOUT/mycell.cdl", "mycell.pwr.spf"):              # a question of its own, see test_overwrite.py
+            os.unlink(self.path(name))
         self.answers = ["cancel", "run"]
         self.win.run()
         for name in ("emir.cfg", "I0.subckt", "mycell.sig"):
@@ -1250,7 +1297,7 @@ class RunTab(GuiBase):
     def test_preprocessing_disables_the_run_tab(self):
         os.environ["FAKE_XCALIBRE"] = "sleep=30"
         self.extracted()
-        w = self.flow("cdl")
+        w = self.flow("gds")
         w.run()
         self.assertIn("Running the preprocessing", self.status())
         w.tabs.setCurrentIndex(1)

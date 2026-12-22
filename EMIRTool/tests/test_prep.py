@@ -138,7 +138,7 @@ class Chain(FlowDir):
         steps = P.selected_steps(self.s, steps)
         if "lpe" in steps:
             E.write_cfg(self.ex, force)
-        jobs = P.build_run(self.s, steps, "", force)
+        jobs = P.build_run(self.s, steps, "", force, P.targets(self.s, steps))
         self.results = R.JobRunner().run_all(jobs, chain=True)
         return P.summary(jobs, self.results)[1]
 

@@ -18,12 +18,17 @@ The LPE step writes the power SPF file into a folder that the wrapper names afte
 field spf_file is a pattern and matches the files of earlier dates as well: core.newest() is the one rule for the file
 that is meant, and spf_pick() applies it for every reader. Files of other corners and temperatures lie in the same
 folder; the default pattern names the ones of the setup.
+
+The wrapper leaves a result file that exists already as it is (X.NO_REWRITE), so a step whose target() exists is not
+started unless the engineer confirmed that this file is deleted. The question is asked before the run with existing();
+Judge.before() deletes the confirmed file right before its step, and refuses to start the step with any other one.
 """
 import glob
 import os
 import re
+import stat
 import time
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 
 from . import core
 from . import xcalibre as X
@@ -33,7 +38,8 @@ from .setup import atomic_write_text
 __all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "verif_dir", "area", "resolve",
            "no_new_folder", "step_command", "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg",
            "validate", "validate_cfg", "cfg_state", "write_cfg", "run_dir", "spf_names", "spf_pattern", "spf_text",
-           "spf_files", "spf_pick", "spf_path", "spf_line", "check_spf", "Judge"]
+           "spf_files", "spf_pick", "spf_path", "spf_line", "check_spf", "today", "Target",
+           "target", "existing", "Judge"]
 
 ExtractError = FlowError
 CfgForeignError = ForeignFileError
@@ -41,6 +47,7 @@ SPF_LABEL = "Power SPF file"                  # form label of spf_file; messages
 NO_SPF = "%s (spf_file, --spf PATTERN) is not set" % SPF_LABEL
 PLACEHOLDERS = ("cell", "lib")                # {cell}, {lib}: attributes of Extraction
 FILE_FIELDS = tuple(OrderedDict.fromkeys(s.field for s in X.SWITCHES if s.kind == "file"))
+DATE_SEAM = "_EMIRTOOL_DATE"                  # environment variable of the tests: yyyymmdd in place of today
 _WHOLE = re.compile(r"-?[0-9]+")
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _CFG_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9_]*):[ \t]+(\S(?:.*\S)?)[ \t]*")
@@ -165,6 +172,75 @@ def check_spf(ex, warnings):
         return
     if text:
         warnings.append(Issue("spf_file", "spf_file: %s. %s" % (text, X.SPF_EXACT)))
+
+
+# ======================================================================== result files from before the run
+def today():
+    """The run date as the wrapper writes it into the name of the run folder: local time."""
+    return os.environ.get(DATE_SEAM) or time.strftime("%Y%m%d")
+
+
+class Target(namedtuple("Target", "step path key size modified link why")):
+    """A file that is there before its step runs. key: what tells it from a later file of the same name; why: the
+    reason why it is not a file this tool may delete, '' for a regular file or a link to one."""
+    __slots__ = ()
+
+    def detail(self):
+        return "%s%d bytes, modified %s" % ("link, " if self.link else "", self.size, self.modified)
+
+    def refusal(self):
+        return "%s is %s and is not deleted, and %s: move it away" % (self.path, self.why, X.NO_REWRITE) \
+            if self.why else ""
+
+
+def target(ex, step):
+    """Path of the file the step is about to write, '' when it is not known: the field is empty, or the one of the
+    power SPF file holds a wildcard."""
+    if step != "lpe":
+        text = getattr(ex, X.output_field(step))
+        return resolve(ex, text) if text else ""
+    if not ex.spf_file or glob.has_magic(ex.spf_file):
+        return ""
+    return core.join(verif_dir(ex), core.expand(ex.spf_file, _spf_values(ex, today(), str)))
+
+
+def existing(ex, step):
+    """Target of the step when something has its name already, else None."""
+    path = target(ex, step)
+    try:
+        own = os.lstat(path) if path else None
+    except (FileNotFoundError, NotADirectoryError):
+        own = None
+    except OSError as e:
+        raise ExtractError("%s cannot be looked at: %s" % (path, e.strerror or e))
+    if own is None:
+        return None
+    link = stat.S_ISLNK(own.st_mode)
+    try:
+        st = os.stat(path)
+        why = "" if stat.S_ISREG(st.st_mode) else "a folder" if stat.S_ISDIR(st.st_mode) else "no regular file"
+    except OSError:
+        st, why = own, "a link that leads nowhere"
+    return Target(step, path, (own.st_mtime_ns, own.st_size, own.st_ino), st.st_size, core.stamp((st.st_mtime_ns,)),
+                  link, why)
+
+
+def _make_way(ex, step, confirmed):
+    """Delete the file in the way of the step when `confirmed` (Targets) holds it: [Target] or []. FlowError, and
+    nothing is deleted, for anything else in that place. A link is deleted, not the file it leads to."""
+    now = existing(ex, step)
+    if now is None:
+        return []
+    if now.why:
+        raise ExtractError(now.refusal())
+    if (now.path, now.key) not in [(t.path, t.key) for t in confirmed]:
+        raise ExtractError("%s exists (%s) and its deletion was not confirmed for this run, and %s" % (
+            now.path, now.detail(), X.NO_REWRITE))
+    try:
+        os.unlink(now.path)
+    except OSError as e:
+        raise ExtractError("%s cannot be deleted (%s), and %s" % (now.path, e.strerror or e, X.NO_REWRITE))
+    return [now]
 
 
 def selected_steps(ex, steps=None):
@@ -450,6 +526,10 @@ def validate(ex, steps=None):
             paths["spf_file"] = core.check_path("spf_file", ex.spf_file, spf_names(ex), problems, warnings,
                                                 on_command_line=False)
             check_spf(ex, warnings)
+            if glob.has_magic(ex.spf_file):
+                warnings.append(Issue("spf_file", "spf_file holds a wildcard: which file xcalibre will write is not "
+                                      "known, so an existing one is neither named before the run nor deleted. %s; the "
+                                      "check lpe.fresh then fails" % X.NO_REWRITE))
         else:
             warnings.append(Issue("spf_file", NO_SPF + ": the result of step lpe cannot be checked and the step "
                                                        "will end 'unverified'"))
@@ -484,8 +564,9 @@ def _scan_subckt(path, cell):
 class Judge(object):
     """before() records the outputs of a step, judge() compares them after the step ended."""
 
-    def __init__(self, ex, step):
-        self.ex, self.step = ex, step
+    def __init__(self, ex, step, overwrite=()):
+        """overwrite: the Targets whose deletion is confirmed."""
+        self.ex, self.step, self.overwrite, self.deleted = ex, step, overwrite, []
         field = X.output_field(step)
         self.out = resolve(ex, getattr(ex, field)) if field else ""
         self.old = {}
@@ -497,7 +578,7 @@ class Judge(object):
         return spf_files(self.ex)
 
     def before(self):
-        self.old = dict((p, core.signature(p)) for p in self.files())
+        """Right before the process starts: nothing is deleted for a step that is not going to start."""
         if self.step == "lpe":
             try:
                 with open(cfg_path(self.ex), "rb") as fh:
@@ -508,6 +589,8 @@ class Judge(object):
             if self.cfg_sha != want:              # a long run whose result would be refused is not started
                 raise ExtractError("%s was changed during the run and does not hold the config of this setup "
                                    "(SHA-256 on disk %s, expected %s)" % (cfg_path(self.ex), self._short(), want[:12]))
+        self.deleted = _make_way(self.ex, self.step, self.overwrite)
+        self.old = dict((p, core.signature(p)) for p in self.files())
 
     def _short(self):
         return self.cfg_sha[:12] if len(self.cfg_sha) == 64 else self.cfg_sha
@@ -528,6 +611,9 @@ class Judge(object):
     def _seen(self, paths):
         return core.some([os.path.relpath(p, verif_dir(self.ex)) for p in paths])
 
+    def _unchanged(self, paths):
+        return "unchanged: %s (%s, Overwrite or --overwrite deletes it first)" % (self._seen(paths), X.NO_REWRITE)
+
     def _export(self):
         """Checks of the CDL and GDS export: one output file of known format."""
         sig = core.signature(self.out)
@@ -540,7 +626,7 @@ class Judge(object):
             return checks + [self._check("fresh", "SKIP", "no file", "written by this step"),
                              self._check(content, "SKIP", "no file", expected)]
         fresh = self.old.get(self.out) != sig
-        checks.append(self._fresh(fresh, "new or rewritten" if fresh else "unchanged: " + self._seen([self.out])))
+        checks.append(self._fresh(fresh, "new or rewritten" if fresh else self._unchanged([self.out])))
         if self.step == "cdl":
             count, first, found = _scan_subckt(self.out, self.ex.cell)
             got = "%s found" if found else "none named %s"
@@ -568,7 +654,7 @@ class Judge(object):
                              self._check("fresh", "SKIP", "no file", "written by this step")]
         if not new:                               # only results of earlier runs
             return checks + [self._check("output", "SKIP", "no new file", "a file with content"),
-                             self._fresh(False, "unchanged: " + self._seen(now))]
+                             self._fresh(False, self._unchanged(now))]
         result, empty = core.newest(new), [p for p, sig in new.items() if sig[1] == 0]
         got = "empty: " + self._seen(empty) if empty else "%s, %d bytes, modified %s%s" % (
             self._seen([result.path]), result.signature[1], core.stamp(result.signature),

@@ -427,7 +427,7 @@ class Record(object):
         self.steps = OrderedDict((job.label, OrderedDict([
             ("step", job.label), ("argv", list(job.argv)), ("cwd", job.cwd), ("status", "waiting"),
             ("returncode", None), ("started", None), ("ended", None), ("elapsed_s", None), ("first_error", ""),
-            ("checks", []), ("console_log", "")])) for job in jobs)
+            ("checks", []), ("console_log", "")])) for job in jobs)      # and "deleted", see note_deleted
         self.data = OrderedDict([
             ("tool", "EMIRTool"), ("version", __version__), ("state", "waiting"), ("result", None),
             ("setup", os.path.abspath(setup_path) if setup_path else ""), ("started", None), ("ended", None)])
@@ -443,6 +443,13 @@ class Record(object):
                         os.unlink(log)
                 self.data.update(state="running", started=now())
             self.steps[step].update(status="running", started=now(), console_log=self.logs[step])
+            self._write()
+
+    def note_deleted(self, step, files):
+        """Files deleted to make way for the step; objects with path, size and modified."""
+        with self.lock:
+            self.steps[step]["deleted"] = [OrderedDict([("path", f.path), ("size", f.size), ("modified", f.modified)])
+                                           for f in files]
             self._write()
 
     def end(self, step, result):
@@ -464,12 +471,17 @@ class Record(object):
 
 
 def attach(job, judge, record):
-    """Hooks of a job: the record around it, judge.before() right before the process starts, judge.judge(rc) after."""
+    """Hooks of a job: the record around it, judge.before() right before the process starts, judge.judge(rc) after.
+    What judge.before() deleted (judge.deleted) goes into the record and to the top of the console log."""
     def before():
         if not os.path.isdir(job.cwd):
             raise FlowError("the directory %s does not exist" % job.cwd)
         record.begin(job.label)
         judge.before()
+        deleted = getattr(judge, "deleted", ())
+        if deleted:
+            job.preface = ["[EMIRTool] deleted before the start: %s (%s)" % (f.path, f.detail()) for f in deleted]
+            record.note_deleted(job.label, deleted)
     job.before, job.judge = before, judge.judge
     job.after = lambda result: record.end(job.label, result)
 

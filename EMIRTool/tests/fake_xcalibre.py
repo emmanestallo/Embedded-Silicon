@@ -11,12 +11,14 @@ Without a scenario it writes
            wrapper; its name is <cell>_<corner>_<temp>C.pwr.spf with -cfg and <cell>_<corner>_<temp>C.spf without
            it (a temperature of -40 is written m40), or FAKE_XCALIBRE_LPE_OUT. Without a date it is the path
            FAKE_XCALIBRE_LPE_OUT (none when unset)
+Like the wrapper, it leaves an output file that exists already as it is and ends with exit code 0 (engineer's statement
+of 2026-12-23).
 It creates no other directory: when the one of its output file is missing it ends with a message and exit code 1.
 
 Environment FAKE_XCALIBRE, comma-separated directives (<step> is cdl, gds or lpe):
+  rewrite             write the output file also when it exists
   exit-<step>=<n>     exit code n of that step (the files are written as usual)
-  no-output-<step>    write no output file (an existing one stays untouched)
-  stale-<step>        the same, as the name of the scenario with an existing output
+  no-output-<step>    write no output file
   empty-<step>        write an empty output file
   wrong-subckt        the CDL holds another cell only
   swap-pins           the SPF file has the pins A and B exchanged
@@ -102,7 +104,9 @@ def main(argv):
                 cell, value("-corner"), value("-temp").replace("-", "m"), ".pwr" if "-cfg" in argv else ""))
         data = ("* fake extracted netlist\n.SUBCKT %s %s VDD VSS\n.ENDS\n"
                 % (cell, "B A" if "swap-pins" in do else "A B")).encode()
-    if path and "no-output-" + step not in do and "stale-" + step not in do:
+    if path and os.path.exists(path) and "rewrite" not in do:
+        print("fake_xcalibre: %s exists" % path)
+    elif path and "no-output-" + step not in do:
         try:
             with open(path, "wb") as fh:
                 fh.write(b"" if "empty-" + step in do else data)

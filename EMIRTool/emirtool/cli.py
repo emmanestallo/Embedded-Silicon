@@ -4,7 +4,7 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py [SETUP]                        open the GUI
   emir.py [SETUP] --print [--steps LIST] print the commands and file texts of the preprocessing; write nothing
   emir.py [SETUP] --write-cfg [--force]  write only the cfg file
-  emir.py [SETUP] --prep [--steps LIST] [--force]
+  emir.py [SETUP] --prep [--steps LIST] [--force] [--overwrite]
                                          run the preprocessing without the GUI: each command when it starts, the
                                          check lines of each step, then one final line (PREP PASS | FAIL | UNVERIFIED);
                                          --extract is the former name
@@ -24,6 +24,8 @@ SETUP is by default emirtool.json in the current directory; without that file th
 
 --write-cfg and --prep store the hash of the cfg file they wrote in the setup file (nothing else changes in it),
 so that the tool recognizes its own file the next time.
+--prep starts nothing when a result file of a selected extraction step exists, because the wrapper would leave it as it
+is; with --overwrite each of them is deleted right before its step. --force and --overwrite do not imply each other.
 Exit codes: 0 success (--prep, --run: every step 'ok'), 1 problems or a step that is not 'ok', 2 usage error or no
 GUI. Tools assumed: see the registries xcalibre.py, vcd2vec.py and xa.py.
 """
@@ -89,6 +91,9 @@ def build_parser():
     p.add_argument("--force", action="store_true",
                    help="--prep, --write-cfg, --run: replace a file that this tool did not write, use an output "
                         "directory that holds files")
+    p.add_argument("--overwrite", action="store_true",
+                   help="--prep: delete an existing CDL, GDS or power SPF file right before the step that writes it; "
+                        "xcalibre does not rewrite an existing file")
     p.add_argument("--theme", choices=("dark", "light"), help="colour theme of the GUI (default: the last one used)")
     o = p.add_argument_group("overrides of the setup (saved only by an edit in the GUI)")
     o.add_argument("--workdir", "--workarea", metavar="DIR",
@@ -180,6 +185,9 @@ def _cmd_print(args, setup):
             print("%s (in %s): %s" % (step, P.step_dir(setup, step), command_line(P.step_command(setup, step))))
         except FlowError as e:
             print("%s: no command (%s)" % (step, e))
+    for t in P.targets(setup, args.steps):
+        print("%s: %s" % (t.step, t.refusal() or "%s exists (%s), and %s: --prep needs --overwrite" % (
+            t.path, t.detail(), X.NO_REWRITE)))
     if set(("lpe", "subckt")) & set(P.selected_steps(setup, args.steps)):
         print("power SPF file: %s" % E.spf_line(setup.extraction))
     for item in P.file_texts(setup, args.steps):
@@ -250,15 +258,24 @@ def _cmd_prep(args, setup, own):
         if problems:
             print("PREP FAIL: not started, %d problem(s)" % len(problems))
             return 1
-        asked = P.confirmations(setup, steps)
-        if asked and not args.force:
-            for i in asked:
-                print("needs --force: %s" % i)
-            print("PREP FAIL: not started, %s (--force replaces it)" % asked[0])
+        asked = [] if args.force else P.confirmations(setup, steps)
+        found = P.targets(setup, steps)
+        stuck = [t.refusal() for t in found if t.why]
+        old = [] if args.overwrite else [t for t in found if not t.why]
+        for i in asked:
+            print("needs --force: %s" % i)
+        for t in old:
+            print("needs --overwrite: %s (%s)" % (t.path, t.detail()))
+        why = stuck + ["%s (--force replaces it)" % i for i in asked[:1]]
+        if old:
+            why.append("%s, and %d file%s already there (--overwrite deletes %s first)" % (
+                (X.NO_REWRITE, len(old)) + ((" is", "it") if len(old) == 1 else ("s are", "them"))))
+        if why:
+            print("PREP FAIL: not started, %s" % "; ".join(why))
             return 1
         if "lpe" in steps:
             _write_cfg(setup, own, args.force)
-        jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force)
+        jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force, found)
     except (FlowError, OSError) as e:
         print("PREP FAIL: not started, %s" % e)
         return 1
@@ -417,6 +434,8 @@ def _main(argv):
     args = parser.parse_args(argv)
     if args.force and not (args.prep or args.write_cfg or args.run):
         parser.error("--force applies to --prep, --write-cfg and --run")
+    if args.overwrite and not args.prep:
+        parser.error("--overwrite applies to --prep")
     if args.steps and not (args.prep or args.show):
         parser.error("--steps applies to --prep and --print")
     if args.unchecked:

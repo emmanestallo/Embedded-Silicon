@@ -8,7 +8,8 @@ what this tool owns lies in the work area below emirtool_runs, wherever a step s
 Order of a run (command line and window alike):
     problems, warnings = validate(setup, steps)      any problem blocks the run
     extract.write_cfg(setup.extraction, force)       only with the LPE step; save the setup after it
-    runner.submit_chain(build_run(setup, steps, setup_path, force))
+    found = targets(setup, steps)                    result files of the extraction that are in the way: ask first
+    runner.submit_chain(build_run(setup, steps, setup_path, force, found))
 A step starts only when the one before it ended 'ok'. The steps `subckt` and `sig` run as child processes of this
 tool's own command line (internal.py). Everything a view shows comes from here: step_command(), file_texts(),
 ciw_lines(), step_files(), validate(), confirmations(), the jobs and summary().
@@ -30,7 +31,7 @@ from .runner import Job
 
 __all__ = ["STEPS", "TITLES", "INTERNAL", "FileText", "step_on", "set_step", "selected_steps", "step_command",
            "supply_nets", "ciw_lines", "base", "step_dir", "folders", "file_texts", "step_files", "instance_info",
-           "validate", "confirmations", "build_run", "summary"]
+           "validate", "confirmations", "targets", "build_run", "summary"]
 
 STEPS = X.STEPS + ("subckt", "sig", V.STEP)
 TITLES = dict(X.STEP_TITLES, subckt="Instance file", sig="Signal file", vec="Vector file")
@@ -417,6 +418,19 @@ def confirmations(setup, steps=None):
     return out
 
 
+def targets(setup, steps=None):
+    """E.Target of every file that is there already and that an extraction step of the run would have to write. The
+    wrapper leaves such a file as it is: ask the engineer, then pass the confirmed ones to build_run(overwrite=)."""
+    out = []
+    for step in selected_steps(setup, steps):
+        if step in X.STEPS:
+            try:
+                out.append(E.existing(setup.extraction, step))
+            except FlowError:
+                pass                                          # reported by the rules of the field
+    return [t for t in out if t is not None]
+
+
 # ======================================================================== judges
 class _FileJudge(object):
     """One output file of an external step: exit code, content, freshness."""
@@ -462,16 +476,18 @@ class _ReportJudge(object):
 
 
 # ======================================================================== run
-def _judge(setup, step, report):
+def _judge(setup, step, report, overwrite):
     if step in X.STEPS:
-        return E.Judge(setup.extraction, step)
+        return E.Judge(setup.extraction, step, overwrite)
     if step in INTERNAL:
         return _ReportJudge(step, report)
     return _FileJudge(step, _path(setup, "vec", "vec_file"))
 
 
-def build_run(setup, steps=None, setup_path="", force=False):
+def build_run(setup, steps=None, setup_path="", force=False, overwrite=()):
     """Jobs of a run in order, for JobRunner.submit_chain or run_all(jobs, chain=True); label = step name.
+    overwrite: the targets() whose deletion is confirmed; each is deleted right before its own step starts. A step
+    with any other file in its way is not started.
 
     Nothing is written before the first job starts. The setup is copied: later edits do not reach the run.
     FlowError when validate() reports a problem or the cfg file is not in place (call extract.write_cfg first)."""
@@ -490,7 +506,7 @@ def build_run(setup, steps=None, setup_path="", force=False):
             "the xcalibre command (setup field xcalibre, --xcalibre)")
         jobs.append(Job(step_command(setup, step, force, report), step_dir(setup, step), step,
                         os.path.join(directory, step + ".console.log"), setting_hint=hint))
-        judges.append(_judge(setup, step, report))
+        judges.append(_judge(setup, step, report, tuple(overwrite)))
     cfg = OrderedDict([("path", E.cfg_path(ex)), ("sha256", E.cfg_sha256(ex))]) if "lpe" in steps else None
     record = core.Record(directory, ex.workdir, jobs, setup_path, [("lib", ex.lib), ("cell", ex.cell), ("cfg", cfg)])
     for job, judge in zip(jobs, judges):

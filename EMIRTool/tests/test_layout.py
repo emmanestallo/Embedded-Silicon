@@ -78,7 +78,7 @@ class Area(WorkDir):
     def go(self, steps):
         """Summary line of a run of the steps, as the command line does it; self.results: their results."""
         E.write_cfg(self.s.extraction) if "lpe" in steps else None
-        jobs = P.build_run(self.s, steps)
+        jobs = P.build_run(self.s, steps, overwrite=P.targets(self.s, steps))
         self.results = R.JobRunner(output_events=False).run_all(jobs, chain=True)
         return P.summary(jobs, self.results)[1]
 
@@ -186,7 +186,7 @@ class Defaults(WorkDir):
             self.assertEqual(len([x for x in out if x.startswith(start)]), 1, out)
         self.assertEqual(os.listdir(area), ["verification"])               # --print writes nothing
         Setup(Extraction(workdir=area, lib="mylib", cell="mycell")).save(os.path.join(area, "emirtool.json"))
-        for args in (names, []):                                           # with and without the setup file's names
+        for args in (names, ["--overwrite"]):                              # with and without the names on the command
             self.assertEqual(emir_py("--prep", *args)[-1], "PREP PASS: 3 of 3 steps ok")
         self.assertEqual([(c["step"], c["cwd"]) for c in self.trace()],
                          [(step, verif) for step in ("cdl", "gds", "lpe")] * 2)

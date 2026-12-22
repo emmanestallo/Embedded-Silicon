@@ -32,7 +32,7 @@ class SpfArea(Area):
         return path
 
     def date(self, text):
-        os.environ["FAKE_XCALIBRE_LPE_DATE"] = text           # restored by the patch of WorkDir
+        os.environ.update(FAKE_XCALIBRE_LPE_DATE=text, _EMIRTOOL_DATE=text)      # restored by the patch of WorkDir
 
     def lpe(self):
         return dict((c.name, (c.state, c.got)) for c in self.results[-1].checks)
@@ -136,7 +136,7 @@ class Rule(SpfArea):
         self.old(spf(corner="rcworst"), 0)
         self.old(spf("20261130"), 200)
         for found in (P.validate(self.s, THREE), P.validate(self.s, ["subckt"]), xarun.validate(self.s)):
-            text, = self.warnings(found)
+            text = self.warnings(found)[0]                    # with the step lpe also that its file is not known
             self.assertRegex(text, r"^spf_file: 2 files match in one folder, the newest is used: %s, modified \S+ \S+; "
                              r"not used: %s\. The placeholders \{corner\}, \{temp\}, \{mode\} in the field Power SPF "
                              r"file make the pattern exact$" % (spf(corner="rcworst"), spf(corner="rcbest")))
@@ -210,7 +210,7 @@ class JudgeLpe(SpfArea):
                       "mycell_rcbest_125C.pwr.spf",
                       self.go(THREE))
         self.old(spf("20261130"), 0)
-        self.assertIn("PREP FAIL: lpe failed: lpe.fresh got unchanged: %s expected" % spf("20261130"), self.go(THREE))
+        self.assertIn("PREP FAIL: lpe failed: lpe.fresh got unchanged: %s (" % spf("20261130"), self.go(THREE))
         self.assertEqual(self.lpe()["lpe.output"], ("SKIP", "no new file"))
 
     def test_empty_result(self):
@@ -222,7 +222,6 @@ class JudgeLpe(SpfArea):
         """The step wrote its file, but the rule still picks one of an earlier run: a stale result must not pass."""
         self.old(spf("20261130"), -10 ** 9)
         self.assertIn("lpe.fresh got 1 new or rewritten, but %s is modified later" % spf("20261130"), self.go(THREE))
-
 
     def test_temperatures_and_corners_of_one_day(self):
         """The step finds its own file among the others of the folder."""
@@ -252,7 +251,7 @@ class Readers(SpfArea):
         self.assertIn("PREP FAIL: subckt failed: subckt.pins", out[-1])
         os.environ["FAKE_XCALIBRE"] = ""
         self.date("20261223")
-        rc, out = self.emir_py("--prep", *steps + ["--force"])
+        rc, out = self.emir_py("--prep", *steps + ["--force", "--overwrite"])
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 4 of 4 steps ok"), out)
         self.assertIn("PASS subckt.spf got mycell, 4 pins in verification/%s, modified " % spf(), "\n".join(out))
         log = self.read("workareas/me/emirtool_runs/prep/mycell/subckt.console.log").decode()
@@ -274,7 +273,7 @@ class Readers(SpfArea):
         self.s.save()
         for date in ("20261223", "20261224"):
             self.date(date)
-            rc, out = self.emir_py("--prep", "--steps", ",".join(THREE))
+            rc, out = self.emir_py("--prep", "--overwrite", "--steps", ",".join(THREE))
             self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
             self.assertFalse([x for x in out if x.startswith("warning: spf_file")])
         self.assertEqual(self.dirs(), sorted(["LPE_RUNS", "LPE_RUNS/mycell_20261223", "LPE_RUNS/mycell_20261224"]

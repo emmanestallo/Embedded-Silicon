@@ -136,7 +136,7 @@ class Cli(WorkDir):
         self.assertEqual(sum(x.startswith("PASS ") for x in out), 12)
         self.assertEqual(sum(x.startswith("[") and FAKE_CMD in x for x in out), 3)
         self.assertEqual([c["cwd"] for c in self.trace()], [self.d] * 3)
-        rc, out, _ = self.emir("--extract", "--steps", "gds,cdl", *STUB)
+        rc, out, _ = self.emir("--extract", "--steps", "gds,cdl", "--overwrite", *STUB)
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 2 of 2 steps ok"))
         self.assertEqual([c["step"] for c in self.trace()][3:], ["cdl", "gds"])
 

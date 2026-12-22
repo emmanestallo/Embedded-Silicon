@@ -24,6 +24,7 @@ from .. import prep as P
 from .. import runner as runner_mod
 from .. import xa as XA
 from .. import xarun
+from .. import xcalibre as X
 from ..setup import SetupError
 from . import qtenv, theme
 from .forms import Binder, texts
@@ -415,7 +416,13 @@ class MainWindow(QtWidgets.QMainWindow):
                                   [("run", "Run anyway"), ("cancel", "Cancel")]) != "run":
                 self.message("Cancelled: nothing was started")
                 return
-            jobs = (self._prep_jobs if which == "prep" else self._xa_job)(bool(items))
+            if which == "prep":
+                found = P.targets(self.setup)
+                if not self._may_overwrite(found):
+                    return
+                jobs = self._prep_jobs(bool(items), found)
+            else:
+                jobs = self._xa_job(bool(items))
             if not jobs:
                 return
             self.runner = runner_mod.JobRunner()
@@ -432,17 +439,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.running = ""
             self._update_buttons()
 
+    def _may_overwrite(self, found):
+        """Ask about the result files that are in the way of the checked steps; True when the run may start."""
+        stuck = [t.refusal() for t in found if t.why]
+        if stuck:
+            self.message("Not started: %s" % stuck[0], error=True)
+            return False
+        if not found:
+            return True
+        base = E.verif_dir(self.setup.extraction)
+        files = "\n\n".join("%s: %s\n%s" % (P.TITLES[t.step], core.seen_from(base, t.path), t.detail()) for t in found)
+        text = "%s. These files are there already:\n\n%s\n\nOverwrite deletes each file right before its step " \
+               "starts. Cancel deletes nothing and starts nothing." % (X.NO_REWRITE, files)
+        if self.ask("Files to delete before the run", text, [("overwrite", "Overwrite"), ("cancel", "Cancel")]) \
+                == "overwrite":
+            return True
+        self.message("Cancelled: nothing was deleted or started")
+        return False
+
     def _saved(self):
         self._dirty = True                            # the ownership hash; a run always has its setup on disk
         return self.save()
 
-    def _prep_jobs(self, force):
+    def _prep_jobs(self, force, overwrite):
         """Config file, setup file, jobs and rows of the checked steps."""
         if "lpe" in P.selected_steps(self.setup):
             self.log("config file: %s" % E.write_cfg(self.setup.extraction, force))
         if not self._saved():
             return []
-        jobs = P.build_run(self.setup, setup_path=self.setup.path, force=force)
+        jobs = P.build_run(self.setup, setup_path=self.setup.path, force=force, overwrite=overwrite)
         table = self.panel.tables["prep"]
         table.clear_rows()
         self.entries["prep"], self._keys = {}, {}

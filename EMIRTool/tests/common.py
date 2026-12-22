@@ -69,7 +69,7 @@ class WorkDir(unittest.TestCase):
         self.trace_file = os.path.join(self.d, "trace.jsonl")
         env = mock.patch.dict(os.environ, {"FAKE_XCALIBRE_TRACE": self.trace_file, "FAKE_XCALIBRE": "",
                                            "FAKE_XCALIBRE_LPE_OUT": "mycell.spf", "FAKE_XCALIBRE_LPE_DATE": "",
-                                           "PYTHONDONTWRITEBYTECODE": "1"})
+                                           "_EMIRTOOL_DATE": "20261223", "PYTHONDONTWRITEBYTECODE": "1"})
         env.start()
         self.addCleanup(env.stop)
         self.ex = Extraction(workdir=self.d, verif_dir=".", xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
