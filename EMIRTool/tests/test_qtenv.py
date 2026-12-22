@@ -191,6 +191,62 @@ class Apply(unittest.TestCase):
             self.assertIn("the command line is not known", err)
 
 
+class Faulty(WorkDir):
+    """A release of PyQt5 that cannot be used. The processes find a PyQt5 that ends them when it is imported."""
+    TEXT = ("the window does not open: PyQt5 5.15.12 is not usable: Qt does not find its own plugins with this release "
+            "and can end with a segmentation fault. Run setup_emirpy.sh again, it installs the version of "
+            "requirements.txt.\n")
+    CODE = ("import os, sys\nfrom emirtool import cli\n"
+            "def execve(*args):\n    print('exec')\n    sys.exit(7)\n"
+            "os.execve = execve\nrc = cli.main(sys.argv[1:])\n"
+            "print('modules', [m for m in sys.modules if m.startswith('PyQt5')])\nsys.exit(rc)\n")
+
+    def start(self, args, installed, **env):
+        """(exit code, stdout, stderr) of emir.py with this version installed; a restart prints exec and ends with 7."""
+        site = self.path("site " + installed)
+        if not os.path.isdir(site):
+            os.makedirs(os.path.join(site, "PyQt5", "Qt5", "lib"))
+            os.mkdir(os.path.join(site, "PyQt5-%s.dist-info" % installed))
+            with open(os.path.join(site, "PyQt5", "__init__.py"), "w") as fh:
+                fh.write("import os\nos._exit(9)\n")
+            with open(os.path.join(site, "PyQt5-%s.dist-info" % installed, "METADATA"), "w") as fh:
+                fh.write("Metadata-Version: 2.1\nName: PyQt5\nVersion: %s\n" % installed)
+        old = os.environ.get(LIBS)
+        env = dict(os.environ, PYTHONPATH=site + ":" + ROOT, _EMIRTOOL_PLATFORM="linux", QT_QPA_PLATFORM="offscreen",
+                   **dict({LIBS: "/x" + (":" + old if old else "")}, **env))
+        p = subprocess.run([sys.executable, self.write("start.py", self.CODE.encode())] + args, cwd=self.d, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_window(self):
+        """No restart, no import of PyQt5; the version comes from the metadata or from the variable of the tests."""
+        self.assertEqual(self.start([], "5.15.12"), (1, "modules []\n", self.TEXT))
+        self.assertEqual(self.start([], "5.15.11", _EMIRTOOL_PYQT5="5.15.12"), (1, "modules []\n", self.TEXT))
+        self.assertEqual(self.start([], "5.15.11")[::2], (7, ""))             # goes on to the restart, says nothing
+        self.assertEqual(self.start([], "5.15.12", _EMIRTOOL_PYQT5="5.15.11")[::2], (7, ""))
+        self.assertFalse(os.path.exists(self.path("emirtool.json")))
+
+    def test_command_line(self):
+        for args in (["--unchecked"], ["--print", "--lib", "mylib", "--cell", "mycell"], ["--version"]):
+            new, old = (self.start(args, v) for v in ("5.15.12", "5.15.11"))
+            self.assertEqual(new, old)
+            self.assertNotIn("not usable", new[1] + new[2])
+            self.assertNotIn("exec", new[1].splitlines())
+        self.assertEqual(self.start(["--unchecked"], "5.15.12")[::2], (0, ""))
+
+    def test_fault(self):
+        self.assertEqual(list(qtenv.FAULTY), ["5.15.12"])
+        self.assertEqual("the window does not open: %s\n" % qtenv.fault("5.15.12"), self.TEXT)
+        for version in ("5.15.11", "5.15.1", "", None):
+            self.assertEqual(qtenv.fault(version), "")
+
+    def test_no_metadata(self):
+        importlib.import_module("importlib.metadata")
+        with mock.patch.object(sys, "path", [self.d]):
+            self.assertIsNone(qtenv.pyqt5_version())
+
+
 class Tools(FlowDir):
     """Real processes: this machine counts as Linux, the shell has a library path and a Qt plugin path of its own."""
 

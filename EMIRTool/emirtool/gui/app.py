@@ -2,7 +2,8 @@
 app.py -- entry point of the window: main(setup_path, overrides=None, theme_name=None) -> exit code.
 
 Called by emirtool.cli (python3 emir.py [SETUP]). Without PyQt5, or with a setup file that cannot be read, a message
-goes to stderr, the exit code is 2 and no window opens; the setup file is left as it is.
+goes to stderr, the exit code is 2 and no window opens; the setup file is left as it is. The same with a release of
+PyQt5 that is known to be faulty (qtenv.FAULTY), with exit code 1.
 """
 import os
 import sys
@@ -24,6 +25,10 @@ def open_setup(setup_path, overrides=None):
 
 
 def main(setup_path, overrides=None, theme_name=None):
+    problem = qtenv.fault(qtenv.pyqt5_version())
+    if problem:
+        print("the window does not open: %s" % problem, file=sys.stderr)
+        return 1
     qtenv.apply()                             # may start this program again; before the first import of Qt
     try:
         setup = open_setup(setup_path, overrides)

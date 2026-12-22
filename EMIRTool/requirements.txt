@@ -1,4 +1,6 @@
-# One exact version: the environment on the server is then the one that was tested.
+# Exact versions: the environment on the server is then the one that was tested. PyQt5-Qt5 holds the Qt libraries.
+# PyQt5-sip is left to the range PyQt5 declares, because no single version fits both Python 3.9 and 3.10.
 # PyQt5 5.15.12 is not usable: Qt loses the location of its own plugins ("Could not find the Qt platform plugin")
-# and can end with a segmentation fault. Raise the version only after setup_emirpy.sh --test passed on the server.
+# and can end with a segmentation fault. Raise a version only after setup_emirpy.sh --test passed on the server.
 PyQt5==5.15.11
+PyQt5-Qt5==5.15.19

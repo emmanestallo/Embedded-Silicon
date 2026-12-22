@@ -3,6 +3,7 @@ qtreport.py -- why Qt starts or does not start on this machine: emir.py --qt-rep
 
 report()             prints the report; exit code 0 when Qt starts in the variant the window uses, else 1
 start_qt(env, name)  one start of Qt as the window does it, name: offscreen or default; also used by setup_emirpy.sh
+own_plugins(env)     whether Qt looks for its plugins inside the PyQt5 package; used by setup_emirpy.sh
 child(what)          the part that runs in a process of its own, with a time limit: Qt ends the process when it finds no
                      platform plugin. Started through the launcher, as the window: emir.py qt-child WHAT
 
@@ -19,7 +20,8 @@ import sys
 from .. import __version__
 from . import qtenv
 
-__all__ = ["CHILD", "child", "deciding_lines", "loaded_files", "report", "shorten", "start_qt"]
+__all__ = ["CHILD", "child", "deciding_lines", "loaded_files", "own_plugins", "report", "shorten",
+           "start_qt"]
 
 TIMEOUT_S = 60
 MAX_LINES = 12                        # deciding lines of a variant
@@ -87,6 +89,26 @@ def start_qt(env, name):
     if rc == 0 and out.strip():
         return out.split()[-1], "", err
     return "", "no answer within %d s" % TIMEOUT_S if rc is None else "QApplication ended with exit code %d" % rc, err
+
+
+def own_plugins(env):
+    """(text, good). text: the PluginsPath of Qt, or how the process ended. good: the path is inside the installed PyQt5
+    package and its folder platforms holds a file."""
+    rc, out, _ = _start("info", env)
+    if rc != 0 or not out.strip():
+        return "no answer within %d s" % TIMEOUT_S if rc is None else \
+            "QCoreApplication ended with exit code %d" % rc, False
+    path = json.loads(out.splitlines()[-1])["plugins"]
+    spec = importlib.util.find_spec("PyQt5")
+    packages = [os.path.realpath(p) for p in (spec.submodule_search_locations or [])] if spec else []
+    if not os.path.isabs(path) or not any(os.path.realpath(path).startswith(p + os.sep) for p in packages):
+        return shorten(path) or "an empty path", False
+    folder = os.path.join(path, "platforms")
+    try:
+        good = any(os.path.isfile(os.path.join(folder, f)) for f in os.listdir(folder))
+    except OSError:
+        good = False
+    return shorten(path) if good else "%s (%s)" % (shorten(path), _platforms(path)), good
 
 
 # ======================================================================== text
@@ -168,7 +190,10 @@ def _head(env):
         lines += ["PyQt5 %s, Qt %s, built for Qt %s" % (d["pyqt"], d["runs"], d["built"]),
                   "PyQt5.__file__: %s" % d["file"], "PyQt5.__path__: %s" % ", ".join(d["path"])]
     else:
+        d = {"pyqt": qtenv.pyqt5_version()}
         lines.append("PyQt5 cannot be imported in this environment: %s" % " | ".join(_messages(err) or ["no message"]))
+    if qtenv.fault(d["pyqt"]):
+        lines.insert(2, qtenv.fault(d["pyqt"]))
     own = qtenv.qt_lib_dir()
     lines.append("Qt directory of PyQt5: %s" % (own or "none"))
     libs = env.get("LD_LIBRARY_PATH", "")

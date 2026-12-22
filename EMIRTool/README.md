@@ -73,13 +73,13 @@ EMIRTool works with three folders. The assumptions below are the [open questions
 |---|---|
 | System | Linux, with `bash` for the setup script |
 | Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation) |
-| Package for the window | `PyQt5==5.15.11` (`requirements.txt`). PyQt5 5.15.12 does not find its own Qt plugins and must not be installed |
+| Packages for the window | `PyQt5==5.15.11` and `PyQt5-Qt5==5.15.19` (`requirements.txt`). The versions are exact because PyQt5 5.15.12 does not find its own Qt plugins and must not be installed |
 | Packages for the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
 Plotting tools that are added to this environment later will need `pyqtgraph`, and with it a Python that has the standard module `ctypes`.
 
-**Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs PyQt5 (`requirements.txt`) into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
+**Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs the packages of `requirements.txt` into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
 
 **Interpreter.** The script takes the first of `python3`, `python3.13` to `python3.8` on `PATH`, then of the same names in `/usr/bin`, that is 3.8 or newer and has the modules above; `--python EXE` names another one.
 
@@ -115,12 +115,16 @@ Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. T
 | `venv.activate` | enabling the environment selects its own `python` (fails after the directory was moved) |
 | `pip.install` | all packages of `requirements.txt` are installed |
 | `pip.check` | `pip check` reports no broken requirement |
-| `import.PyQt5` | the package can be imported; the line shows its version |
+| `import.PyQt5` | the package can be imported, and its version, shown in the line, is the one of `requirements.txt` |
+| `package.PyQt5-Qt5` | the installed version is the one of `requirements.txt`. The package holds the Qt libraries and has no module to import |
+| `qt.plugins` | Qt looks for its plugins inside the PyQt5 package, and the folder `platforms` there holds a file; the line shows the path |
 | `qt.offscreen` | a Qt application starts without a display |
 | `qt.display` | a Qt application starts on the display of the shell; `SKIP` when `DISPLAY` is not set |
 | `emirtool.tests` | the unit tests pass (only with `--test`) |
 
-Both `qt` checks start Qt the way the window does. The text `library path corrected` in such a line means that the shell leads to another Qt and that EMIRTool corrects this for its window, see [Environment of the window](#environment-of-the-window). When Qt does not start, the script prints the [Qt report](#qt-report) below the check.
+The `qt` checks start Qt the way the window does. The text `library path corrected` in the line of `qt.offscreen` or `qt.display` means that the shell leads to another Qt and that EMIRTool corrects this for its window, see [Environment of the window](#environment-of-the-window). When one of these two fails, the script prints the [Qt report](#qt-report) below it.
+
+`SETUP PASS` names the versions of Python, PyQt5, PyQt5-Qt5 and PyQt5-sip. PyQt5-sip is not in `requirements.txt`: pip selects a version that fits PyQt5 and the Python in use.
 
 **After a change of `requirements.txt`,** run the script again. It updates the existing environment in place.
 
@@ -179,7 +183,7 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 <path>/EMIRTool/setup_emirpy.sh --qt-report          # the same without enabling it
 ```
 
-- **First part:** versions, the directories of PyQt5, and the variables that lead to another Qt.
+- **First part:** versions, a line when this release of PyQt5 is known to be unusable, the directories of PyQt5, and the variables that lead to another Qt.
 - **Second part:** for each variant `keep`, `libs` and `clean`, where Qt looks for its plugins, which Qt libraries are loaded, and whether Qt starts. After a failure, up to 12 lines name the directories searched and the files refused.
 - **Last line:** the variants that start Qt, and the one the window uses. The exit code is 0 when that one starts, otherwise 1.
 - **What to do:** when another variant starts, set `EMIRTOOL_QT_ENV` to its name before starting EMIRTool. When none starts, send the complete text to the developer.
@@ -187,7 +191,13 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 ## Quick start
 
-1. **Start:** in the work area (`.../workareas/<user>`), run `python3 <path>/EMIRTool/emir.py`.
+1. **Start:** in the work area (`.../workareas/<user>`), run one of the two commands below. EMIRTool stays in its own folder and is not copied into the work area; `<path>` is the directory that holds `EMIRTool`.
+
+   ```bash
+   python3 <path>/EMIRTool/emir.py                                      # with the environment emirpy enabled
+   <path>/EMIRTool/emirpy/bin/python <path>/EMIRTool/emir.py            # without enabling it
+   ```
+
 2. **Design:** enter **Library**, **Cell** and the name of the **EMIR folder** above the tabs. When the folder `verification` does not exist yet, check the step **Technology config** and enter the tech node.
 3. **Power SPF file:** in the step **Parasitic extraction**, check the path or pattern of the file the step writes; the default is `{cell}.pwr.spf`. Without it the step ends `unverified`.
 4. **Config file:** compare the table in the same form with the `emir.cfg` in use. **Load file…** takes over an existing file.
@@ -510,7 +520,7 @@ The former names `--extract` for `--prep` and `--lpe-output` for `--spf` still w
 | Exit code | Meaning |
 |---|---|
 | 0 | success; with `--prep` and `--run`: every selected step is `ok` |
-| 1 | problems in the setup, or a step that is not `ok` (also `unverified`); with `--qt-report`: Qt does not start |
+| 1 | problems in the setup, or a step that is not `ok` (also `unverified`); with `--qt-report`: Qt does not start; for the window: a release of PyQt5 that is known to be unusable |
 | 2 | usage error; for the window: Qt packages missing or setup file not readable |
 
 ```bash
@@ -616,7 +626,8 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | "the pins of … are not compared" | the file named in the message is missing, defines another cell, or has its first `.SUBCKT` line behind the first 4 MiB. Run the step **Instance file**, which reads the whole file |
 | A step ends at once and its file is missing | the wrapper may submit a job and return (question 4) |
 | `Could not load the Qt platform plugin "xcb"` | run the [Qt report](#qt-report) in the same shell; the next rows explain its lines |
-| `Could not find the Qt platform plugin … in ""` | Qt sees no plugin at all. The report shows where it looks (`PluginsPath`, `library path of Qt`) and which variant starts; set `EMIRTOOL_QT_ENV` to that one. Version 0.3.2 removed the Qt plugin variables: update EMIRTool |
+| `Could not find the Qt platform plugin "…" in ""` without a list of available plugins, a segmentation fault at the start, `qt.plugins` fails, or "the window does not open: PyQt5 5.15.12 is not usable" | PyQt5 5.15.12 is installed. Run `setup_emirpy.sh` again: it installs the version of `requirements.txt` |
+| The same message with another version of PyQt5 | Qt sees no plugin at all. The report shows where it looks (`PluginsPath`, `library path of Qt`) and which variant starts; set `EMIRTOOL_QT_ENV` to that one. Version 0.3.2 removed the Qt plugin variables: update EMIRTool |
 | `… cannot open shared object file` | a system library is missing. Install the X11 libraries of [Requirements and installation](#requirements-and-installation) |
 | `Cannot load library … symbol …, version Qt_5_PRIVATE_API not defined …` | a library of another Qt 5 is loaded; the text in parentheses begins with its file. Versions before 0.3.2 did not correct `LD_LIBRARY_PATH`: update EMIRTool. Otherwise check that `EMIRTOOL_QT_ENV` is not `keep` and that `LD_PRELOAD` names no Qt library |
 | Blank window over `ssh -X` | `export QT_X11_NO_MITSHM=1` before starting |
@@ -648,7 +659,7 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `golden/` with the expected config file and decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (about 60 s):
+**Tests** (about 90 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests

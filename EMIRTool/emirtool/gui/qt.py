@@ -1,6 +1,6 @@
 """
-qt.py -- the one place that imports the Qt binding, PyQt5 5.12 or newer. The other modules of the window take QtCore,
-QtGui, QtWidgets and Signal from here; the modules of PyQt5 are passed on as they are.
+qt.py -- the one place that imports the Qt binding, PyQt5 in the version of requirements.txt. The other modules of the
+window take QtCore, QtGui, QtWidgets and Signal from here; the modules of PyQt5 are passed on as they are.
 """
 import sys
 

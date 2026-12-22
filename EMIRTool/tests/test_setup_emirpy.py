@@ -63,8 +63,8 @@ class SetupEmirpy(unittest.TestCase):
     def ok(self, *args, **env):
         rc, out, err = self.run_script(*args, **env)
         self.assertEqual((rc, err), (0, ""), out)
-        self.assertIn("SETUP PASS: emirpy ready in %s (Python 3.9.6, PyQt5 1.2.3)\n"
-                      % env.get("EMIRPY_DIR", self.env_dir), out)
+        self.assertIn("SETUP PASS: emirpy ready in %s (Python 3.9.6, PyQt5 5.15.11, PyQt5-Qt5 5.15.19, "
+                      "PyQt5-sip 12.17.1)\n" % env.get("EMIRPY_DIR", self.env_dir), out)
         self.assertNotIn("FAIL", out)
         return out
 
@@ -90,14 +90,19 @@ class SetupEmirpy(unittest.TestCase):
             [env_py, "-I", "-m", "pip", "install", "--upgrade", "--retries", "1", "pip"],
             [env_py, "-I", "-m", "pip", "install", "-r", REQUIREMENTS],
             [env_py, "-I", "-m", "pip", "check"]]
-            + [[env_py, "-I", "-c", "CODE", "import", "PyQt5", "PyQt5"]]
+            + [[env_py, "-I", "-c", "CODE", "import", "PyQt5", "PyQt5"],
+               [env_py, "-I", "-c", "CODE", "version", "PyQt5-Qt5"],
+               [env_py, "-I", "-c", "CODE", "version", "PyQt5-sip"]]
+            + [[env_py, "-I", "-c", "CODE", "qt", "plugins", ROOT],
+               [env_py, os.path.join(ROOT, "emir.py"), "qt-child", "info", {}]]
             + [[env_py, "-I", "-c", "CODE", "qt", "offscreen", ROOT],
                [env_py, os.path.join(ROOT, "emir.py"), "qt-child", "qt",
                 {"QT_QPA_PLATFORM": "offscreen"}]])
         self.assertEqual([tuple(x.split()[:2]) for x in out.splitlines() if x.split()[0] in ("PASS", "FAIL", "SKIP")],
                          [("PASS", n) for n in ("python.version", "python.modules", "venv.python",
                                                 "venv.activate", "pip.install", "pip.check", "import.PyQt5",
-                                                "qt.offscreen")] + [("SKIP", "qt.display")])
+                                                "package.PyQt5-Qt5", "qt.plugins", "qt.offscreen")]
+                         + [("SKIP", "qt.display")])
         lines = [x.strip() for x in out.splitlines()]
         first = lines.index("Enable it in your shell:") + 1
         self.assertTrue(lines[first].startswith("source '%s/bin/activate' " % self.env_dir), lines[first])
@@ -195,6 +200,61 @@ class SetupEmirpy(unittest.TestCase):
         self.assertIn("FAIL import.PyQt5 got ImportError: libGL.so.1 expected importable, ==5.15.11\n", out)
         self.assertIn("\nFAIL qt.offscreen got ", out)                   # the remaining checks still run
 
+    def test_versions(self):
+        """Each installed version is compared with its pin; a package without a module by its metadata only."""
+        out = self.ok()
+        self.assertIn("PASS import.PyQt5 got 5.15.11 expected importable, ==5.15.11\n"
+                      "PASS package.PyQt5-Qt5 got 5.15.19 expected ==5.15.19\n", out)
+        for package, check, expected in (("PyQt5", "import.PyQt5", "importable, ==5.15.11"),
+                                         ("PyQt5-Qt5", "package.PyQt5-Qt5", "==5.15.19")):
+            for version in ("5.15.12", "5.15.1"):
+                self.conf["installed"] = {package: version}
+                self.assertIn("FAIL %s got %s expected %s\n" % (check, version, expected), self.bad(check))
+        self.conf["installed"] = {"PyQt5-Qt5": None}
+        self.assertRegex(self.bad("package.PyQt5-Qt5"), "FAIL package.PyQt5-Qt5 got .*PyQt5-Qt5.* expected ==5.15.19\n")
+        self.conf["installed"] = {"PyQt5-sip": None}
+        rc, out, _ = self.run_script()
+        self.assertEqual(rc, 0)
+        self.assertIn(", PyQt5-Qt5 5.15.19, PyQt5-sip version not known)\n", out)
+
+    def test_ranges(self):
+        """Only an exact pin is compared; the script and a requirements.txt of its own in another folder."""
+        tool = self.path("tool")
+        os.mkdir(tool)
+        shutil.copy(SCRIPT, tool)
+        os.symlink(os.path.join(ROOT, "emirtool"), os.path.join(tool, "emirtool"))
+        for text, line in (("PyQt5>=5.12", "PASS import.PyQt5 got 5.15.11 expected importable, >=5.12\n"),
+                           ("PyQt5", "PASS import.PyQt5 got 5.15.11 expected importable\n"),
+                           ("PyQt5 == 5.15.*", "PASS import.PyQt5 got 5.15.11 expected importable, ==5.15.*\n"),
+                           ("PyQt5==5.15.11,<6", "PASS import.PyQt5 got 5.15.11 expected importable, ==5.15.11,<6\n"),
+                           ("PyQt5==5.15.9 ; python_version > '3'  # x",
+                            "FAIL import.PyQt5 got 5.15.11 expected importable, ==5.15.9\n"),
+                           ("PyQt5-Qt5", "PASS package.PyQt5-Qt5 got 5.15.19 expected installed\n")):
+            with open(os.path.join(tool, "requirements.txt"), "w") as fh:
+                fh.write(text)                                            # the last line has no end
+            rc, out, err = self.call([os.path.join(tool, "setup_emirpy.sh"), "--dir", self.env_dir])
+            self.assertEqual((rc, err), (int(line.startswith("FAIL")), ""), out)
+            self.assertIn(line, out)
+
+    def test_plugins(self):
+        """Where Qt looks for its plugins; the defect of PyQt5 5.15.12. More paths: Plugins in test_qtreport.py."""
+        good = "PASS qt.plugins got <env>/site/PyQt5/Qt5/plugins expected inside the PyQt5 package\n"
+        self.assertIn(good + "PASS qt.offscreen ", self.ok())
+        again = "    PyQt5 5.15.12 has this defect: running this script again installs the versions of requirements.txt.\n"
+        recreate = ("    PyQt5 5.15.11 is installed, which does not have the defect of PyQt5 5.15.12: the files of the "
+                    "environment are incomplete or another Qt is used. Run this script with --recreate.\n")
+        os.makedirs(self.path("bin2", "plugins", "platforms"))
+        open(self.path("bin2", "plugins", "platforms", "x.so"), "w").close()
+        for path, text in ((self.path("bin2", "plugins"), "~/bin2/plugins"),
+                           ("/\udc80\u20ac", "/\\udc80\\u20ac")):                 # from freed memory: any character
+            self.conf["plugins"] = path
+            self.assertIn("FAIL qt.plugins got %s expected inside the PyQt5 package\n%sPASS qt.offscreen "
+                          % (text, recreate), self.bad("qt.plugins"))
+        self.conf = {"installed": {"PyQt5": "5.15.12"}, "killed": ["qt plugins"]}
+        out = self.bad("import.PyQt5")                                    # the first failure is named
+        self.assertIn("FAIL qt.plugins got QCoreApplication ended with exit code -9 expected inside the PyQt5 package\n"
+                      + again, out)
+
     def test_display(self):
         self.assertIn("PASS qt.display got stub_default on :7 ", self.ok(DISPLAY=":7"))
         self.conf["fail"] = {"qt default": "could not connect to display"}
@@ -214,13 +274,13 @@ class SetupEmirpy(unittest.TestCase):
         self.assertIn("PASS qt.offscreen got stub_offscreen, library path corrected expected QApplication starts\n"
                       "PASS qt.display got stub_default on :7, library path corrected expected ", out)
         starts = self.qt_starts()
-        self.assertEqual([e.get("LD_LIBRARY_PATH") for e in starts], [lib + ":/other/lib"] * 3)
-        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in starts], ["/p"] * 3)
-        self.assertNotIn("EMIRTOOL_SAVED_ENV", starts[2])                 # for the tests it is the original
+        self.assertEqual([e.get("LD_LIBRARY_PATH") for e in starts], [lib + ":/other/lib"] * 4)
+        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in starts], ["/p"] * 4)
+        self.assertNotIn("EMIRTOOL_SAVED_ENV", starts[3])                 # for the tests it is the original
         self.assertNotIn("corrected", self.ok("--test", EMIRTOOL_QT_ENV="keep", **env))
-        self.assertEqual([e.get("LD_LIBRARY_PATH") for e in self.qt_starts()], ["/other/lib"] * 3)
+        self.assertEqual([e.get("LD_LIBRARY_PATH") for e in self.qt_starts()], ["/other/lib"] * 4)
         self.ok("--test", EMIRTOOL_QT_ENV="clean", **env)
-        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in self.qt_starts()], [None] * 3)
+        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in self.qt_starts()], [None] * 4)
         self.assertNotIn("corrected", self.ok(DISPLAY=":7", _EMIRTOOL_PLATFORM="linux"))
         self.assertNotIn("corrected", self.ok(**dict(env, _EMIRTOOL_PLATFORM="darwin")))
 

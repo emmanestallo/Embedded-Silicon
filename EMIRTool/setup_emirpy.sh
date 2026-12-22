@@ -400,19 +400,34 @@ else
 fi
 
 # ---------------------------------------------------------------- checks of the installed packages
-# probe import MODULE PACKAGE: prints the version. probe qt offscreen|default DIR: starts Qt as the window of the tool
-# in DIR does and prints what was corrected in the environment, then the Qt platform.
+# probe import PACKAGE MODULE: imports it and prints the installed version. probe version PACKAGE: prints the version.
+# probe qt offscreen|default DIR: starts Qt as the window of the tool in DIR does and prints what was corrected in the
+# environment, then the Qt platform. probe qt plugins DIR: starts it in the same way and prints where Qt looks for its
+# plugins; fails with one line of explanation when that is not the PyQt5 package.
 PROBE='import os, sys
 kind, name = sys.argv[1:3]
-if kind == "import":
+if kind != "qt":
     import importlib
     from importlib.metadata import version
-    importlib.import_module(name)
-    print(version(sys.argv[3]))
+    if kind == "import":
+        importlib.import_module(sys.argv[3])
+    print(version(name))
     sys.exit(0)
 sys.path.insert(0, sys.argv[3])
 from emirtool.gui import qtenv, qtreport
 env = qtenv.plan(os.environ)
+if name == "plugins":
+    text, good = qtreport.own_plugins(env or os.environ)
+    print(text.encode("ascii", "backslashreplace").decode())
+    if not good:
+        got = qtenv.pyqt5_version()
+        if qtenv.fault(got):
+            sys.exit("PyQt5 %s has this defect: running this script again installs the versions of requirements.txt."
+                     % got)
+        sys.exit("PyQt5 %s is installed, which does not have the defect of PyQt5 %s: the files of the environment are "
+                 "incomplete or another Qt is used. Run this script with --recreate."
+                 % (got, ", ".join(sorted(qtenv.FAULTY))))
+    sys.exit(0)
 print("" if env is None else ", library path corrected")
 platform, end, err = qtreport.start_qt(env or os.environ, name)
 sys.stderr.write(err)
@@ -422,8 +437,9 @@ print(platform)'
 
 probe() { PYTHONDONTWRITEBYTECODE=1 "$venv_python" -I -c "$PROBE" "$@" >"$tmp/out" 2>"$tmp/log" </dev/null; }
 
-import_name() {                                               # package name -> module name
+import_name() {                                               # package name -> module name, empty without a module
     case "$1" in                                              # add a line here where the two differ
+        PyQt5-Qt5) ;;                                         # installs the folder PyQt5/Qt5 only
         *) printf '%s\n' "${1//-/_}" ;;
     esac
 }
@@ -435,15 +451,39 @@ while IFS= read -r line || [ -n "$line" ]; do
     package=${line%%[!A-Za-z0-9._-]*}
     wanted=${line#"$package"}
     wanted=${wanted%%;*}
+    case "$wanted" in
+        *[*,]*|===*) pin= ;;                                  # a range: pip has compared it
+        ==*) pin=${wanted#==} ;;
+        *) pin= ;;
+    esac
     module=$(import_name "$package")
-    if probe import "$module" "$package"; then
-        got=$(last_line "$tmp/out")
-        versions="$versions, $package $got"
-        check PASS "import.$module" "$got" "importable${wanted:+, $wanted}"
+    if [ -n "$module" ]; then
+        name=import.$module expected="importable${wanted:+, $wanted}"
+        probe import "$package" "$module"
     else
-        check FAIL "import.$module" "$(last_line "$tmp/log")" "importable${wanted:+, $wanted}"
+        name=package.$package expected=${wanted:-installed}
+        probe version "$package"
     fi
+    if [ $? -ne 0 ]; then
+        check FAIL "$name" "$(last_line "$tmp/log")" "$expected"
+        continue
+    fi
+    got=$(last_line "$tmp/out")
+    versions="$versions, $package $got"
+    if [ -z "$pin" ] || [ "$got" = "$pin" ]; then state=PASS; else state=FAIL; fi
+    check $state "$name" "$got" "$expected"
 done <"$requirements"
+# not in requirements.txt, for the record in the last line only
+if probe version PyQt5-sip; then got=$(last_line "$tmp/out"); else got="version not known"; fi
+versions="$versions, PyQt5-sip $got"
+
+if probe qt plugins "$here"; then
+    check PASS qt.plugins "$(last_line "$tmp/out")" "inside the PyQt5 package"
+else
+    got=$(last_line "$tmp/out")
+    check FAIL qt.plugins "${got:-no answer}" "inside the PyQt5 package"
+    last_line "$tmp/log" | detail
+fi
 
 qt_check() {                                                  # name offscreen|default [text behind the platform]
     if probe qt "$2" "$here"; then

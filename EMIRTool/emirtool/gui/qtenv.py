@@ -14,6 +14,8 @@ original variables back (tool_env): tools with a Qt of their own must not find t
   tool_env(environ)         the environment for every process started by EMIRTool
   note(environ)             one line on what was changed, '' for nothing
   what(environ)             the changes in it, in words
+  pyqt5_version()           version of the installed PyQt5, None when it is not known
+  fault(version)            why this release of PyQt5 cannot be used and what to do, '' for any other
 
 EMIRTOOL_QT_ENV selects what plan() changes:
   libs    (default) the wheel's directory goes first in LD_LIBRARY_PATH, when that variable is set
@@ -25,8 +27,12 @@ import json
 import os
 import sys
 
-__all__ = ["MODE", "MODES", "SAVED", "apply", "note", "on_linux", "plan", "qt_lib_dir", "selected", "tool_env",
-           "what"]
+__all__ = ["FAULTY", "MODE", "MODES", "SAVED", "apply", "fault", "note", "on_linux", "plan", "pyqt5_version",
+           "qt_lib_dir", "selected", "tool_env", "what"]
+
+# Releases of PyQt5 that cannot be used: {version: reason}. 5.15.12 registers its embedded qt.conf from memory that is
+# freed at once, so the location of the plugins is lost at random; 5.15.11 does not.
+FAULTY = {"5.15.12": "Qt does not find its own plugins with this release and can end with a segmentation fault"}
 
 SAVED = "EMIRTOOL_SAVED_ENV"          # JSON {variable: original value, null when it was not set}
 MODE = "EMIRTOOL_QT_ENV"
@@ -35,6 +41,7 @@ DEFAULT = "libs"
 _LIBS = "LD_LIBRARY_PATH"
 _PLUGINS = ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH")
 _SEAM = "_EMIRTOOL_PLATFORM"          # for the tests: replaces sys.platform
+_VERSION_SEAM = "_EMIRTOOL_PYQT5"     # for the tests: replaces the version of the installed PyQt5
 
 
 def on_linux(platform=None):
@@ -54,6 +61,24 @@ def qt_lib_dir():
             if os.path.isdir(path):
                 return os.path.realpath(path)
     return None
+
+
+def pyqt5_version():
+    """From the metadata of the package: PyQt5 is not imported, a faulty release may end the process."""
+    if os.environ.get(_VERSION_SEAM):
+        return os.environ[_VERSION_SEAM]
+    from importlib import metadata                             # here: the command line does not need it
+    try:
+        return metadata.version("PyQt5")
+    except (ImportError, KeyError, OSError, ValueError):       # not installed, or without readable metadata
+        return None
+
+
+def fault(version):
+    if version not in FAULTY:
+        return ""
+    return "PyQt5 %s is not usable: %s. Run setup_emirpy.sh again, it installs the version of requirements.txt." % (
+        version, FAULTY[version])
 
 
 def selected(environ):

@@ -74,14 +74,14 @@ class Text(unittest.TestCase):
 class Report(WorkDir):
     """report() with a stand-in for the processes that load Qt."""
 
-    def report(self, fails=lambda env, name: False, debug=DEBUG, head=0, **env):
+    def report(self, fails=lambda env, name: False, debug=DEBUG, head=0, pyqt="5.15.9", **env):
         """(exit code, lines, starts of Qt)"""
         starts = []
         base = {"HOME": self.d, "PATH": "/bin", "_EMIRTOOL_PLATFORM": "linux", "LD_LIBRARY_PATH": "/x"}
 
         def start(what, env):
             if what == "head":
-                data = {"pyqt": "5.15.9", "built": "5.15.2", "runs": "5.15.8", "file": self.path("P", "i.py"),
+                data = {"pyqt": pyqt, "built": "5.15.2", "runs": "5.15.8", "file": self.path("P", "i.py"),
                         "path": [self.path("P")]}
                 return head, json.dumps(data) + "\n", "ImportError: libGL.so.1: cannot open shared object file\n"
             if what == "info":
@@ -173,14 +173,64 @@ class Report(WorkDir):
             self.assertEqual(qtreport.report(), 1)
         self.assertIn("PyQt5 is not installed", out.getvalue())
 
+    def test_faulty_release(self):
+        """One line behind that of the version, and the report goes on; also when that release ends the process."""
+        text = ("PyQt5 5.15.12 is not usable: Qt does not find its own plugins with this release and can end with a "
+                "segmentation fault. Run setup_emirpy.sh again, it installs the version of requirements.txt.")
+        for version in ("5.15.9", "5.15.11"):
+            self.assertNotIn("not usable", "\n".join(self.report(pyqt=version)[1]))
+        rc, lines, starts = self.report(pyqt="5.15.12")
+        self.assertEqual((lines[2], lines[3], lines.count(text)),
+                         ("PyQt5 5.15.12, Qt 5.15.8, built for Qt 5.15.2", text, 1))
+        self.assertTrue(lines[4].startswith("PyQt5.__file__"))
+        self.assertEqual((rc, len(starts)), (0, 3))
+        _, lines, starts = self.report(head=-11, _EMIRTOOL_PYQT5="5.15.12")
+        self.assertTrue(lines[2].startswith("PyQt5 cannot be imported"))
+        self.assertEqual((lines[3], len(starts)), (text, 3))
+        self.assertNotIn(text, self.report(head=-11, _EMIRTOOL_PYQT5="5.15.11")[1])
+
     def test_time_limit(self):
         with mock.patch.object(qtreport, "TIMEOUT_S", 0.2), \
                 mock.patch.object(qtreport, "_LAUNCHER", self.write("wait.py", b"import time; time.sleep(30)\n")):
             self.assertEqual(qtreport.start_qt(os.environ, "offscreen"), ("", "no answer within 0 s", ""))
+            self.assertEqual(qtreport.own_plugins(os.environ), ("no answer within 0 s", False))
+
+
+class Plugins(WorkDir):
+    """own_plugins() with a stand-in for the process that loads Qt."""
+
+    def test_paths(self):
+        for name in ("PyQt5/Qt5/plugins/platforms/x.so", "PyQt5/nested/platforms/folder/x", "PyQt5x/platforms/x.so",
+                     "other/platforms/x.so"):
+            self.write(name, b"")
+        os.mkdir(self.path("PyQt5", "bare"))
+        os.symlink("PyQt5", self.path("link"))
+        spec = mock.Mock(submodule_search_locations=[self.path("PyQt5")])
+        for path, good, end in ((self.path("PyQt5/Qt5/plugins"), True, ""), (self.path("link/Qt5/plugins"), True, ""),
+                                (self.path("PyQt5/bare"), False, " (no platforms/)"),
+                                (self.path("PyQt5/nested"), False, " (platforms/ with 1 files)"),
+                                (self.path("PyQt5"), False, ""), (self.path("PyQt5x"), False, ""),
+                                (self.path("other"), False, ""), (self.path("PyQt5/../other"), False, ""),
+                                ("/none/plugins", False, ""), ("PyQt5/Qt5/plugins", False, "")):
+            with mock.patch.object(qtreport, "_start", lambda what, env: (0, json.dumps({"plugins": path}), "")), \
+                    mock.patch.object(qtreport.importlib.util, "find_spec", lambda name: spec):
+                self.assertEqual(qtreport.own_plugins({}), (qtreport.shorten(path) + end, good))
+
+    def test_no_path(self):
+        for answer, text in (((0, '{"plugins": ""}', ""), "an empty path"),
+                             ((-11, "", ""), "QCoreApplication ended with exit code -11"),
+                             ((1, "", "ImportError: x"), "QCoreApplication ended with exit code 1")):
+            with mock.patch.object(qtreport, "_start", lambda what, env: answer):
+                self.assertEqual(qtreport.own_plugins({}), (text, False))
 
 
 @unittest.skipIf(qtenv.qt_lib_dir() is None, "no PyQt5 with a Qt of its own")
 class RealQt(WorkDir):
+    def test_own_plugins(self):
+        text, good = qtreport.own_plugins(qtenv.plan(os.environ) or os.environ)
+        self.assertTrue(good, text)
+        self.assertRegex(text, r"/PyQt5/Qt5?/plugins$")
+
     def test_report(self):
         """Without a display; only the variant of the window has to start here, the shell may have a Qt of its own."""
         old = os.environ.get("LD_LIBRARY_PATH")
