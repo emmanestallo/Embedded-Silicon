@@ -17,7 +17,7 @@ if ROOT not in sys.path:
 from emirtool.gui import qtenv  # noqa: E402
 from emirtool.setup import Extraction, Setup  # noqa: E402
 
-for _name in (qtenv.SAVED, qtenv.KEEP):              # of the shell the tests are started from
+for _name in (qtenv.SAVED, qtenv.MODE):              # of the shell the tests are started from
     os.environ.pop(_name, None)
 
 FAKE = os.path.join(HERE, "fake_xcalibre.py")

@@ -76,6 +76,7 @@ Options:
   --wheels DIR    install from the wheel files in DIR, without network access
   --recreate      remove the environment and build it again
   --test          run the unit tests of EMIRTool with the environment as the last check
+  --qt-report     only print why the window opens or does not open here, with the existing environment
   -h, --help      this text
 
 Run it again after a change of requirements.txt: an existing environment is updated in place.
@@ -110,12 +111,14 @@ quoted() {                                                    # for a command li
     esac
 }
 
+qt_report() { PYTHONDONTWRITEBYTECODE=1 "$venv_python" "$here/emir.py" --qt-report 2>&1 </dev/null; }
+
 # ---------------------------------------------------------------- options
 here=$(cd -- "$(dirname -- "$BASH_SOURCE")" && pwd)
 requirements=$here/requirements.txt
 dir=${EMIRPY_DIR:-$here/emirpy}
 python_opt=${PYTHON:-}
-wheels= recreate= with_tests=
+wheels= recreate= with_tests= only_report=
 while [ $# -gt 0 ]; do
     case "$1" in
         --dir|--python|--wheels)
@@ -124,6 +127,7 @@ while [ $# -gt 0 ]; do
             shift ;;
         --recreate) recreate=1 ;;
         --test) with_tests=1 ;;
+        --qt-report) only_report=1 ;;
         -h|--help) [ "$mode" = where ] || usage; exit 0 ;;
         *) usage_error "unknown option '$1'" ;;
     esac
@@ -131,8 +135,15 @@ while [ $# -gt 0 ]; do
 done
 dir=$(absolute "$dir")
 if [ "$mode" = where ]; then
-    printf '%s\n' "$dir"
+    [ -n "$only_report" ] || printf '%s\n' "$dir"             # nothing is enabled after a report
     exit 0
+fi
+venv_python=$dir/bin/python
+if [ -n "$only_report" ]; then
+    [ -x "$venv_python" ] || { echo "setup_emirpy.sh: no environment in $dir: run the script without --qt-report" >&2
+                               exit 1; }
+    qt_report
+    exit
 fi
 if [ -n "$wheels" ]; then
     [ -d "$wheels" ] || usage_error "--wheels: no directory $wheels"
@@ -292,7 +303,6 @@ need_python() {
 }
 
 # ---------------------------------------------------------------- environment
-venv_python=$dir/bin/python
 if [ -e "$dir" ] && [ ! -f "$dir/pyvenv.cfg" ] && { [ ! -d "$dir" ] || [ -n "$(ls -A "$dir")" ]; }; then
     check FAIL venv.python "$dir is not a Python environment (no pyvenv.cfg)" "an environment, or no such directory"
     note "Nothing was changed. Choose another directory with --dir DIR."
@@ -390,11 +400,9 @@ else
 fi
 
 # ---------------------------------------------------------------- checks of the installed packages
-# probe import MODULE PACKAGE: prints the version. probe qt offscreen|default DIR: prints what was corrected in the
-# environment (the plan of the tool in DIR, so Qt starts as the window does), then the Qt platform or the reason why it
-# does not start. Qt runs in a further process with a time limit: it aborts without a display and can wait for one that
-# does not answer.
-PROBE='import os, re, subprocess, sys
+# probe import MODULE PACKAGE: prints the version. probe qt offscreen|default DIR: starts Qt as the window of the tool
+# in DIR does and prints what was corrected in the environment, then the Qt platform.
+PROBE='import os, sys
 kind, name = sys.argv[1:3]
 if kind == "import":
     import importlib
@@ -402,50 +410,17 @@ if kind == "import":
     importlib.import_module(name)
     print(version(sys.argv[3]))
     sys.exit(0)
-sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[3])
-from emirtool.gui import qtenv
-if name == "offscreen":
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-else:
-    os.environ.pop("QT_QPA_PLATFORM", None)
+from emirtool.gui import qtenv, qtreport
 env = qtenv.plan(os.environ)
 print("" if env is None else ", library path corrected")
-env = dict(env or os.environ)
-code = "from PyQt5.QtWidgets import QApplication; a = QApplication([str()]); print(a.platformName())"
-def start():
-    try:
-        return subprocess.run([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env, universal_newlines=True, errors="replace", timeout=60)
-    except subprocess.TimeoutExpired:
-        sys.exit("no answer within 60 s")
-def reasons(text):
-    found = {}                                                     # file that was refused -> why; Qt says it twice
-    for line in text.splitlines():
-        m = re.search(r"Cannot load library (.*?): \((.*)", line) or re.match(r"()ImportError: (.*)", line)
-        if m:
-            why = re.sub(r"\)\"?\s*$", "", m.group(2)) if m.group(1) else m.group(2)
-            found[m.group(1)] = max(why, found.get(m.group(1), ""), key=len)
-    platform = [why for path, why in found.items() if "/platforms/" in path or not path]
-    return (platform or list(found.values()))[:3]
-p = start()
-sys.stderr.write(p.stderr)
-if not p.returncode:
-    print(p.stdout.strip())
-    sys.exit(0)
-env["QT_DEBUG_PLUGINS"] = "1"
-for reason in reasons(start().stderr) or [""]:
-    print("Reason: " + (reason or "Qt names no library that it could not load; see its own message above."))
-    lib = reason.split(": ")[0]
-    if "cannot open shared object file" in reason:
-        print("%s is missing: see X11 libraries in the README." % lib)
-    elif lib.startswith("/"):
-        print("The library that does not fit is the file %s" % lib)
-if os.environ.get(qtenv.KEEP):
-    print("%s is set: the library path is not corrected." % qtenv.KEEP)
-sys.exit("QApplication ended with exit code %d" % p.returncode)'
+platform, end, err = qtreport.start_qt(env or os.environ, name)
+sys.stderr.write(err)
+if end:
+    sys.exit(end)
+print(platform)'
 
-probe() { "$venv_python" -I -c "$PROBE" "$@" >"$tmp/out" 2>"$tmp/log" </dev/null; }
+probe() { PYTHONDONTWRITEBYTECODE=1 "$venv_python" -I -c "$PROBE" "$@" >"$tmp/out" 2>"$tmp/log" </dev/null; }
 
 import_name() {                                               # package name -> module name
     case "$1" in                                              # add a line here where the two differ
@@ -476,7 +451,8 @@ qt_check() {                                                  # name offscreen|d
     else
         check FAIL "$1" "$(last_line "$tmp/log")$(sed -n 1p "$tmp/out")" "QApplication starts"
         tail -n 8 "$tmp/log" | detail
-        sed 1d "$tmp/out"
+        [ -n "${reported:-}" ] || qt_report | detail          # it covers both checks
+        reported=1
     fi
 }
 

@@ -33,15 +33,34 @@ class Plan(unittest.TestCase):
     def test_nothing_to_change(self):
         for env, platform in (({}, "linux"), ({"PATH": "/bin"}, "linux"), ({LIBS: "", PLUGINS: ""}, "linux"),
                               ({LIBS: OWN}, "linux"), ({LIBS: OWN + "/:/x"}, "linux"),
+                              ({PLUGINS: "/p", PLATFORM_PLUGINS: "/q"}, "linux"),
+                              ({LIBS: OWN, PLUGINS: "/p"}, "linux"), ({LIBS: OWN, qtenv.MODE: "clean"}, "linux"),
                               ({LIBS: "/x", PLUGINS: "/p"}, "darwin"), ({LIBS: "/x", PLUGINS: "/p"}, "win32"),
-                              ({LIBS: "/x", qtenv.KEEP: "1"}, "linux"), ({LIBS: "/x", qtenv.SAVED: "{}"}, "linux")):
+                              ({LIBS: "/x", PLUGINS: "/p", qtenv.MODE: "keep"}, "linux"),
+                              ({LIBS: "/x", qtenv.SAVED: "{}"}, "linux")):
             self.assertIsNone(qtenv.plan(env, platform), env)
             self.assertEqual(qtenv.tool_env(env), dict((n, v) for n, v in env.items() if n != qtenv.SAVED))
         with mock.patch.object(qtenv, "qt_lib_dir", lambda: None):
             self.assertIsNone(qtenv.plan({LIBS: "/x", PLUGINS: "/p"}, "linux"))
-        self.assertIsNotNone(qtenv.plan({LIBS: "/x", qtenv.KEEP: "0"}, "linux"))
 
-    def test_changes(self):
+    def test_only_the_library_path_is_changed(self):
+        env = {LIBS: "/a:/b", PLUGINS: "/p", PLATFORM_PLUGINS: "/q", "OTHER": "x"}
+        for extra in ({}, {qtenv.MODE: "libs"}, {qtenv.MODE: ""}, {qtenv.MODE: "other"}):
+            new = qtenv.plan(dict(env, **extra), "linux")
+            self.assertEqual(json.loads(new.pop(qtenv.SAVED)), {LIBS: "/a:/b"})
+            self.assertEqual(new, dict(env, **dict(extra, **{LIBS: OWN + ":/a:/b"})))
+        new = qtenv.plan(dict(env, **{qtenv.MODE: "keep"}), "linux", "clean")              # the argument wins
+        self.assertNotIn(PLUGINS, new)
+
+    def test_selected(self):
+        for value, result in (("", "libs"), ("libs", "libs"), ("keep", "keep"), ("clean", "clean")):
+            self.assertEqual(qtenv.selected({qtenv.MODE: value}), (result, ""))
+        self.assertEqual(qtenv.selected({}), ("libs", ""))
+        self.assertEqual(qtenv.selected({qtenv.MODE: "1"}),
+                         ("libs", "EMIRTOOL_QT_ENV=1 is not one of keep, libs, clean: libs is used"))
+
+    def test_changes_of_clean(self):
+        """The behaviour of version 0.3.2."""
         for env, libs, saved in (
                 ({LIBS: "/a:/b:"}, OWN + ":/a:/b:", {LIBS: "/a:/b:"}),
                 ({LIBS: "/a:" + OWN}, OWN + ":/a:" + OWN, {LIBS: "/a:" + OWN}),
@@ -53,27 +72,34 @@ class Plan(unittest.TestCase):
                  {LIBS: "/a", PLUGINS: "/p", PLATFORM_PLUGINS: "/q"})):
             env = dict(env, OTHER="x")
             before = dict(env)
-            new = qtenv.plan(env, "linux")
+            new = qtenv.plan(env, "linux", "clean")
             self.assertEqual(env, before)
             self.assertEqual(json.loads(new.pop(qtenv.SAVED)), saved)
             self.assertEqual(new, {LIBS: libs, "OTHER": "x"})
 
     def test_there_and_back(self):
-        """plan, then tool_env: the original environment, for 5000 random ones; a second plan asks for nothing."""
+        """plan, then tool_env: the original environment, for 6000 random ones; a second plan asks for nothing."""
         rnd, changed = random.Random(7), 0
         values = ["", ":", "/a", "/a:/b", OWN, OWN + ":/a", "/a:" + OWN, 'a "b" \\ $X\n', "\udcff\u00e9"]
-        for _ in range(5000):
+        for k in range(6000):
+            variant = qtenv.MODES[k % 3]
             env = dict((n, rnd.choice(values)) for n in (LIBS, PLUGINS, PLATFORM_PLUGINS, "PATH", "A")
                        if rnd.random() < 0.6)
-            new = qtenv.plan(env, "linux")
+            if rnd.random() < 0.5:
+                env[qtenv.MODE] = variant
+                new = qtenv.plan(env, "linux")
+            else:
+                new = qtenv.plan(env, "linux", variant)
             changed += new is not None
             if new is not None:
                 self.assertEqual(new[LIBS].split(":")[0], OWN)
-                self.assertFalse(PLUGINS in new and new[PLUGINS] or new.get(PLATFORM_PLUGINS))
+                self.assertNotEqual(variant, "keep")
+                for name in (PLUGINS, PLATFORM_PLUGINS):
+                    self.assertEqual(new.get(name) or None, env.get(name) or None if variant == "libs" else None)
                 self.assertIsNone(qtenv.plan(new, "linux"))
                 self.assertEqual(qtenv.tool_env(new), env)
             self.assertEqual(qtenv.tool_env(env), env)
-        self.assertGreater(changed, 2000)
+        self.assertGreater(changed, 1500)
 
     def test_a_text_that_is_not_ours(self):
         for text in ("", "{", "[1]", "3", '{"PATH": "/evil"}', '{"LD_LIBRARY_PATH": 3}'):
@@ -83,7 +109,7 @@ class Plan(unittest.TestCase):
 
     def test_note(self):
         def note(env):
-            return qtenv.note(qtenv.plan(env, "linux") or env)
+            return qtenv.note(qtenv.plan(env, "linux", "clean") or env)
         self.assertEqual(note({}), "")
         self.assertEqual(note({LIBS: "/a"}), "environment of this window: PyQt5's own Qt directory is first in "
                                              "LD_LIBRARY_PATH. The tools get the original environment.")
@@ -108,6 +134,12 @@ class Lookup(WorkDir):
                 importlib.invalidate_caches()
                 self.assertEqual(qtenv.qt_lib_dir(), sub and self.path(name, "PyQt5", sub, "lib"))
         self.assertNotIn("PyQt5", sys.modules)
+        os.symlink("new", self.path("lib64"))                 # as lib64 of an environment: the real path is used
+        with mock.patch.object(sys, "path", [self.path("lib64")]):
+            importlib.invalidate_caches()
+            own = self.path("new", "PyQt5", "Qt5", "lib")
+            self.assertEqual(qtenv.plan({LIBS: "/a"}, "linux")[LIBS], own + ":/a")
+            self.assertIsNone(qtenv.plan({LIBS: self.path("lib64", "PyQt5", "Qt5", "lib") + ":/a"}, "linux"))
 
 
 class Apply(unittest.TestCase):
@@ -138,14 +170,21 @@ class Apply(unittest.TestCase):
 
     def test_no_exec(self):
         self.assertEqual(self.apply({}), ([], ""))
-        self.assertEqual(self.apply({LIBS: "/a", qtenv.KEEP: "1"}), ([], ""))
+        self.assertEqual(self.apply({LIBS: "/a", qtenv.MODE: "keep"}), ([], ""))
+        self.assertEqual(self.apply({PLUGINS: "/p"}), ([], ""))
         self.assertEqual(self.apply(qtenv.plan({LIBS: "/a"}, "linux") or {LIBS: "/a", qtenv.SAVED: "{}"}), ([], ""))
         self.assertEqual(self.apply({LIBS: "/a"}, modules={"PyQt5.QtCore": None}), ([], ""))
+
+    def test_unknown_value(self):
+        calls, err = self.apply({LIBS: "/a", qtenv.MODE: "no"})
+        self.assertEqual((len(calls), err), (1, "note: EMIRTOOL_QT_ENV=no is not one of keep, libs, clean: libs is "
+                                                "used\n"))
+        self.assertEqual(self.apply(calls[0][2]), ([], ""))                   # said once
 
     def test_failure_is_reported(self):
         calls, err = self.apply({LIBS: "/a"}, OSError(7, "Argument list too long"))
         self.assertEqual(len(calls), 1)
-        self.assertRegex(err, r"^note: LD_LIBRARY_PATH .* could not start itself again \(.*Argument list too long\)\n$")
+        self.assertRegex(err, r"^note: .* could not start itself again \(.*Argument list too long\)\n$")
         for argv in (["-c"], [""], []):                                       # python -c, a script from stdin
             calls, err = self.apply({LIBS: "/a"}, argv=argv)
             self.assertEqual(calls, [])
@@ -202,20 +241,20 @@ class Tools(FlowDir):
         self.assertEqual((first["pid"], first["qt"], second["qt"]), (second["pid"], [], []))
         self.assertEqual(first["env"][LIBS], self.libs)
         self.assertEqual(second["env"][LIBS], qtenv.qt_lib_dir() + ":" + self.libs)
-        self.assertNotIn(PLUGINS, second["env"])
+        self.assertEqual(second["env"][PLUGINS], "/elsewhere")
         self.assertEqual(events["exec"][0]["args"][-4:], [self.path("events"), self.path("emirtool.json"), "--cell",
                                                           "mycell"])
         self.assertEqual(events["window"][0]["log"].splitlines(),
-                         ["environment of this window: PyQt5's own Qt directory is first in LD_LIBRARY_PATH, "
-                          "QT_PLUGIN_PATH is not used. The tools get the original environment."])
+                         ["environment of this window: PyQt5's own Qt directory is first in LD_LIBRARY_PATH. "
+                          "The tools get the original environment."])
         self.assertIn("PREP PASS: 7 of 7 steps ok", events["end"][0]["log"])
         self.assertIn("RUN PASS", events["end"][0]["log"])
         self.assert_tools("/mine:" + self.libs)
 
     @unittest.skipIf(qtenv.qt_lib_dir() is None, "no PyQt5 with a Qt of its own")
     def test_window_with_the_switch(self):
-        os.environ[qtenv.KEEP] = "1"
-        self.addCleanup(os.environ.pop, qtenv.KEEP, None)
+        os.environ[qtenv.MODE] = "keep"
+        self.addCleanup(os.environ.pop, qtenv.MODE, None)
         rc, out, events = self.drive()
         self.assertEqual((rc, out, sorted(events)), (0, "", ["end", "start", "window"]))
         self.assertEqual(events["window"][0]["log"], "")
@@ -233,7 +272,7 @@ class Tools(FlowDir):
     def test_inside_the_window(self):
         """The environment a job, the Run tab and a detached program get when this process was started again."""
         with mock.patch.object(qtenv, "qt_lib_dir", lambda: OWN):
-            new = qtenv.plan(os.environ)
+            new = qtenv.plan(os.environ, variant="clean")
         with mock.patch.dict(os.environ, new, clear=True):
             self.assertEqual(xarun.environment("A=$LD_LIBRARY_PATH")["A"], self.libs)
             self.assertEqual(xarun.environment("A=${QT_PLUGIN_PATH}")["A"], "/elsewhere")
@@ -281,6 +320,7 @@ class Starts(unittest.TestCase):
                     found += [(os.path.basename(path), name, ok) for _, name, ok in starts(ast.parse(fh.read()))]
         self.assertEqual(sorted(found), [("mainwindow.py", "openUrl", False),       # not on Linux, see _open_folder
                                          ("qtenv.py", "execve", False),             # the window itself
+                                         ("qtreport.py", "run", False),             # Qt as the window starts it
                                          ("runner.py", "Popen", True), ("runner.py", "Popen", True)])
 
     def test_the_search_finds_them(self):

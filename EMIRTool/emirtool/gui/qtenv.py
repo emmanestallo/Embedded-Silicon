@@ -8,21 +8,30 @@ window starts itself once more with the wheel's directory in front (apply), and 
 original variables back (tool_env): tools with a Qt of their own must not find that of PyQt5.
 
   qt_lib_dir()              library directory of the Qt in the PyQt5 wheel, None without one
+  selected(environ)         (value of EMIRTOOL_QT_ENV, problem or '')
   plan(environ, platform)   the environment the window needs, None when nothing has to change
   apply()                   start this program again with it, once; called before the first import of Qt
   tool_env(environ)         the environment for every process started by EMIRTool
   note(environ)             one line on what was changed, '' for nothing
-EMIRTOOL_KEEP_ENV=1 switches plan() and with it apply() off.
+  what(environ)             the changes in it, in words
+
+EMIRTOOL_QT_ENV selects what plan() changes:
+  libs    (default) the wheel's directory goes first in LD_LIBRARY_PATH, when that variable is set
+  keep    nothing
+  clean   as libs, and the Qt plugin variables are removed; also when only one of these is set
 """
 import importlib.util
 import json
 import os
 import sys
 
-__all__ = ["KEEP", "SAVED", "apply", "note", "on_linux", "plan", "qt_lib_dir", "tool_env"]
+__all__ = ["MODE", "MODES", "SAVED", "apply", "note", "on_linux", "plan", "qt_lib_dir", "selected", "tool_env",
+           "what"]
 
 SAVED = "EMIRTOOL_SAVED_ENV"          # JSON {variable: original value, null when it was not set}
-KEEP = "EMIRTOOL_KEEP_ENV"
+MODE = "EMIRTOOL_QT_ENV"
+MODES = ("keep", "libs", "clean")
+DEFAULT = "libs"
 _LIBS = "LD_LIBRARY_PATH"
 _PLUGINS = ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH")
 _SEAM = "_EMIRTOOL_PLATFORM"          # for the tests: replaces sys.platform
@@ -33,7 +42,8 @@ def on_linux(platform=None):
 
 
 def qt_lib_dir():
-    """PyQt5 is looked up, not imported. None also for the PyQt5 of a distribution, which uses the Qt of the system."""
+    """The real path; PyQt5 is looked up, not imported. None also for the PyQt5 of a distribution, which uses the Qt
+    of the system."""
     try:
         spec = importlib.util.find_spec("PyQt5")
     except (ImportError, ValueError):
@@ -42,22 +52,31 @@ def qt_lib_dir():
         for name in ("Qt5", "Qt"):                             # "Qt": wheels before 5.15.4
             path = os.path.join(os.path.abspath(package), name, "lib")
             if os.path.isdir(path):
-                return path
+                return os.path.realpath(path)
     return None
 
 
-def plan(environ, platform=None):
-    """A new environment, or None. An empty variable counts as not set, as it does for the linker and for Qt."""
-    if not on_linux(platform) or environ.get(SAVED) or environ.get(KEEP, "0") not in ("", "0"):
+def selected(environ):
+    value = environ.get(MODE) or DEFAULT
+    if value in MODES:
+        return value, ""
+    return DEFAULT, "%s=%s is not one of %s: %s is used" % (MODE, value, ", ".join(MODES), DEFAULT)
+
+
+def plan(environ, platform=None, variant=None):
+    """A new environment, or None; variant: default from the environment. An empty variable counts as not set, as
+    it does for the linker and for Qt."""
+    variant = variant or selected(environ)[0]
+    if not on_linux(platform) or environ.get(SAVED) or variant == "keep":
         return None
-    libs, plugins = environ.get(_LIBS, ""), [n for n in _PLUGINS if environ.get(n)]
+    libs, plugins = environ.get(_LIBS, ""), [n for n in _PLUGINS if environ.get(n) and variant == "clean"]
     if not libs and not plugins:
         return None
     own = qt_lib_dir()
     if own is None:
         return None
     first = libs.split(":")[0]
-    if first and os.path.realpath(first) == os.path.realpath(own):
+    if first and os.path.realpath(first) == own:
         if not plugins:
             return None
         changed = plugins
@@ -94,20 +113,26 @@ def tool_env(environ=None):
     return env
 
 
-def note(environ=None):
-    saved = _saved(os.environ if environ is None else environ)
-    if not saved:
-        return ""
+def what(environ):
+    saved = _saved(environ)
     parts = ["PyQt5's own Qt directory is first in %s" % _LIBS] if _LIBS in saved else []
     plugins = [n for n in _PLUGINS if n in saved]
     parts += ["%s %s not used" % (" and ".join(plugins), "are" if len(plugins) > 1 else "is")] if plugins else []
-    return "environment of this window: %s. The tools get the original environment." % ", ".join(parts)
+    return ", ".join(parts)
+
+
+def note(environ=None):
+    text = what(os.environ if environ is None else environ)
+    return text and "environment of this window: %s. The tools get the original environment." % text
 
 
 def apply():
     """Replaces this process when plan() asks for it, else returns. Not when Qt is loaded: then it is too late."""
     if "PyQt5.QtCore" in sys.modules:
         return
+    problem = selected(os.environ)[1]
+    if problem and not os.environ.get(SAVED):                  # said once, not again after the restart
+        print("note: %s" % problem, file=sys.stderr)
     env = plan(os.environ)
     if env is None:
         return
@@ -123,5 +148,5 @@ def apply():
                 stream.flush()
         os.execve(sys.executable, [sys.executable] + args, env)
     except (OSError, ValueError) as e:
-        print("note: %s and the Qt plugin variables stay as they are, the window may not open: EMIRTool could not "
-              "start itself again (%s)" % (_LIBS, e), file=sys.stderr)
+        print("note: the Qt variables of the shell stay as they are, the window may not open: EMIRTool could not start "
+              "itself again (%s)" % e, file=sys.stderr)

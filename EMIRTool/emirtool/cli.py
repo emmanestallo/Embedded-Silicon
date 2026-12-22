@@ -13,6 +13,7 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py [SETUP] --run [--force]        the XA run, ends with RUN PASS | FAIL | UNVERIFIED
   emir.py --scopes VCD                   print the scope paths of a VCD file and their types
   emir.py --unchecked                    list every switch, command and key that is not confirmed
+  emir.py --qt-report                    why Qt starts or does not start on this machine (gui/qtreport.py)
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
 Overrides for all modes: --workarea (or --workdir) --verif-dir --rundir --lib --cell --xcalibre --spf --mode (saved
@@ -34,6 +35,7 @@ from . import prep as P
 from . import vcd2vec as V
 from . import xa as XA
 from . import xcalibre as X
+from .gui import qtreport
 
 __all__ = ["main", "build_parser"]
 
@@ -69,6 +71,8 @@ def build_parser():
     mode.add_argument("--run", action="store_true", help="start the XA run without the GUI")
     mode.add_argument("--scopes", metavar="VCD", help="print the scope paths of a VCD file")
     mode.add_argument("--unchecked", action="store_true", help="list what is not confirmed about the tools")
+    mode.add_argument("--qt-report", action="store_true",
+                      help="print why the window opens or does not open on this machine; needs no display")
     p.add_argument("--steps", type=_steps, metavar="LIST",
                    help="steps for --prep and --print, of %s (default: the ones selected in the setup)"
                         % ",".join(P.STEPS))
@@ -367,6 +371,8 @@ def _main(argv):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] in internal.COMMANDS:
         return internal.main(argv)
+    if len(argv) == 2 and argv[0] == qtreport.CHILD:
+        return qtreport.child(argv[1])
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.force and not (args.prep or args.write_cfg or args.run):
@@ -377,6 +383,8 @@ def _main(argv):
         for line in X.unchecked_report() + [""] + V.unchecked_report() + [""] + XA.unchecked_report():
             print(line)
         return 0
+    if args.qt_report:
+        return qtreport.report()
     if args.scopes is not None:
         return _cmd_scopes(args.scopes)
     if not (args.show or args.write_cfg or args.prep or args.print_run or args.run):

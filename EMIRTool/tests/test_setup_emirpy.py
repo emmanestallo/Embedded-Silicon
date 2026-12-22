@@ -92,7 +92,8 @@ class SetupEmirpy(unittest.TestCase):
             [env_py, "-I", "-m", "pip", "check"]]
             + [[env_py, "-I", "-c", "CODE", "import", "PyQt5", "PyQt5"]]
             + [[env_py, "-I", "-c", "CODE", "qt", "offscreen", ROOT],
-               [env_py, "-I", "-c", "CODE", {"QT_QPA_PLATFORM": "offscreen"}]])
+               [env_py, os.path.join(ROOT, "emir.py"), "qt-child", "qt",
+                {"QT_QPA_PLATFORM": "offscreen"}]])
         self.assertEqual([tuple(x.split()[:2]) for x in out.splitlines() if x.split()[0] in ("PASS", "FAIL", "SKIP")],
                          [("PASS", n) for n in ("python.version", "python.modules", "venv.python",
                                                 "venv.activate", "pip.install", "pip.check", "import.PyQt5",
@@ -199,8 +200,7 @@ class SetupEmirpy(unittest.TestCase):
         self.conf["fail"] = {"qt default": "could not connect to display"}
         out = self.bad("qt.display", DISPLAY=":7")
         self.assertIn("FAIL qt.display got QApplication ended with exit code 1 expected QApplication starts\n"
-                      "    could not connect to display\n    QApplication ended with exit code 1\n"
-                      "Reason: Qt names no library", out)
+                      "    could not connect to display\n", out)
 
     def qt_starts(self):
         """Qt variables of the starts of Qt and of the tests, in order."""
@@ -215,40 +215,43 @@ class SetupEmirpy(unittest.TestCase):
                       "PASS qt.display got stub_default on :7, library path corrected expected ", out)
         starts = self.qt_starts()
         self.assertEqual([e.get("LD_LIBRARY_PATH") for e in starts], [lib + ":/other/lib"] * 3)
-        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in starts], [None] * 3)
+        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in starts], ["/p"] * 3)
         self.assertNotIn("EMIRTOOL_SAVED_ENV", starts[2])                 # for the tests it is the original
-        self.assertNotIn("corrected", self.ok("--test", EMIRTOOL_KEEP_ENV="1", **env))
+        self.assertNotIn("corrected", self.ok("--test", EMIRTOOL_QT_ENV="keep", **env))
         self.assertEqual([e.get("LD_LIBRARY_PATH") for e in self.qt_starts()], ["/other/lib"] * 3)
+        self.ok("--test", EMIRTOOL_QT_ENV="clean", **env)
+        self.assertEqual([e.get("QT_PLUGIN_PATH") for e in self.qt_starts()], [None] * 3)
         self.assertNotIn("corrected", self.ok(DISPLAY=":7", _EMIRTOOL_PLATFORM="linux"))
         self.assertNotIn("corrected", self.ok(**dict(env, _EMIRTOOL_PLATFORM="darwin")))
 
-    def test_reason_of_a_failed_start_of_qt(self):
-        """Read from a second start with QT_DEBUG_PLUGINS=1; the lines have the form of Qt 5.15."""
-        plugin = "/env/PyQt5/Qt5/plugins/%s/lib%s.so"
-        line = "Cannot load library %s: (%s)"
-        both = line + '\nQLibraryPrivate::loadPlugin failed on "%s" : "' + line + '"\n'
-        symbol = ("/other/lib/libQt5XcbQpa.so.5: symbol _ZN1a, version Qt_5_PRIVATE_API not defined in file "
-                  "libQt5Gui.so.5 with link time reference")
-        missing = "libxcb-icccm.so.4: cannot open shared object file: No such file or directory"
-        version = "/other/lib/libz.so.1: version `Z_9' not found (required by /env/libQt5Core.so.5)"
-        xcb, theme = plugin % ("platforms", "qxcb"), plugin % ("platformthemes", "qgtk3")
-        self.conf["fail"] = {"qt default": "Could not load the Qt platform plugin"}
-        for reason, advice in (
-                (symbol, "The library that does not fit is the file /other/lib/libQt5XcbQpa.so.5\n"),
-                (missing, "libxcb-icccm.so.4 is missing: see X11 libraries in the README.\n"),
-                (version, "The library that does not fit is the file /other/lib/libz.so.1\n")):
-            self.conf["plugins"] = (line % (theme, "libgtk-3.so.0: other")) + "\n" + both % (xcb, reason, xcb, xcb,
-                                                                                            reason)
-            out = self.bad("qt.display", DISPLAY=":7")
-            self.assertIn("    QApplication ended with exit code 1\nReason: %s\n%s" % (reason, advice), out)
-            self.assertEqual((out.count("Reason: "), out.count("libgtk")), (1, 0), out)
-            self.assertEqual([e.get("QT_DEBUG_PLUGINS") for e in self.qt_starts()], [None, None, "1"])
-        self.conf["plugins"] = line % (theme, "libgtk-3.so.0: other") + "\n"      # nothing about a platform plugin
-        self.assertIn("Reason: libgtk-3.so.0: other\n", self.bad("qt.display", DISPLAY=":7"))
-        self.conf.update(plugins="", fail={"qt offscreen": "Traceback\nImportError: libGL.so.1: cannot open shared "
-                                                           "object file: No such file or directory"})
-        out = self.bad("qt.offscreen", EMIRTOOL_KEEP_ENV="1")
-        self.assertIn("\nlibGL.so.1 is missing: see X11 libraries in the README.\nEMIRTOOL_KEEP_ENV is set", out)
+    def test_report_after_a_failure(self):
+        """Below the first Qt check that fails, once; started without -I, as the window."""
+        env_py, report = os.path.join(self.env_dir, "bin", "python"), [os.path.join(ROOT, "emir.py"), "--qt-report"]
+        self.ok(DISPLAY=":7")
+        self.assertNotIn([env_py] + report, self.calls)
+        for failing, first in ((["qt offscreen", "qt default"], "qt.offscreen"), (["qt default"], "qt.display")):
+            self.conf["fail"] = dict((name, "Could not find the plugin") for name in failing)
+            out = self.bad(first, DISPLAY=":7")
+            self.assertIn("FAIL %s got QApplication ended with exit code 1 expected QApplication starts\n"
+                          "    Could not find the plugin\n    QApplication ended with exit code 1\n"
+                          "    stub report\n    result: stub\n" % first, out)
+            self.assertEqual((out.count("stub report"), self.calls.count([env_py] + report)), (1, 1))
+        self.conf["fail"]["report"] = "no report"                         # its exit code has no effect here
+        self.assertIn("    no report\n", self.bad("qt.display", DISPLAY=":7"))
+
+    def test_report_alone(self):
+        rc, out, err = self.run_script("--qt-report")
+        self.assertEqual((rc, out, self.calls), (1, "", []))
+        self.assertIn("no environment in %s" % self.env_dir, err)
+        self.ok()
+        self.assertEqual(self.run_script("--qt-report"), (0, "stub report\nresult: stub\n", ""))
+        self.assertEqual(len(self.calls), 1)
+        self.conf["fail"] = {"report": "Qt does not start"}
+        self.assertEqual(self.run_script("--qt-report"), (1, "Qt does not start\n", ""))
+        self.conf["fail"] = {}
+        code = '. "$1" --dir "$2" --qt-report; echo "${VIRTUAL_ENV:-not enabled}"'
+        rc, out, _ = self.call(SHELLS["bash"] + ["-c", code, "x", SCRIPT, self.env_dir])
+        self.assertEqual((rc, out), (0, "stub report\nresult: stub\nnot enabled\n"))
 
     def test_unit_tests(self):
         self.assertIn("PASS emirtool.tests got Ran 5 tests in 0.1s, OK expected OK\n", self.ok("--test"))
