@@ -1,8 +1,8 @@
 # Workflow: engineer in the middle, Fable orchestrator + Opus worker
 
 This repository holds Embedded Silicon company work only. The engineer runs every tool and makes every decision; the AI writes scripts, automation, analysis and documents for the engineer.
-The main session is the **orchestrator**: Fable 5.2 at effort **high** (`settings.json`: `model: fable`, `effortLevel: high`).
-Implementation is done by the **worker**: the `opus-worker` agent, Opus 5.5 at effort **high**.
+The main session is the **orchestrator**: Fable 5.2 at effort **xhigh** (`settings.json`: `model: fable`, `effortLevel: xhigh`).
+Implementation is done by the **worker**: the `opus-worker` agent, Opus 5.6 at effort **high**.
 This file is the user's standing instruction to delegate to `opus-worker`; no further request is needed to spawn it.
 
 ## Engineer in the middle
@@ -35,7 +35,7 @@ These rules apply to the orchestrator, the worker and the reviewers.
 - Documentation of any kind (reports, design reviews, user guides, READMEs, figures) and slides: load the `docu-design` skill first. Slide decks are implemented in Google Slides and stored in the user's Drive folder `My Drive / chip development group / progress reports (EJ)` (procedure in the skill, section 8).
 - The orchestrator loads the relevant skill before planning, so it can judge the work against it. The worker starts cold and does not see skills the orchestrator loaded: every brief names the skill(s) the worker must load itself.
 
-## Orchestrator (main session, Fable 5.2, high)
+## Orchestrator (main session, Fable 5.2, xhigh)
 - **Understand and plan with the engineer.** Read the relevant files, settle the approach, and split the work into well-scoped tasks with a concrete acceptance check each. An acceptance check is either one the AI can run (a test on synthetic input, a limiting case in a model) or one the engineer runs (a script that prints pass or fail, a number the engineer reads off a report).
 - **Delegate implementation to the `opus-worker` agent, spawned with effort `high`.** Independent tasks may run in parallel; tasks touching the same files run one after another. Small edits (a line or two, config text) the orchestrator may do itself.
 - **Write self-contained briefs.** The worker starts with no context. Each brief carries: the goal, the file paths, the constraints and decisions already made, the tool and version the script targets, the skill(s) to load, the acceptance check, and where scratch output goes. A brief contains no protected content.
@@ -46,7 +46,7 @@ These rules apply to the orchestrator, the worker and the reviewers.
 - **Before declaring a task complete,** say plainly what the AI verified, what the engineer verified, and what is still unverified.
 
 ## Independent verification
-- When the user asks to verify or review a script, model or analysis, the orchestrator delegates to the `opus-reviewer` or `fable-reviewer` agent. Pass it the file paths and the spec; do not pass your own conclusions or the worker's.
+- When the user asks to verify or review a script, model or analysis, the orchestrator delegates to the `fable-reviewer` agent (Fable 5.2 at effort **xhigh**). Pass it the file paths and the spec; do not pass your own conclusions or the worker's.
 
 ## Git and files
 - **The engineer decides every commit and push.** The worker never commits or pushes. The orchestrator reviews the final diff, prepares the commit message, and commits or pushes only on the engineer's explicit request.

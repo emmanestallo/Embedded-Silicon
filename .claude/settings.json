@@ -1,6 +1,6 @@
 {
   "model": "fable",
-  "effortLevel": "high",
+  "effortLevel": "xhigh",
   "permissions": {
     "disableBypassPermissionsMode": "disable"
   }
