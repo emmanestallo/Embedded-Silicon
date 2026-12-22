@@ -7,8 +7,6 @@ the others. Label and tooltip of a switch or directive come from its registry, t
 """
 import os
 
-from pyqtgraph.Qt import QtCore, QtWidgets
-
 from .. import core
 from .. import deck as D
 from .. import extract as E
@@ -16,6 +14,7 @@ from .. import prep as P
 from .. import vcd2vec as V
 from .. import xa as XA
 from .. import xcalibre as X
+from .qt import QtCore, QtWidgets
 from .widgets import CheckField, ChoiceField, FieldEdit, FileState, Preview, RadioField, RowsField, TextBox, hint, \
     tool_button
 

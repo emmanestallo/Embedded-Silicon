@@ -1,11 +1,9 @@
 """
 app.py -- entry point of the window: main(setup_path, overrides=None, theme_name=None) -> exit code.
 
-Called by emirtool.cli (python3 emir.py [SETUP]). PyQt5 is the primary binding: when PYQTGRAPH_QT_LIB is not set and
-PyQt5 is installed, it is selected before pyqtgraph is imported. Without a binding, or with a setup file that cannot
-be read, a message goes to stderr, the exit code is 2 and no window opens; the setup file is left as it is.
+Called by emirtool.cli (python3 emir.py [SETUP]). Without PyQt5, or with a setup file that cannot be read, a message
+goes to stderr, the exit code is 2 and no window opens; the setup file is left as it is.
 """
-import importlib.util
 import os
 import sys
 import traceback
@@ -14,12 +12,6 @@ import weakref
 from ..setup import Setup, SetupError
 
 __all__ = ["main", "open_setup"]
-
-
-def _prefer_pyqt5():
-    if "PYQTGRAPH_QT_LIB" not in os.environ and "pyqtgraph" not in sys.modules:
-        if importlib.util.find_spec("PyQt5") is not None:
-            os.environ["PYQTGRAPH_QT_LIB"] = "PyQt5"
 
 
 def open_setup(setup_path, overrides=None):
@@ -36,12 +28,11 @@ def main(setup_path, overrides=None, theme_name=None):
     except SetupError as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
-    _prefer_pyqt5()
     try:
-        from pyqtgraph.Qt import QtWidgets
-    except Exception as e:                    # pyqtgraph raises a plain Exception when it finds no binding
-        print("the GUI cannot start (%s): install its packages with python3 -m pip install --user -r "
-              "requirements.txt; --print, --prep, --print-run, --run and --unchecked work without them" % e,
+        from .qt import QtWidgets
+    except Exception as e:                    # not installed, or a system library of Qt is missing
+        print("the GUI cannot start (%s): build and enable the environment with setup_emirpy.sh, which installs "
+              "PyQt5 from requirements.txt; --print, --prep, --print-run, --run and --unchecked work without it" % e,
               file=sys.stderr)
         return 2
     from . import theme

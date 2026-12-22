@@ -1,4 +1,4 @@
-* EMIRTool 0.3.0, initial deck of mycell
+* EMIRTool 0.3.1, initial deck of mycell
 simulator lang=spice lookup=spectre
 .options POST=1
 .options parhier=local

@@ -2,11 +2,10 @@
 cfg_panel.py -- the table of the extraction config file (emir.cfg): its keys and values in file order, with the
 buttons that edit, load and write it. The text of the file, its rules and its state come from extract.py.
 """
-from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
-
 from .. import extract as E
 from .. import xcalibre as X
 from . import theme
+from .qt import QtCore, QtGui, QtWidgets
 from .widgets import EditTable, ElidedLabel, flag, hint, make_table, text_item, tool_button
 
 Qt = QtCore.Qt

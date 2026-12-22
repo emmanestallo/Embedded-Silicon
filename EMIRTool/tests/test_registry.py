@@ -90,6 +90,24 @@ class Registry(unittest.TestCase):
         for e in XA.SWITCHES + XA.COMMANDS + XA.RA_OPTIONS + XA.RATCL + (XA.XA_CMD, XA.LAYOUT):
             self.assertEqual("  %s " % e.name in text, not e.verified, e.name)
 
+    def test_packages(self):
+        """PyQt5 is the only package, imported in gui/qt.py alone; pyqtgraph and numpy need a Python with ctypes."""
+        found, files = set(), 0
+        for pattern in ("emir.py", "emirtool/*.py", "emirtool/gui/*.py", "docs/*.py"):
+            for path in glob.glob(os.path.join(ROOT, pattern)):
+                files += 1
+                with open(path, encoding="utf-8") as fh:
+                    tree = ast.parse(fh.read())
+                for n in ast.walk(tree):
+                    names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                        [n.module] if isinstance(n, ast.ImportFrom) and not n.level else []
+                    found.update((name.split(".")[0], os.path.relpath(path, ROOT)) for name in names)
+        self.assertGreater(files, 20)
+        self.assertEqual([f for f in sorted(found) if f[0] in ("pyqtgraph", "numpy", "ctypes")], [])
+        self.assertEqual([f for name, f in found if name == "PyQt5"], [os.path.join("emirtool", "gui", "qt.py")])
+        with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "PyQt5>=5.12\n")
+
     def test_names_are_spelled_only_in_the_registry(self):
         exact = set(e.name for e in X.CONFIG_SWITCHES + X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES
                     + tuple(V.parameters()))

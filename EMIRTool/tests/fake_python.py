@@ -1,9 +1,9 @@
 """Stub interpreter for test_setup_emirpy.py: no environment is built and no package is installed.
 
 Started as `fake_python.py EXE ARGS...` by the small scripts write_exe() creates (EXE: path of that script). It plays
-the calls setup_emirpy.sh makes: the question for version, path and missing modules (-c CODE MODULE ...), -m venv,
--m pip, the probes (-c CODE KIND NAME ...) and -m unittest. Every call is appended to
-$FAKE_PYTHON_TRACE as a JSON line [EXE, ARG, ...], CODE replaced by "CODE".
+the calls setup_emirpy.sh makes: the question for version, path and missing modules (-c CODE OPTIONAL NEEDED ...),
+-m venv, -m pip, the probes (-c CODE KIND NAME ...) and -m unittest. Every call is appended to $FAKE_PYTHON_TRACE as a
+JSON line [EXE, ARG, ...], CODE replaced by "CODE".
 
 $FAKE_PYTHON holds a JSON object:
     version    {file name of an interpreter: version}, default 3.9.6; an environment keeps the version that built it
@@ -58,8 +58,8 @@ def main(exe, args):
         print(out)
         return 0
     if args[0] == "-c" and args[2:3] not in (["import"], ["qt"]):
-        missing = ", ".join(m for m in args[2:] if m in lacks)
-        return play("version", "%s\n%s\n%s\n%s" % (version, exe, missing, os.path.realpath(exe)))
+        optional, needed = (", ".join(m for m in names if m in lacks) for names in (args[2:3], args[3:]))
+        return play("version", "\n".join([version, exe, needed, os.path.realpath(exe), optional]))
     if args[0] == "-c":
         return play(" ".join(args[2:4]), {"import": "1.2.3"}.get(args[2], "stub_" + args[3]))
     if args[:2] == ["-m", "venv"]:

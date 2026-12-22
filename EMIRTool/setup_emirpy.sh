@@ -5,7 +5,7 @@
 #   source setup_emirpy.sh [options]     from bash or zsh: the same, then enable it in this shell
 #
 # Options: see usage() below or --help. Environment: EMIRPY_DIR, PYTHON (the options win).
-# Needs: bash 3.2 or newer, Python 3.8 or newer with venv, ctypes, zlib and ssl. No root; nothing is installed
+# Needs: bash 3.2 or newer, Python 3.8 or newer with venv, zlib and ssl. No root; nothing is installed
 # outside the environment directory (pip keeps its usual download cache).
 # Exit code (return code when sourced): 0 SETUP PASS, 1 SETUP FAIL, 2 usage error.
 #
@@ -57,7 +57,8 @@ unset _emirpy_self
 MIN_MINOR=8                                                   # Python 3.8, as emir.py
 NEWEST_MINOR=13                                               # python3.13 ... python3.8 are tried after python3
 SYSTEM_BIN=${_EMIRPY_SYSTEM_BIN:-/usr/bin}                    # tried after PATH; the variable is for the tests
-NEEDED=(ctypes zlib)                                          # standard modules: pyqtgraph, pip; ssl: see below
+NEEDED=(zlib)                                                 # standard modules pip needs; ssl: see below
+OPTIONAL=ctypes                                               # reported only: EMIRTool does without it
 mode=${_EMIRPY_MODE:-executed}                                # executed | sourced | where (print the directory only)
 unset _EMIRPY_MODE CDPATH
 
@@ -71,7 +72,7 @@ Create or update the Python environment emirpy of EMIRTool, check it and enable 
 Options:
   --dir DIR       environment directory (default: $EMIRPY_DIR, else emirpy beside this script)
   --python EXE    interpreter for a new environment (default: $PYTHON, else the first of python3, python3.13 ...
-                  python3.8 on PATH, then in /usr/bin, that is 3.8 or newer and has ctypes, zlib and ssl)
+                  python3.8 on PATH, then in /usr/bin, that is 3.8 or newer and has zlib and ssl)
   --wheels DIR    install from the wheel files in DIR, without network access
   --recreate      remove the environment and build it again
   --test          run the unit tests of EMIRTool with the environment as the last check
@@ -175,37 +176,40 @@ ulimit -c 0 2>/dev/null                                       # Qt aborts when i
 [ -z "${PYTHONPATH:-}" ] || note "note: PYTHONPATH is set in your shell: modules found there hide those of emirpy" \
                                  "when EMIRTool is started. It is ignored here."
 unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
-export PIP_USER=0 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 PYQTGRAPH_QT_LIB=PyQt5
+export PIP_USER=0 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1
 if [ -n "$wheels" ]; then
     export PIP_CONFIG_FILE=/dev/null                          # no other source than the wheel directory
     unset PIP_FIND_LINKS PIP_INDEX_URL PIP_EXTRA_INDEX_URL
 fi
 
 # ---------------------------------------------------------------- interpreter
-# Version, path, missing modules (of the arguments) and resolved path of an interpreter. The path of one inside a
-# virtual environment is that of its base interpreter: the environment may be the one that --recreate removes. Also
-# valid for Python 2, so that an old one can be named.
+# Version, path, missing needed modules, resolved path and missing optional module of an interpreter; arguments: the
+# optional module and the needed ones. The path of one inside a virtual environment is that of its base interpreter:
+# the environment may be the one that --recreate removes. Also valid for Python 2, so that an old one can be named.
 WHO='import os, sys
 sys.path[:] = [p for p in sys.path if p]
-missing = []
-for name in sys.argv[1:]:
-    try:
-        __import__(name)
-    except Exception:
-        missing.append(name)
+def missing(names):
+    out = []
+    for name in names:
+        try:
+            __import__(name)
+        except Exception:
+            out.append(name)
+    return ", ".join(out)
 exe = sys.executable
 if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
     base = os.path.join(sys.base_prefix, "bin", "python%d.%d" % sys.version_info[:2])
     exe = base if os.access(base, os.X_OK) else exe
 print("%d.%d.%d" % sys.version_info[:3])
 print(exe)
-print(", ".join(missing))
-print(os.path.realpath(exe))'
+print(missing(sys.argv[2:]))
+print(os.path.realpath(exe))
+print(missing(sys.argv[1:2]))'
 
-ask() {                                      # sets version, exe, missing, real; false when $1 does not run
-    version= exe= missing= real=
-    "$1" -c "$WHO" "${NEEDED[@]}" >"$tmp/out" 2>"$tmp/log" </dev/null || return 1
-    { read -r version; read -r exe; read -r missing; read -r real; } <"$tmp/out"
+ask() {                            # sets version, exe, missing, real, no_optional; false when $1 does not run
+    version= exe= missing= real= no_optional=
+    "$1" -c "$WHO" "$OPTIONAL" "${NEEDED[@]}" >"$tmp/out" 2>"$tmp/log" </dev/null || return 1
+    { read -r version; read -r exe; read -r missing; read -r real; read -r no_optional; } <"$tmp/out"
     [ -n "$version" ] && [ -n "$exe" ]
 }
 
@@ -255,10 +259,15 @@ choose_python() {
     return 1
 }
 
+modules_passed() {
+    check PASS python.modules "$needed" "$needed"
+    [ -z "$no_optional" ] || note "note: this Python has no $no_optional. EMIRTool does not need it; plotting" \
+                                  "packages such as pyqtgraph would."
+}
+
 modules_failed() {                                            # remedy
     check FAIL python.modules "missing: $missing" "$needed"
-    note "Usual cause: this Python was compiled without the development files of libffi (ctypes), zlib (zlib) or" \
-         "OpenSSL (ssl)."
+    note "Usual cause: this Python was compiled without the development files of zlib (zlib) or OpenSSL (ssl)."
     note "Remedy: $1"
     note "Or have Python installed from the system packages, or compiled again with these files present."
     [ "$missing" != ssl ] || note "Or install from downloaded files, which needs no ssl: --wheels DIR."
@@ -300,7 +309,7 @@ if [ -f "$dir/pyvenv.cfg" ] && [ -z "$recreate" ]; then
 else
     need_python
     check PASS python.version "$version" ">= 3.$MIN_MINOR"
-    check PASS python.modules "$needed" "$needed"
+    modules_passed
     if [ -f "$dir/pyvenv.cfg" ]; then
         note "environment: $dir (is removed and built again)"
         rm -rf "${dir:?}"
@@ -331,7 +340,7 @@ if [ -z "${created:-}" ]; then
     fi
     [ -z "$missing" ] || modules_failed "the environment was built on the incomplete interpreter $exe: build it again\
  on a complete one with --recreate --python EXE."
-    check PASS python.modules "$needed" "$needed"
+    modules_passed
 fi
 check PASS venv.python "Python $version" "the interpreter of the environment runs"
 # activate holds the absolute path of the time the environment was built

@@ -174,11 +174,11 @@ class Cli(WorkDir):
 
     def test_gui_without_qt(self):
         """No Qt binding: exit code 2 and the way to install it, no traceback."""
-        self.write("fake/pyqtgraph/__init__.py", b"raise ImportError('no pyqtgraph here')\n")
+        self.write("fake/PyQt5/__init__.py", b"raise ImportError('no PyQt5 here')\n")
         os.environ["PYTHONPATH"] = self.path("fake")
         rc, _, err = self.emir()
         self.assertEqual(rc, 2)
-        self.assertIn("no pyqtgraph here", err)
+        self.assertIn("the GUI cannot start (no PyQt5 here)", err)
         self.assertIn("requirements.txt", err)
 
 

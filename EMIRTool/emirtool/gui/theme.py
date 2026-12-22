@@ -172,7 +172,7 @@ def qss(theme_name, mono_font="Monospace"):
 
 
 def _settings():
-    from pyqtgraph.Qt import QtCore
+    from .qt import QtCore
     return QtCore.QSettings("EmbeddedSilicon", "EMIRTool")
 
 
@@ -200,7 +200,7 @@ def remove_callback(fn):
 
 
 def _first_font(names, fallback):
-    from pyqtgraph.Qt import QtGui
+    from .qt import QtGui
     try:
         fams = set(QtGui.QFontDatabase.families())         # Qt 6
     except TypeError:
@@ -215,7 +215,7 @@ def mono_font():
 
 def apply(app, theme_name=None, persist=True):
     """Fusion style, fonts and style sheet of a theme; saves the choice."""
-    from pyqtgraph.Qt import QtGui
+    from .qt import QtGui
     name = theme_name if theme_name in THEMES else current()
     app.setStyle("Fusion")
     ui = _first_font(["Segoe UI", "Ubuntu", "Noto Sans", "Cantarell", "DejaVu Sans", "Liberation Sans"],

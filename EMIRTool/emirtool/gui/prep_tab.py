@@ -4,8 +4,6 @@ of the selected step on the right. Every form ends with what the step gives: the
 
 Commands, file texts, file states and pin comparisons come from prep.py; the fields are bound by forms.Binder.
 """
-from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
-
 from .. import core
 from .. import prep as P
 from .. import signals
@@ -14,6 +12,7 @@ from .. import xcalibre as X
 from . import theme
 from .cfg_panel import CfgPanel
 from .forms import Form, align, texts
+from .qt import QtCore, QtGui, QtWidgets
 from .widgets import ElidedLabel, FileState, Preview, button, exec_, flag, hint, make_table, scroll_page, set_problem, \
     text_item, tool_button
 

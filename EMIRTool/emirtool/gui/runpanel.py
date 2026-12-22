@@ -5,8 +5,7 @@ and no verdict here: the window feeds the panel with the events of runner.JobRun
 import os
 import time
 
-from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
-
+from .qt import QtCore, QtGui, QtWidgets, Signal
 from .widgets import LogView, button, hint, make_table, text_item
 
 Qt = QtCore.Qt
@@ -39,7 +38,7 @@ def tail_text(path, lines=200):
 
 class RunTable(QtWidgets.QTableWidget):
     """One row per job: titles, status, elapsed time, result. Rows are named by a key."""
-    rowActivated = QtCore.Signal(str)                # key
+    rowActivated = Signal(str)                       # key
 
     def __init__(self, titles, widths, color_fn, parent=None):
         super(RunTable, self).__init__(parent)

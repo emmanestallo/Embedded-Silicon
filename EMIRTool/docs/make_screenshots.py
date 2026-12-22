@@ -8,7 +8,7 @@ data is used. Qt settings go to the temporary directory (XDG_CONFIG_HOME), so th
 
 Usage (from the EMIRTool directory):
 
-    PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py [--out DIR]
+    QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py [--out DIR]
 
     --out DIR      output directory (default docs/screenshots beside this script)
 
@@ -102,7 +102,7 @@ def shoot(out):
     top, setup_path = make_demo_dir()        # before Qt: the environment is set here
     written = []
     try:
-        from pyqtgraph.Qt import QtCore, QtWidgets
+        from emirtool.gui.qt import QtCore, QtWidgets
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["make_screenshots"])
 
         def handler(mode, context, message):
@@ -163,7 +163,6 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(HERE, "screenshots"), help="output directory")
     out = os.path.abspath(ap.parse_args(argv).out)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    os.environ.setdefault("PYQTGRAPH_QT_LIB", "PyQt5")
     os.makedirs(out, exist_ok=True)
     written = shoot(out)
     if len(written) != len(NAMES):

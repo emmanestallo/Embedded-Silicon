@@ -13,7 +13,7 @@ LogView        read-only console, capped at LOG_MAX_LINES lines
 TextDialog     read-only text with a Copy button
 helpers        exec_ shim, shortcut, flag, labels, buttons, tables
 """
-from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
+from .qt import QtCore, QtGui, QtWidgets, Signal
 
 Qt = QtCore.Qt
 LOG_MAX_LINES = 5000
@@ -127,7 +127,7 @@ def text_item(text, editable=False, tip=""):
 # ======================================================================== widgets
 class FieldEdit(QtWidgets.QLineEdit):
     """Line edit of one setup field; `edited` is the user's edit, set_value is not."""
-    edited = QtCore.Signal(object)
+    edited = Signal(object)
 
     def __init__(self, tip="", placeholder="", parent=None):
         super(FieldEdit, self).__init__(parent)
@@ -154,7 +154,7 @@ class FieldEdit(QtWidgets.QLineEdit):
 
 class TextBox(QtWidgets.QPlainTextEdit):
     """Small multi-line edit of `lines` lines."""
-    edited = QtCore.Signal(object)
+    edited = Signal(object)
 
     def __init__(self, tip="", placeholder="", lines=3, parent=None):
         super(TextBox, self).__init__(parent)
@@ -179,7 +179,7 @@ class TextBox(QtWidgets.QPlainTextEdit):
 
 
 class CheckField(QtWidgets.QCheckBox):
-    edited = QtCore.Signal(object)
+    edited = Signal(object)
 
     def __init__(self, text, tip="", parent=None):
         super(CheckField, self).__init__(text, parent)
@@ -198,7 +198,7 @@ class CheckField(QtWidgets.QCheckBox):
 
 class ChoiceField(QtWidgets.QComboBox):
     """One of a few words. The mouse wheel scrolls the form, not the choice."""
-    edited = QtCore.Signal(object)
+    edited = Signal(object)
 
     def __init__(self, choices, tip="", parent=None):
         super(ChoiceField, self).__init__(parent)
@@ -232,7 +232,7 @@ class ChoiceField(QtWidgets.QComboBox):
 
 class RadioField(QtWidgets.QWidget):
     """One of [(value, title, explanation)] as radio buttons."""
-    edited = QtCore.Signal(object)
+    edited = Signal(object)
 
     def __init__(self, choices, tip="", parent=None):
         super(RadioField, self).__init__(parent)
@@ -275,7 +275,7 @@ class EditTable(QtWidgets.QTableWidget):
 class RowsField(QtWidgets.QWidget):
     """Table of a setup field that is a list of rows, with Add and Remove. columns: [(title, new value), ...]; a bool
     as new value makes a check box column."""
-    edited = QtCore.Signal(object)
+    edited = Signal(object)
 
     def __init__(self, columns, tip="", rows=3, error_color=lambda: "red", parent=None):
         super(RowsField, self).__init__(parent)

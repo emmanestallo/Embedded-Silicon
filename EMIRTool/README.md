@@ -72,12 +72,14 @@ EMIRTool works with three folders. The assumptions below are the [open questions
 | Component | Requirement |
 |---|---|
 | System | Linux, with `bash` for the setup script |
-| Python | 3.8 or newer, with its standard modules `venv`, `ctypes`, `zlib` and `ssl` (`ssl` not for an offline installation) |
-| Packages for the window | `numpy`, `PyQt5>=5.12`, `pyqtgraph>=0.12.4` (`requirements.txt`) |
+| Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation) |
+| Package for the window | `PyQt5>=5.12` (`requirements.txt`) |
 | Packages for the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
-**Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs the packages of `requirements.txt` into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
+Plotting tools that are added to this environment later will need `pyqtgraph`, and with it a Python that has the standard module `ctypes`.
+
+**Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs PyQt5 (`requirements.txt`) into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
 
 **Interpreter.** The script takes the first of `python3`, `python3.13` to `python3.8` on `PATH`, then of the same names in `/usr/bin`, that is 3.8 or newer and has the modules above; `--python EXE` names another one.
 
@@ -107,12 +109,12 @@ Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. T
 | Check | Passes when |
 |---|---|
 | `python.version` | the interpreter is 3.8 or newer |
-| `python.modules` | the interpreter can import `ctypes`, `zlib` and, without `--wheels`, `ssl` |
+| `python.modules` | the interpreter can import `zlib` and, without `--wheels`, `ssl`. A missing `ctypes` gives a note only |
 | `venv.python` | the interpreter of the environment runs |
 | `venv.activate` | enabling the environment selects its own `python` (fails after the directory was moved) |
 | `pip.install` | all packages of `requirements.txt` are installed |
 | `pip.check` | `pip check` reports no broken requirement |
-| `import.numpy`, `import.PyQt5`, `import.pyqtgraph` | the package can be imported; the line shows its version |
+| `import.PyQt5` | the package can be imported; the line shows its version |
 | `qt.offscreen` | a Qt application starts without a display |
 | `qt.display` | a Qt application starts on the display of the shell; `SKIP` when `DISPLAY` is not set |
 | `emirtool.tests` | the unit tests pass (only with `--test`) |
@@ -126,10 +128,11 @@ python3 -m pip download pip -r requirements.txt -d wheels     # with network acc
 ./setup_emirpy.sh --wheels wheels                         # on the server
 ```
 
-**Installation without the script,** into the user's own Python packages:
+**Installation without the script,** into an environment made by hand. Nothing is installed outside its folder:
 
 ```bash
-python3 -m pip install --user -r requirements.txt
+python3 -m venv emirpy
+emirpy/bin/python -m pip install -r requirements.txt
 ```
 
 **X11 libraries.** A desktop installation usually has the libraries Qt needs. On AlmaLinux 8/9 they are:
@@ -571,10 +574,10 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | A step ends at once and its file is missing | the wrapper may submit a job and return (question 4) |
 | `could not load the Qt platform plugin "xcb"` | install the X11 libraries of [Requirements and installation](#requirements-and-installation); `QT_DEBUG_PLUGINS=1` names the missing library |
 | Blank window over `ssh -X` | `export QT_X11_NO_MITSHM=1` before starting |
-| "the GUI cannot start" | the environment `emirpy` is not enabled in this shell, or its packages are missing. Enable it, or run `setup_emirpy.sh` |
+| "the GUI cannot start" | the environment `emirpy` is not enabled in this shell, or PyQt5 is missing. Enable it, or run `setup_emirpy.sh` |
 | `SETUP FAIL: python.version` | no Python 3.8 or newer was found. Name one with `--python EXE` |
-| `SETUP FAIL: python.modules` | the Python was compiled without the development files of libffi (`ctypes`), zlib or OpenSSL (`ssl`). Name a complete interpreter with `--python EXE`, and add `--recreate` when the environment exists already. When there is none, have Python installed from the system packages, or compiled again with these files present |
-| `No module named '_ctypes'` | the environment was built on such a Python. Run `setup_emirpy.sh --recreate --python EXE` with a complete one. `EXE -c "import ctypes, zlib, ssl"` prints nothing when `EXE` is complete |
+| `SETUP FAIL: python.modules` | the Python was compiled without the development files of zlib or OpenSSL (`ssl`). Name a complete interpreter with `--python EXE`, and add `--recreate` when the environment exists already. When there is none, have Python installed from the system packages, or compiled again with these files present |
+| `No module named '_ctypes'` | EMIRTool needs no `ctypes` since version 0.3.1. Update EMIRTool and run `setup_emirpy.sh` again; an existing environment stays valid |
 | `SETUP FAIL: pip.install` | the lines above it are the end of the output of pip. Without network access, use `--wheels DIR` |
 | `import.PyQt5` passes, `qt.offscreen` or `qt.display` fails | a system library is missing (named in the output), or `LD_LIBRARY_PATH` of another tool selects a different Qt. Try a shell without that tool setup |
 | "setup … is not valid JSON" | the file is left as it is. Correct it, or move it away to start with the defaults |
@@ -595,20 +598,20 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `emirtool/deck.py`, `xarun.py` | deck; checks, start and judge of the XA run |
 | `emirtool/runner.py` | processes: chain, console log, stop |
 | `emirtool/cli.py` | command line |
-| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py` and `run_tab.py`, `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py` |
+| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py` and `run_tab.py`, `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5) |
 | `tests/` | unit tests, the stubs `fake_*.py`, `golden/` with the expected config file and decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
 **Tests** (about 60 s):
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests
+PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests
 ```
 
 **Screenshots:**
 
 ```bash
-PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py
+QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py
 ```
 
 **Confirming a switch or key.** Set `verified=True`, the source and the note of its entry in the registry of the tool. The form, the validation and `--unchecked` follow; the tables above are kept by hand and checked by `tests/test_registry.py`.

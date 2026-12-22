@@ -15,8 +15,6 @@ import queue
 import traceback
 import weakref
 
-from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
-
 from .. import core
 from .. import extract as E
 from .. import prep as P
@@ -27,6 +25,7 @@ from ..setup import SetupError
 from . import theme
 from .forms import Binder, texts
 from .prep_tab import PrepTab
+from .qt import QtCore, QtGui, QtWidgets
 from .run_tab import RunTab
 from .runpanel import STATUS_COLOR, STATUS_TEXT, ProblemsDialog, RunPanel, tail_text
 from .widgets import ElidedLabel, TextDialog, exec_, flag, shortcut, tool_button

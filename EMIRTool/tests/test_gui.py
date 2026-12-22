@@ -1,6 +1,6 @@
 """The window (emirtool.gui): offscreen Qt, synthetic names, the stubs in tests/ as the external commands.
 
-Run:  cd EMIRTool && PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 -m unittest tests/test_gui.py
+Run:  cd EMIRTool && QT_QPA_PLATFORM=offscreen python3 -m unittest tests/test_gui.py
 Asserts on the Setup object, widget state and files, not on pixels. Qt messages, exceptions raised in slots and
 everything written to sys.stderr during a test are collected; a test fails when any appeared. Without a Qt binding
 every test is skipped. test_forms_fit_the_default_size and test_room_for_names_commands_and_keys depend on the fonts.
@@ -9,6 +9,7 @@ import atexit
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,16 +18,15 @@ import unittest
 from contextlib import redirect_stderr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import FAKE_CMD, GOLDEN, FlowDir, alive, wait_for  # noqa: E402
+from common import FAKE_CMD, GOLDEN, ROOT, FlowDir, alive, wait_for  # noqa: E402
 
-os.environ.setdefault("PYQTGRAPH_QT_LIB", "PyQt5")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 _CFG = tempfile.TemporaryDirectory(prefix="emir gui cfg ")
 atexit.register(_CFG.cleanup)
 os.environ["XDG_CONFIG_HOME"] = _CFG.name            # the theme must not touch the user's settings
 
 try:
-    from pyqtgraph.Qt import QtCore, QtTest, QtWidgets
+    from PyQt5 import QtCore, QtTest, QtWidgets
     QT_ERROR = None
 except Exception as e:
     QT_ERROR = e
@@ -1171,6 +1171,17 @@ class RunTab(GuiBase):
 
 
 class Entry(GuiBase):
+    def test_slot_exception_outside_app_main(self):
+        """PyQt5 aborts on it with the default sys.excepthook; gui/qt.py replaces that one and no other."""
+        code = ("import sys\n%sfrom emirtool.gui.qt import QtCore\napp = QtCore.QCoreApplication([])\n"
+                "QtCore.QTimer.singleShot(0, lambda: 1 // 0)\nQtCore.QTimer.singleShot(50, app.quit)\n"
+                "app.exec_()\nprint('goes on')\n")
+        for own, text in (("", "ZeroDivisionError"), ("sys.excepthook = lambda *a: print('own')\n", "own")):
+            p = subprocess.run([sys.executable, "-c", code % own], cwd=ROOT, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, universal_newlines=True)
+            self.assertEqual((p.returncode, p.stdout.splitlines()[-1]), (0, "goes on"), p.stdout)
+            self.assertIn(text, p.stdout)
+
     def test_main_shows_slot_exceptions(self):
         """app.main opens the window, an exception in a slot goes to its status bar and log, the exit code is 0."""
         from emirtool.gui import app

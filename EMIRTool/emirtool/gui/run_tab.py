@@ -2,8 +2,6 @@
 run_tab.py -- the Run tab: the settings of the XA run on the left, on the right what the run would do now (deck,
 command, notes). Everything on the right and every state line comes from xarun.plan(); nothing is written here.
 """
-from pyqtgraph.Qt import QtCore, QtWidgets
-
 from .. import core
 from .. import deck as D
 from .. import extract as E
@@ -11,6 +9,7 @@ from .. import xa as XA
 from .. import xarun
 from . import theme
 from .forms import Form, align
+from .qt import QtCore, QtWidgets
 from .widgets import ElidedLabel, FileState, Preview, Section, hint, scroll_page, tool_button
 
 Qt = QtCore.Qt
