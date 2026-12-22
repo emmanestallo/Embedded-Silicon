@@ -6,3 +6,6 @@ settings.local.json
 /HSPICEGuides/
 /EMIRTool/References/
 /ICDesigner/
+
+# macOS Finder metadata
+.DS_Store
