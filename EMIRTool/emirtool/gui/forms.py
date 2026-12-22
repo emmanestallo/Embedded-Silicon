@@ -15,8 +15,8 @@ from .. import vcd2vec as V
 from .. import xa as XA
 from .. import xcalibre as X
 from .qt import QtCore, QtWidgets
-from .widgets import CheckField, ChoiceField, FieldEdit, FileState, Preview, RadioField, RowsField, TextBox, hint, \
-    tool_button
+from .widgets import CheckField, ChoiceField, FieldEdit, FileState, Preview, PickEdit, RadioField, RowsField, TextBox, \
+    hint, tool_button
 
 Qt = QtCore.Qt
 
@@ -35,6 +35,8 @@ OWN = {
     "verif_dir": ("Verification folder", "Must exist with the folders in it: EMIRTool makes none of them. Relative to "
                   "the work area. The steps %s, %s and %s start here and their files are seen from here." % tuple(
                       P.TITLES[s] for s in X.STEPS), ""),
+    "lib_dir": ("Libraries folder", "Folder of the design libraries; relative to the work area. The lists of Library "
+                "and Cell come from the names of the folders in it; no file is read. Empty: no lists.", ""),
     "xcalibre": ("xcalibre command", _COMMAND + " One setting for the three steps that use it.", ""),
     "spf_file": (E.SPF_LABEL, "Path or pattern (* and ?) of the power SPF file this step writes. " + _NAMES +
                  " Without it the step ends 'unverified'.", "path or pattern of the file this step writes"),
@@ -83,8 +85,9 @@ OWN = {
     "run.extra_lines": ("Additional lines", "Last lines of the deck, copied as they are.", ""),
 }
 OWN.update(("extra_args:" + s, ("Extra arguments", _EXTRA, "")) for s in X.STEPS)
-_OPTIONS = {"workdir": "--workarea", "verif_dir": "--verif-dir", "lib": "--lib", "cell": "--cell",
-            "xcalibre": "--xcalibre", "spf_file": "--spf", "run.rundir": "--rundir", "run.mode": "--mode"}
+_OPTIONS = {"workdir": "--workarea", "verif_dir": "--verif-dir", "lib_dir": "--lib-dir", "lib": "--lib",
+            "cell": "--cell", "xcalibre": "--xcalibre", "spf_file": "--spf", "run.rundir": "--rundir",
+            "run.mode": "--mode"}
 
 
 def _registry(key):
@@ -109,7 +112,10 @@ def texts(key):
             lines.append(_NAMES if entries[0].section == "extraction" else _EMIR_NAMES)
         if not getattr(entries[0], "required", True):
             lines.append("Empty: the switch is left out.")
-        lines.append("Source: %s; %s." % (entries[0].source, "checked" if entries[0].verified else "unchecked"))
+        sources = {}
+        for e in entries:
+            sources.setdefault("Source: %s; %s." % (e.source, "checked" if e.verified else "unchecked"), []).append(e)
+        lines += [t if len(sources) == 1 else "%s: %s" % (P.TITLES[es[0].step], t) for t, es in sources.items()]
     lines.append("Setting: %s%s" % (key, "; command line: " + _OPTIONS[key] if key in _OPTIONS else ""))
     return label, "\n".join(lines), placeholder
 
@@ -145,6 +151,11 @@ class Binder(object):
         if key == "workdir":
             w.editingFinished.connect(lambda: self.load(key))         # shows the absolute path
         return w
+
+    def pick(self, key, opening):
+        """A line edit with a list of names; opening(): called before the whole list opens, to read it again."""
+        _, tip, placeholder = texts(key)
+        return self.add(key, PickEdit(opening, tip, placeholder))
 
     def box(self, key, lines=3):
         _, tip, placeholder = texts(key)

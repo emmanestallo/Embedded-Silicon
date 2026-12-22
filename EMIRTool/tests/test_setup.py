@@ -31,7 +31,7 @@ class SetupFile(WorkDir):
         ex = Setup.new(self.path("emirtool.json")).extraction
         self.assertEqual(ex.workdir, self.d)
         new = Setup.new(self.path("emirtool.json"))
-        self.assertEqual((ex.verif_dir, new.run.rundir), ("verification", ""))
+        self.assertEqual((ex.verif_dir, ex.lib_dir, new.run.rundir), ("verification", "versic_libs", ""))
         self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file), ("xcalibre", "", "", "{cell}.pwr.spf"))
         self.assertEqual((ex.cdl_file, ex.gds_file, ex.cfg_file),
                          ("./CDLOUT/{cell}.cdl", "./STREAMOUT/{cell}.gds", "emir.cfg"))
@@ -102,6 +102,15 @@ class SetupFile(WorkDir):
         self.assertEqual((back.extraction.cell, back.run.mode), ("c9", "emir"))
         with self.assertRaises(SetupError):
             back.apply({"run.nope": "1"})
+
+    def test_libraries_folder(self):
+        self.ex.lib_dir = "other/libs"
+        path = Setup(self.ex).save(self.path("emirtool.json"))
+        self.assertEqual(json.loads(self.read("emirtool.json"))["extraction"]["lib_dir"], "other/libs")
+        self.assertEqual(Setup.load(path).extraction.lib_dir, "other/libs")
+        for version in (1, 2):                                             # written before 0.5.0
+            self.write("emirtool.json", json.dumps({"version": version, "extraction": {"cell": "c"}}).encode())
+            self.assertEqual(Setup.load(path).extraction.lib_dir, "versic_libs")
 
     def test_section_of_the_removed_step(self):
         """`config` of 0.2.0 to 0.3.4 is dropped, whatever it holds, and named once when the step was selected."""

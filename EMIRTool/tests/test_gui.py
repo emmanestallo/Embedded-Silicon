@@ -263,14 +263,15 @@ class Form(GuiBase):
         for key, widgets in sorted(w.binder.widgets.items()):
             kind = type(widgets[0]).__name__
             kinds[kind] = kinds.get(kind, 0) + 1
-            if kind in ("FieldEdit", "TextBox"):
+            if kind in ("FieldEdit", "PickEdit", "TextBox"):
                 self.type(key, "x_" + key.replace(":", "").replace(".", "_"))
                 got = w.setup.get(key)
                 if key == "workdir":
                     self.assertTrue(os.path.isabs(got), key)
                     got = os.path.basename(got)
                 self.assertEqual(got, "x_" + key.replace(":", "").replace(".", "_"), key)
-        self.assertEqual(kinds, {"FieldEdit": len(want) - 11, "TextBox": 6, "CheckField": 1, "ChoiceField": 1,
+        self.assertEqual(kinds, {"FieldEdit": len(want) - 13, "PickEdit": 2, "TextBox": 6, "CheckField": 1,
+                                 "ChoiceField": 1,
                                  "RadioField": 1, "RowsField": 2})      # the last four: below and in RunTab
         w.jump("run.temp")
         self.field("run.model_syntax").setCurrentIndex(1)
@@ -285,7 +286,7 @@ class Form(GuiBase):
         entries += [(d, "sig." + d.field) for d in V.parameters()]
         for s, key in entries:
             tip = w.binder.widgets[key][0].toolTip()
-            for text in (s.name, s.note, s.source, "unchecked", "Setting: " + key):
+            for text in (s.name, s.note, s.source, "; checked" if s.verified else "unchecked", "Setting: " + key):
                 self.assertIn(text, tip)
         for key, widgets in w.binder.widgets.items():
             self.assertIn("Setting: " + key, widgets[0].toolTip())
@@ -401,7 +402,7 @@ class Form(GuiBase):
             opt = QtWidgets.QStyleOptionFrame()
             edit.initStyleOption(opt)
             inner = edit.style().subElementRect(QtWidgets.QStyle.SubElement.SE_LineEditContents, opt, edit)
-            return (inner.width() - 4) // edit.fontMetrics().horizontalAdvance("0")
+            return (inner.width() - 4 - edit.textMargins().right()) // edit.fontMetrics().horizontalAdvance("0")
         self.assertGreaterEqual(shown("lib"), 18)
         self.assertGreaterEqual(shown("cell"), 18)
         self.assertGreaterEqual(shown("xcalibre"), 40)
@@ -471,14 +472,15 @@ class Form(GuiBase):
         """The three folder fields write their settings; states and previews follow."""
         w = self.flow("cdl")
         states = w.folder_states
-        self.assertEqual([k for k in states], ["workdir", "verif_dir", "run.rundir"])
-        self.assertEqual([s.full_text() for s in states.values()], ["exists"] * 3)
+        self.assertEqual(sorted(states), ["lib_dir", "run.rundir", "verif_dir", "workdir"])
+        def shown():
+            return [states[k].full_text() for k in ("workdir", "verif_dir", "lib_dir", "run.rundir")]
+        self.assertEqual(shown(), ["exists", "exists", "does not exist", "exists"])
         self.type("verif_dir", "verification")
         self.type("run.rundir", "emir_mycell")
         ex, run = w.setup.extraction, w.setup.run
         self.assertEqual((ex.workdir, ex.verif_dir, run.rundir), (self.d, "verification", "emir_mycell"))
-        self.assertEqual([s.full_text() for s in states.values()], [
-            "exists", "does not exist", "not there: made with its first file"])
+        self.assertEqual(shown(), ["exists", "does not exist", "does not exist", "not there: made with its first file"])
         self.assertIn(self.path("emir_mycell"), states["run.rundir"].toolTip())
         self.assertEqual([p.field for p in w.problems], ["verif_dir"])
         self.assertIn("`xcalibre -config` makes it and is run outside EMIRTool", w.problems[0].text)
@@ -502,8 +504,108 @@ class Form(GuiBase):
         self.assertEqual(states["run.rundir"].full_text(), "not named")
         self.assertEqual([p.field for p in w.problems], ["run.rundir"] + [p.field for p in w.problems][1:])
         self.assertEqual(self.field("run.rundir").placeholderText(), "a folder beside the verification folder")
-        self.assertTrue(all(self.field(f).isVisible() for f in ("workdir", "verif_dir", "run.rundir", "lib", "cell")))
+        self.assertTrue(all(self.field(f).isVisible() for f in ("workdir", "verif_dir", "lib_dir", "run.rundir", "lib",
+                                                                "cell")))
         self.assertEqual(json.loads(w.setup.dumps(self.d))["run"]["rundir"], "")
+
+    LIBS = {"mylib": {"mycell": "schematic layout", "bias": "schematic layout", "MyCell_tb": ""}, "lib2": {"inv": ""}}
+
+    def lists(self):
+        """(names, line below) of Library and Cell."""
+        return [(self.field(k).names, self.win.list_states[k].full_text()) for k in ("lib", "cell")]
+
+    def test_lists_of_library_and_cell(self):
+        self.libs(self.LIBS)
+        w = self.ready()
+        cells = (["bias", "mycell", "MyCell_tb"], "3 cells")
+        self.assertEqual(self.lists(), [(["lib2", "mylib"], "2 libraries"), cells])
+        self.assertEqual([i.field for i in w.warnings], ["workdir"])
+        self.type("lib", "lib2")                                          # the cell list follows, the cell stays
+        self.assertEqual(self.lists()[1], (["inv"], "1 cell"))
+        self.assertEqual((w.setup.extraction.lib, w.setup.extraction.cell, self.field("cell").text()),
+                         ("lib2", "mycell", "mycell"))
+        self.assertEqual([i.field for i in w.warnings], ["workdir", "cell"])
+        self.assertEqual(w.problems, [])
+        self.type("lib", "my_new_lib")                                    # not in the list: kept and saved
+        self.assertEqual(self.lists()[1], ([], "library not found"))
+        self.assertEqual((self.saved()["lib"], self.field("lib").text(), w.problems), ("my_new_lib", "my_new_lib", []))
+        self.type("lib_dir", "gone")
+        self.assertEqual(self.lists(), [([], "folder does not exist"), ([], "no libraries folder")])
+        self.assertEqual([i.field for i in w.warnings], ["workdir"])
+        self.type("lib_dir", "")
+        self.assertEqual(self.lists(), [([], "no libraries folder is named")] * 2)
+        self.assertEqual(w.folder_states["lib_dir"].full_text(), "not named: no lists")
+
+    def test_lists_are_read_when_needed(self):
+        """At the start, for another folder and when a list is opened; not for a key or an edit of another field."""
+        from emirtool import libscan
+        self.libs(self.LIBS)
+        with mock.patch.object(libscan, "listing", side_effect=libscan.listing) as read:
+            w = self.ready()
+            self.assertEqual(read.call_count, 2)
+            self.type("res", "12")
+            edit = self.field("cell")
+            w.jump("cell")
+            QtTest.QTest.keyClicks(edit, "my")
+            self.settle()
+            w.refresh()
+            self.assertEqual(read.call_count, 2)
+            os.mkdir(self.path("versic_libs", "new_lib"))
+            w.refresh()
+            self.assertEqual(self.lists()[0][1], "2 libraries")
+            self.field("lib").open_list()
+            self.assertEqual((read.call_count, self.lists()[0]), (3, (["lib2", "mylib", "new_lib"], "3 libraries")))
+            self.field("lib").matches.popup().hide()
+            os.mkdir(self.path("versic_libs", "mylib", "new_cell"))
+            edit.open_list()
+            self.assertEqual((read.call_count, self.lists()[1][1]), (4, "4 cells"))
+            edit.matches.popup().hide()
+            self.type("workdir", os.path.dirname(self.d))
+            self.assertEqual(self.lists()[0], ([], "folder does not exist"))
+
+    def test_drop_down(self):
+        self.libs(self.LIBS)
+        w = self.ready()
+        w.jump("cell")
+        edit, popup = self.field("cell"), self.field("cell").matches.popup()
+
+        def offered():
+            model = popup.model()
+            return [model.index(r, 0).data() for r in range(model.rowCount())] if popup.isVisible() else None
+        key = QtCore.Qt.Key
+        QtTest.QTest.mouseClick(edit, QtCore.Qt.MouseButton.LeftButton, pos=QtCore.QPoint(edit.width() - 8, 8))
+        self.assertEqual((offered(), popup.currentIndex().data()), (["bias", "mycell", "MyCell_tb"], "mycell"))
+        QtTest.QTest.keyClick(popup, key.Key_Down)                        # moving over the list changes nothing
+        self.assertEqual((popup.currentIndex().data(), edit.text()), ("MyCell_tb", "mycell"))
+        QtTest.QTest.keyClick(popup, key.Key_Escape)
+        self.assertEqual((offered(), edit.text(), w.setup.extraction.cell), (None, "mycell", "mycell"))
+        QtTest.QTest.keyClick(edit, key.Key_Down)                         # the key opens it as well
+        QtTest.QTest.keyClick(popup, key.Key_Up)
+        QtTest.QTest.keyClick(popup, key.Key_Return)
+        self.assertEqual((offered(), edit.text(), w.setup.extraction.cell), (None, "bias", "bias"))
+        edit.selectAll()
+        QtTest.QTest.keyClicks(edit, "CELL")                              # contains, in any case
+        self.assertEqual(offered(), ["mycell", "MyCell_tb"])
+        QtTest.QTest.keyClick(popup, key.Key_Underscore)                  # typing goes on while the list is open
+        self.assertEqual((offered(), edit.text(), w.setup.extraction.cell), (["MyCell_tb"], "CELL_", "CELL_"))
+        edit.selectAll()
+        QtTest.QTest.keyClicks(edit, "MYCELL")
+        popup.hide()
+        self.field("lib").setFocus()                                      # left: no entry replaces the text
+        APP.processEvents()
+        self.assertEqual((edit.text(), w.setup.extraction.cell), ("MYCELL", "MYCELL"))
+        name = "a_cell_with_a_name_of_more_than_forty_letters"               # wider than the field: not cut
+        self.libs({"mylib": {name: ""}})
+        edit.open_list()
+        self.assertGreater(popup.fontMetrics().horizontalAdvance(name), edit.width())
+        self.assertGreaterEqual(popup.viewport().width(), popup.fontMetrics().horizontalAdvance(name) + 6)
+        popup.hide()
+        w.jump("cell")
+        QtTest.QTest.keyClicks(edit, "nothing")
+        self.assertIsNone(offered())
+        QtTest.QTest.keyClick(edit, key.Key_Down)
+        popup.clicked.emit(popup.model().index(0, 0))                     # a click, as Qt reports it
+        self.assertEqual((edit.text(), w.setup.extraction.cell), (name, name))
 
     def test_existing_setup_and_overrides(self):
         self.ex.corner = "slow"

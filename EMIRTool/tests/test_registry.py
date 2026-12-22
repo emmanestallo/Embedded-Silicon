@@ -39,14 +39,19 @@ class Registry(unittest.TestCase):
         X.cfg_defaults()[0][1] = "changed"
         self.assertEqual(X.cfg_defaults()[0], ["NUM_CORES", "16"])        # a new list each time
 
-    def test_everything_is_unchecked_and_listed(self):
+    def test_everything_unchecked_is_listed(self):
         report = X.unchecked_report()
         known = X.SWITCHES + X.CFG_KEYS
+        checked = [e for e in known if e.verified]
+        self.assertEqual([(e.step, e.name, e.default, e.source) for e in checked], [
+            ("cdl", "-s", "./CDLOUT/{cell}.cdl", "engineer's statement, 2026-12-23"),
+            ("gds", "-l", "./STREAMOUT/{cell}.gds", "engineer's statement, 2026-12-23")])
         for e in known:
-            self.assertFalse(e.verified)
-            self.assertEqual(e.source, "engineer's flow description, 2026-12-22")
+            self.assertEqual(e.source == "engineer's flow description, 2026-12-22", not e.verified)
         listed = [line.split()[0] for line in report if X.SOURCE in line]
-        self.assertEqual(listed, [e.name for e in known])
+        self.assertEqual(listed, [e.name for e in known if not e.verified])
+        self.assertIn("Unchecked: %d of %d switches" % (len(X.SWITCHES) - 2, len(X.SWITCHES)), report[0])
+        self.assertFalse([line for line in report if "confirmed by the engineer" in line or X.CONFIRMED in line])
 
     def test_readme_tables(self):
         """The tables of the README name every switch with its field label and default, and every key."""
@@ -124,6 +129,16 @@ class Registry(unittest.TestCase):
         self.assertEqual([line for _, line in sorted(found)][0].split("  ")[0], 'REMOVED_STEP = "config"')
         self.assertIn("`xcalibre -config` makes it and is run outside EMIRTool", X.NO_VERIF)
         self.assertEqual([t for t in X.unchecked_report() if "echnology" in t or "-config" in t], [])
+
+    def test_name_of_the_libraries_folder(self):
+        """The default is the only place of the code that names it."""
+        found = []
+        for d, _, names in os.walk(os.path.join(ROOT, "emirtool")):
+            for path in (os.path.join(d, n) for n in names if n.endswith(".py")):
+                with open(path, encoding="utf-8") as fh:
+                    found += [line.strip() for line in fh if Extraction().lib_dir in line]
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith('lib_dir: str = "versic_libs"'), found)
 
     def test_names_are_spelled_only_in_the_registry(self):
         exact = set(e.name for e in X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES

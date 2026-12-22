@@ -2,8 +2,9 @@
 xcalibre.py -- registry of the extraction wrapper `xcalibre`: every switch and every emir.cfg key.
 
 Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known). Everything in this file comes from the
-engineer's description of the flow and is UNCHECKED: the meaning and unit of a switch, its allowed values, whether
-it may be omitted, the exit code on failure, the console messages and the name of the file the LPE step writes.
+engineer's description of the flow and is UNCHECKED unless its entry says `verified`: the meaning and unit of a switch,
+its allowed values, whether it may be omitted, the exit code on failure, the console messages and the name of the file
+the LPE step writes.
 
 This is the only place where a switch or a cfg key is spelled. The command generator, the validation, the help
 texts, the --unchecked report and the GUI forms are derived from it.
@@ -26,6 +27,7 @@ DEFAULT_COMMAND = "xcalibre"
 NO_VERIF = ("the verification folder %s does not exist: `xcalibre -config` makes it and is run outside EMIRTool; or "
             "correct Work area or Verification folder")
 SOURCE = "engineer's flow description, 2026-12-22"
+CONFIRMED = "engineer's statement, 2026-12-23"
 
 
 @dataclass(frozen=True)
@@ -69,15 +71,15 @@ SWITCHES = (
     Switch("-lib", "cdl", note="library name", **_LIB),
     Switch("-cell", "cdl", note="cell name", **_CELL),
     Switch("-view", "cdl", "schematic_view", "name", "schematic", label="Schematic view", note="view to netlist"),
-    Switch("-s", "cdl", role="output", note="CDL netlist written by this step", **_CDL),
+    Switch("-s", "cdl", role="output", verified=True, source=CONFIRMED,
+           note="CDL netlist written by this step, into CDLOUT", **_CDL),
     # ---- GDS stream
     Switch("-gds", "gds", note="selects the GDS export"),
     Switch("-lib", "gds", note="library name", **_LIB),
     Switch("-cell", "gds", note="cell name", **_CELL),
     Switch("-view", "gds", "layout_view", "name", "layout", label="Layout view", note="view to stream out"),
-    Switch("-l", "gds", role="output",
-           note="GDS file written by this step; the description writes it to ./CDLOUT but reads it from ./STREAMOUT "
-                "in the LPE run: one field feeds both, to be confirmed by the engineer", **_GDS),
+    Switch("-l", "gds", role="output", verified=True, source=CONFIRMED,
+           note="GDS file written by this step, into STREAMOUT", **_GDS),
     # ---- parasitic extraction
     Switch("-lpe", "lpe", note="selects the parasitic extraction"),
     Switch("-cell", "lpe", note="cell name", **_CELL),

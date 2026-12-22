@@ -4,6 +4,8 @@ mainwindow.py -- the window: header, design block, the tabs Preprocessing and Ru
 The window holds one Setup object (self.setup), the single source of truth: forms.Binder and the tabs edit it and call
 changed(), which saves it (debounced 500 ms, atomic) and refreshes the window (debounced 150 ms, because validation and
 previews look at files). Badge, red fields and Run button follow the problems of the current tab only.
+The lists of Library and Cell are read (libscan.py) when their folder changes and when they are opened, in the GUI
+thread: one list of 5000 folders takes about 10 ms on a local disk.
 Nothing here composes a command, a file text or a verdict: they come from prep.py and xarun.py. The jobs run in
 runner.JobRunner, one chain at a time, whose event queue a QTimer polls; every other action is short and runs in the
 GUI thread.
@@ -17,6 +19,7 @@ import weakref
 
 from .. import core
 from .. import extract as E
+from .. import libscan as S
 from .. import prep as P
 from .. import runner as runner_mod
 from .. import xa as XA
@@ -38,12 +41,14 @@ AUTOSAVE_MS = 500
 REFRESH_MS = 150
 POLL_MS = 100
 TITLES = {"prep": "Preprocessing", "run": "Run"}
-DESIGN = ("workdir", "verif_dir", "run.rundir", "lib", "cell")
+# design fields in the order of the Tab key -> (row, column of the label, columns of the field)
+DESIGN = {"workdir": (0, 0, 3), "lib_dir": (0, 4, 3), "verif_dir": (2, 0, 1), "run.rundir": (2, 2, 1), "lib": (2, 4, 1),
+          "cell": (2, 6, 1)}
 EVENTS_PER_POLL = 5000                    # a chatty command must not freeze the window
 
 
 def _count(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+    return "%d %s" % (n, word if n == 1 else word[:-1] + "ies" if word.endswith("y") else word + "s")
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -147,19 +152,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self._theme_text()
 
     def _design_block(self):
-        """The work area on the first row, its folders and the design on the second; below each folder its state."""
+        """Work area and libraries folder on the first row, the other folders and the design on the second; below each
+        folder its state, below library and cell the size of their list."""
         grid = QtWidgets.QGridLayout()
         grid.setContentsMargins(8, 0, 8, 2)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(1)
-        self.folder_states = {}
-        for k, key in enumerate(DESIGN):
+        self.folder_states, self.list_states = {}, {}
+        self._read = {}                   # list -> where it was read: read again when that changes
+        readers = {"lib": self.read_libraries, "cell": self.read_cells}
+        for key, (row, col, span) in DESIGN.items():
             label, tip, _ = texts(key)
             lab = QtWidgets.QLabel(label)
             lab.setToolTip(tip)
-            edit = self.binder.line(key)
+            edit = self.binder.pick(key, readers[key]) if key in readers else self.binder.line(key)
             lab.setBuddy(edit)
-            row, col = (0, 0) if key == "workdir" else (2, 2 * (k - 1))
             grid.addWidget(lab, row, col)
             if key == "workdir":
                 cell = QtWidgets.QHBoxLayout()
@@ -168,16 +175,40 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.browse_btn = tool_button(
                     "Browse…", lambda: self.binder.browse("workdir", "Work area", True), "Choose the work area", True)
                 cell.addWidget(self.browse_btn)
-                grid.addLayout(cell, row, 1, 1, 7)
+                grid.addLayout(cell, row, col + 1, 1, span)
             else:
-                grid.addWidget(edit, row, col + 1)
-            if key not in ("lib", "cell"):
-                state = self.folder_states[key] = ElidedLabel()
-                state.setObjectName("hint")
-                grid.addWidget(state, row + 1, col + 1)
-        for col, stretch in ((1, 3), (3, 3), (5, 2), (7, 2)):
-            grid.setColumnStretch(col, stretch)
+                grid.addWidget(edit, row, col + 1, 1, span)
+            state = (self.list_states if key in readers else self.folder_states)[key] = ElidedLabel()
+            state.setObjectName("hint")
+            grid.addWidget(state, row + 1, col + 1, 1, span)
+        for col in (1, 3, 5, 7):
+            grid.setColumnStretch(col, 1)
         return grid
+
+    def read_libraries(self):
+        """Scan the libraries folder into the list of Library."""
+        self._show_list("lib", S.libraries(self.setup.extraction), "library")
+
+    def read_cells(self):
+        """Scan the library into the list of Cell."""
+        self._show_list("cell", S.cells(self.setup.extraction), "cell")
+
+    def _show_list(self, key, found, word):
+        for w in self.binder.widgets[key]:
+            w.set_names(found.names)
+        text = found.why or _count(len(found.names), word)
+        self.list_states[key].set_full_text(text)
+        self.list_states[key].setToolTip("\n".join(t for t in (found.path, text) if t))
+
+    def _update_lists(self):
+        """Read a list again when its folder is another one, or has appeared or gone; not for any other edit."""
+        ex = self.setup.extraction
+        top = S.folder(ex)
+        for key, where, read in (("lib", (top, os.path.isdir(top)), self.read_libraries),
+                                 ("cell", (top, os.path.isdir(top), ex.lib, S.library(ex)), self.read_cells)):
+            if self._read.get(key) != where:
+                self._read[key] = where
+                read()
 
     def current(self):
         """The tab on screen: 'prep' or 'run'."""
@@ -331,6 +362,7 @@ class MainWindow(QtWidgets.QMainWindow):
             by_field.setdefault(i.field, []).append(i.text)
         by_field = dict((f, "\n".join(t)) for f, t in by_field.items())
         self.binder.mark(by_field)
+        self._update_lists()
         for field, path, state in P.folders(self.setup):
             self.folder_states[field].set_full_text(state)
             self.folder_states[field].setToolTip("\n".join(t for t in (path, state) if t))

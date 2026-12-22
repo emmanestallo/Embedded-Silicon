@@ -34,6 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
+from emirtool.setup import Extraction  # noqa: E402  (no Qt)
+
 NAMES = ("prep_extraction", "prep_signals", "run_setup", "run_result")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
@@ -64,6 +66,9 @@ def make_demo_dir():
     top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_"))
     for name in ("bin", "work/emir_mycell", "work/verification/CDLOUT", "work/verification/STREAMOUT"):
         os.makedirs(os.path.join(top, name))
+    for name in ("mylib/mycell", "mylib/mycell_tb", "mylib/bias", "mylib/buffer", "otherlib/inv"):
+        for view in ("schematic", "layout", "symbol"):
+            os.makedirs(os.path.join(top, "work", Extraction().lib_dir, name, view))
     for command, stub in (("xcalibre", "fake_xcalibre.py"), ("vcd2vec", "fake_vcd2vec.py"), ("xa", "fake_xa.py")):
         script = os.path.join(top, "bin", command)
         with open(script, "w", encoding="utf-8") as fh:

@@ -9,6 +9,7 @@ import unittest
 from common import FAKE_CMD, GOLDEN, OUT_FOLDERS, ROOT, FlowDir, WorkDir, alive, wait_for
 
 from emirtool import __version__
+from emirtool import libscan as S
 from emirtool import vcd2vec as V
 from emirtool import xa as XA
 from emirtool import xcalibre as X
@@ -37,20 +38,22 @@ class Cli(WorkDir):
         self.install()
         rc, out, _ = self.emir("--print", *NAMES)
         self.assertEqual(rc, 0)
-        self.assertIn("cdl: xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl", out)
-        self.assertEqual([x[:4] for x in out if ": xcalibre " in x], ["cdl:", "gds:", "lpe:"])
+        self.assertIn("cdl (in %s): xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl"
+                      % self.d, out)
+        self.assertEqual([x[:4] for x in out if ": xcalibre " in x], ["cdl ", "gds ", "lpe "])
         with open(GOLDEN) as fh:
             self.assertEqual(out[-16:], fh.read().splitlines())
         self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS + ("bin",)))
         rc, out, _ = self.emir("--print", "--steps", "gds")
         self.assertEqual(rc, 1)
         self.assertIn("problem: cell is empty", out)
-        self.assertEqual([x[:4] for x in out if ": xcalibre " in x], ["gds:"])
+        self.assertEqual([x[:4] for x in out if ": xcalibre " in x], ["gds "])
 
     def test_unchecked_and_version(self):
         rc, out, _ = self.emir("--unchecked")
         self.assertEqual((rc, out), (0, X.unchecked_report() + [""]
-                                     + V.unchecked_report() + [""] + XA.unchecked_report()))
+                                     + V.unchecked_report() + [""] + XA.unchecked_report() + [""]
+                                     + S.unchecked_report()))
         self.assertEqual(self.emir("--version")[:2], (0, ["EMIRTool %s" % __version__]))
 
     def test_usage_errors(self):
@@ -58,6 +61,33 @@ class Cli(WorkDir):
                      ["--print", "--force"], ["--write-cfg", "--steps", "cdl"], ["none.json", "--print"], ["--nope"]):
             self.assertEqual(self.emir(*args)[0], 2, args)
         self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS))
+
+    def test_libs_and_cells(self):
+        folder = self.libs({"lib10": {}, "lib2": {}, "mylib": {"mycell": "schematic layout", "my#2dcell": "symbol",
+                                                               "empty": ""}})
+        rc, out, err = self.emir("--libs")
+        self.assertEqual((rc, out[:-1]), (0, ["lib2", "lib10", "mylib"]))
+        self.assertRegex(out[-1], "^3 libraries, folder %s, read in [0-9]+ ms$" % folder)
+        self.assertIn("note: no setup file", err)                          # not among the names
+        rc, out, _ = self.emir("--cells", "mylib")
+        self.assertEqual((rc, out[:-1]), (0, ["empty\t(no views)", "my-cell\tsymbol", "mycell\tlayout schematic"]))
+        self.assertRegex(out[-1], "^3 cells in library mylib, folder %s/mylib, read in [0-9]+ ms$" % folder)
+        rc, out, _ = self.emir("--cells", "lib2")
+        self.assertEqual((rc, len(out), out[-1][:23]), (0, 1, "0 cells in library lib2"))
+        self.assertFalse(os.path.exists(self.path("emirtool.json")))
+        for args, text in ((["--cells", "none"], "library 'none': library not found (%s)" % folder),
+                           (["--cells", ""], "library '': no library is entered"),
+                           (["--libs", "--lib-dir", "gone"], "folder does not exist (%s)" % self.path("gone")),
+                           (["--cells", "mylib", "--lib-dir", "gone"],
+                            "library 'mylib': no libraries folder (%s)" % self.path("gone")),
+                           (["--libs", "--lib-dir", ""], "no libraries folder is named")):
+            rc, out, err = self.emir(*args)
+            self.assertEqual((rc, out), (1, []), args)
+            self.assertIn("error: " + text, err)
+        os.rename(folder, self.path("elsewhere"))
+        self.assertEqual(self.emir("--libs", "--lib-dir", "elsewhere")[1][:-1], ["lib2", "lib10", "mylib"])
+        self.assertEqual(self.emir("--libs", "--lib-dir", self.path("elsewhere"))[0], 0)
+        self.assertEqual(self.emir("--libs", "--print")[0], 2)
 
     def test_corrupt_setup(self):
         self.write("emirtool.json", b"{")

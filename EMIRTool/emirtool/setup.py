@@ -8,8 +8,9 @@ kept and written back. The section of a removed step (REMOVED_STEP) is dropped, 
 was selected. Saving is atomic (temporary file + rename).
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
-lies under its directory. extraction.verif_dir (the extraction commands) and run.rundir (the EMIR folder) are kept as
-typed and seen from the work area. A file of version 1 had one work directory for everything: see Setup._upgrade.
+lies under its directory. extraction.verif_dir (the extraction commands), extraction.lib_dir (the libraries that are
+listed) and run.rundir (the EMIR folder) are kept as typed and seen from the work area. A file of version 1 had one work
+directory for everything: see Setup._upgrade.
 
 Every value is text exactly as typed, because it goes to the command line as typed (`10e-15` stays `10e-15`).
 """
@@ -118,6 +119,7 @@ class Extraction:
     """Fields of the extraction stage. Texts as typed; file fields may hold {cell} and {lib}."""
     workdir: str = field(default_factory=os.getcwd)       # the work area; absolute in memory
     verif_dir: str = "verification"                       # cdl, gds, lpe start here; seen from the work area
+    lib_dir: str = "versic_libs"                          # libraries for the lists (libscan.py); '' = no scan
     xcalibre: str = X.DEFAULT_COMMAND                     # command line (shlex): name, full path or wrapper
     lib: str = X.field_default("lib")
     cell: str = X.field_default("cell")

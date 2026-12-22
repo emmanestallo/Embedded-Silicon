@@ -160,6 +160,39 @@ class Flow(Area):
             self.assertIn("work area: %s (exists)" % self.area, out)
 
 
+class Defaults(WorkDir):
+    """The engineer's case of 2026-12-23: the tool is started inside the work area, no folder option, defaults only."""
+
+    def test_files_of_the_extraction(self):
+        self.install()
+        os.environ["FAKE_XCALIBRE_LPE_OUT"] = "mycell.pwr.spf"
+        area, verif = self.path("area"), self.path("area", "verification")
+        for name in OUT_FOLDERS:
+            os.makedirs(os.path.join(verif, name))
+
+        def emir_py(*args):
+            p = subprocess.run(EMIR + list(args), cwd=area, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True, timeout=60)
+            self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
+            return p.stdout.splitlines()
+        names = ["--lib", "mylib", "--cell", "mycell"]
+        out = emir_py("--print", *names)
+        for step in ("cdl", "gds", "lpe"):
+            start = "%s (in %s): xcalibre -%s " % (step, verif, step)
+            self.assertEqual(len([x for x in out if x.startswith(start)]), 1, out)
+        self.assertEqual(os.listdir(area), ["verification"])               # --print writes nothing
+        Setup(Extraction(workdir=area, lib="mylib", cell="mycell")).save(os.path.join(area, "emirtool.json"))
+        for args in (names, []):                                           # with and without the setup file's names
+            self.assertEqual(emir_py("--prep", *args)[-1], "PREP PASS: 3 of 3 steps ok")
+        self.assertEqual([(c["step"], c["cwd"]) for c in self.trace()],
+                         [(step, verif) for step in ("cdl", "gds", "lpe")] * 2)
+        self.assertEqual(sorted(os.listdir(area)), ["emirtool.json", "emirtool_runs", "verification"])
+        self.assertEqual(sorted(os.path.relpath(os.path.join(d, n), area) for d, _, found in os.walk(verif)
+                                for n in found),
+                         ["verification/CDLOUT/mycell.cdl", "verification/STREAMOUT/mycell.gds",
+                          "verification/emir.cfg", "verification/mycell.pwr.spf"])
+
+
 class Rules(Area):
     def test_verification_folder(self):
         os.rename(self.verif, self.verif + ".away")

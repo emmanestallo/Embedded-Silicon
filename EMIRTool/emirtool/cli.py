@@ -12,12 +12,14 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
                                          XA command file; write nothing
   emir.py [SETUP] --run [--force]        the XA run, ends with RUN PASS | FAIL | UNVERIFIED
   emir.py --scopes VCD                   print the scope paths of a VCD file and their types
+  emir.py [SETUP] --libs                 print the libraries of the libraries folder and their number (libscan.py)
+  emir.py [SETUP] --cells LIB            print the cells of a library with their views, and their number
   emir.py --unchecked                    list every switch, command and key that is not confirmed
   emir.py --qt-report                    why Qt starts or does not start on this machine (gui/qtreport.py)
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
-Overrides for all modes: --workarea (or --workdir) --verif-dir --rundir --lib --cell --xcalibre --spf --mode (saved
-only by an edit in the GUI). --workarea is seen from the current directory, --verif-dir and --rundir from the work area.
+Overrides for all modes: --workarea (or --workdir) --verif-dir --lib-dir --rundir --lib --cell --xcalibre --spf --mode
+(saved only by an edit in the GUI). --workarea is seen from the current directory, the other folders from the work area.
 SETUP is by default emirtool.json in the current directory; without that file the registry defaults are used.
 
 --write-cfg and --prep store the hash of the cfg file they wrote in the setup file (nothing else changes in it),
@@ -29,8 +31,10 @@ import argparse
 import os
 import signal
 import sys
+import time
 
 from . import __version__, internal
+from . import libscan as S
 from . import prep as P
 from . import vcd2vec as V
 from . import xa as XA
@@ -41,8 +45,8 @@ from .setup import REMOVED_STEP, REMOVED_TEXT
 __all__ = ["main", "build_parser"]
 
 # option dest -> setup field
-_OVERRIDES = {"workdir": "workdir", "verif_dir": "verif_dir", "lib": "lib", "cell": "cell",
-              "xcalibre": "xcalibre", "spf": "spf_file", "rundir": "run.rundir", "mode": "run.mode"}
+_OVERRIDES = {"workdir": "workdir", "verif_dir": "verif_dir", "lib_dir": "lib_dir", "lib": "lib",
+              "cell": "cell", "xcalibre": "xcalibre", "spf": "spf_file", "rundir": "run.rundir", "mode": "run.mode"}
 
 
 def _steps(text):
@@ -73,6 +77,8 @@ def build_parser():
                       help="run the selected preprocessing steps without the GUI")
     mode.add_argument("--run", action="store_true", help="start the XA run without the GUI")
     mode.add_argument("--scopes", metavar="VCD", help="print the scope paths of a VCD file")
+    mode.add_argument("--libs", action="store_true", help="print the libraries of the libraries folder")
+    mode.add_argument("--cells", metavar="LIB", help="print the cells of a library and the names of their views")
     mode.add_argument("--unchecked", action="store_true", help="list what is not confirmed about the tools")
     mode.add_argument("--qt-report", action="store_true",
                       help="print why the window opens or does not open on this machine; needs no display")
@@ -88,6 +94,8 @@ def build_parser():
                    help="work area: holds the verification folder and the EMIR folder")
     o.add_argument("--verif-dir", metavar="DIR",
                    help="folder the extraction commands are started in, seen from the work area; must exist")
+    o.add_argument("--lib-dir", metavar="DIR",
+                   help="folder whose libraries and cells are listed, seen from the work area; empty: no lists")
     o.add_argument("--lib", metavar="NAME", help="library")
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
@@ -106,8 +114,9 @@ def _overrides(args):
     return out
 
 
-def _load(args):
-    """(setup, cfg path of the setup before the overrides or None); raises SetupError."""
+def _load(args, notes=None):
+    """(setup, cfg path of the setup before the overrides or None); raises SetupError. notes: stream of the notes,
+    default sys.stdout."""
     from .extract import ExtractError, cfg_path
     from .setup import Setup, default_setup_path
     path = os.path.abspath(args.setup) if args.setup else default_setup_path()
@@ -115,13 +124,13 @@ def _load(args):
     if os.path.lexists(path):
         setup = Setup.load(path)
         for line in setup.notes:
-            print("note: %s" % line)
+            print("note: %s" % line, file=notes)
         try:
             own = cfg_path(setup.extraction)
         except ExtractError:
             pass                                      # reported by the validation
     else:
-        print("note: no setup file %s: using the defaults" % path)
+        print("note: no setup file %s: using the defaults" % path, file=notes)
         setup = Setup.new(path)
     setup.apply(_overrides(args))
     return setup, own
@@ -152,7 +161,7 @@ def _write_cfg(setup, own, force):
 
 
 def _print_folders(setup):
-    for title, (_, path, state) in zip(("work area", "verification folder", "EMIR folder"), P.folders(setup)):
+    for title, (_, path, state) in zip(P.FOLDER_TITLES, P.folders(setup)):
         print("%s: %s" % (title, "%s (%s)" % (path, state) if path else state))
 
 
@@ -166,7 +175,7 @@ def _cmd_print(args, setup):
             if step == "sig":
                 for line in P.ciw_lines(setup):
                     print("sig: type in the Virtuoso CIW: %s" % line)
-            print("%s: %s" % (step, command_line(P.step_command(setup, step))))
+            print("%s (in %s): %s" % (step, P.step_dir(setup, step), command_line(P.step_command(setup, step))))
         except FlowError as e:
             print("%s: no command (%s)" % (step, e))
     for item in P.file_texts(setup, args.steps):
@@ -314,6 +323,26 @@ def _cmd_scopes(path):
     return 0
 
 
+def _cmd_list(args, setup):
+    """--libs and --cells: names on stdout, one per line, then the number, the folder and the time of reading it."""
+    if args.cells is not None:
+        setup.apply({"lib": args.cells})
+    t0 = time.perf_counter()
+    found = S.libraries(setup.extraction) if args.libs else S.cells(setup.extraction)
+    ms = (time.perf_counter() - t0) * 1e3
+    if found.why:
+        path = S.folder(setup.extraction)
+        print("error: %s%s%s" % ("" if args.libs else "library %r: " % args.cells, found.why,
+                                 " (%s)" % path if path else ""), file=sys.stderr)
+        return 1
+    for name in found.names:
+        print(name if args.libs else "%s\t%s" % (name, " ".join(S.listing(found.paths[name]).names) or "(no views)"))
+    what = "librar%s" % ("y" if len(found.names) == 1 else "ies") if args.libs else \
+        "cell%s in library %s" % ("" if len(found.names) == 1 else "s", args.cells)
+    print("%d %s, folder %s, read in %.0f ms" % (len(found.names), what, found.path, ms))
+    return 0
+
+
 def _cmd_gui(args):
     from .gui.app import main as gui_main             # imports Qt only when it is called
     from .setup import default_setup_path
@@ -386,23 +415,27 @@ def _main(argv):
     if args.steps and not (args.prep or args.show):
         parser.error("--steps applies to --prep and --print")
     if args.unchecked:
-        for line in X.unchecked_report() + [""] + V.unchecked_report() + [""] + XA.unchecked_report():
+        for line in (X.unchecked_report() + [""] + V.unchecked_report() + [""] + XA.unchecked_report() + [""]
+                     + S.unchecked_report()):
             print(line)
         return 0
     if args.qt_report:
         return qtreport.report()
     if args.scopes is not None:
         return _cmd_scopes(args.scopes)
-    if not (args.show or args.write_cfg or args.prep or args.print_run or args.run):
+    listing = args.libs or args.cells is not None
+    if not (args.show or args.write_cfg or args.prep or args.print_run or args.run or listing):
         return _cmd_gui(args)
     if args.setup and not os.path.isfile(args.setup):
         parser.error("setup file not found: %s" % os.path.abspath(args.setup))
     from .setup import SetupError
     try:
-        setup, own = _load(args)
+        setup, own = _load(args, sys.stderr if listing else None)
     except SetupError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
+    if listing:
+        return _cmd_list(args, setup)
     if args.show:
         return _cmd_print(args, setup)
     if args.write_cfg:

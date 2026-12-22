@@ -21,6 +21,7 @@ from collections import OrderedDict, namedtuple
 from . import core
 from . import deck as D
 from . import extract as E
+from . import libscan as S
 from . import internal, signals, subckt
 from . import vcd2vec as V
 from . import xcalibre as X
@@ -77,7 +78,7 @@ def supply_nets(setup):
 def base(setup, field):
     """The folder a file field (named as Issue.field) is seen from, absolute; FlowError when it has no name."""
     section = field.rpartition(".")[0]
-    if field in ("verif_dir", "run.rundir"):
+    if field in ("verif_dir", "lib_dir", "run.rundir"):
         return os.path.abspath(setup.extraction.workdir)
     return E.verif_dir(setup.extraction) if section in ("", "extraction") else D.rundir(setup)
 
@@ -89,17 +90,21 @@ def step_dir(setup, step):
     return D.rundir(setup) if step == V.STEP else os.path.abspath(setup.extraction.workdir)
 
 
+FOLDER_TITLES = ("work area", "verification folder", "libraries folder", "EMIR folder")
+
+
 def folders(setup):
-    """[(field, path, state), ...] of the three folders for display."""
+    """[(field, path, state), ...] of the folders for display, in the order of FOLDER_TITLES."""
     out = []
     for field, get, absent in (
             ("workdir", lambda: setup.extraction.workdir, "does not exist"),
             ("verif_dir", lambda: E.verif_dir(setup.extraction), "does not exist"),
+            ("lib_dir", lambda: S.folder(setup.extraction), "does not exist"),
             ("run.rundir", lambda: D.rundir(setup), "not there: made with its first file")):
         try:
             path = get()
-            out.append((field, path, "exists" if os.path.isdir(path) else
-                        "not a folder" if os.path.lexists(path) else absent))
+            out.append((field, path, "exists" if os.path.isdir(path) else "not a folder" if os.path.lexists(path) else
+                        absent if path or field == "workdir" else "not named: no lists"))
         except FlowError:
             out.append((field, "", "not named"))
     return out
@@ -340,6 +345,7 @@ def validate(setup, steps=None):
             _check_file(setup, "sig", "sig_file", problems, warnings, " and step sig is not selected")
         _check_file(setup, "vec", "vec_file", problems, warnings)
         core.check_words("vec.extra_args", setup.vec.extra_args, "extra arguments of step vec", problems, warnings)
+    S.check_selection(ex, steps, warnings)
     _check_new_folders(setup, steps, problems)
     _check_same_file(setup, steps, problems)
     if not problems:

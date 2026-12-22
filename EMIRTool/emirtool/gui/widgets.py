@@ -1,7 +1,7 @@
 """
 widgets.py -- small Qt building blocks (no setup, command or cfg logic here).
 
-FieldEdit, TextBox, CheckField, ChoiceField, RadioField, RowsField
+FieldEdit, PickEdit, TextBox, CheckField, ChoiceField, RadioField, RowsField
                editors of one setup field, all with edited(value), set_value(value) and set_problem(text): the
                property error=true turns them red, the tooltip explains why
 EditTable      table whose open cell editor can be taken over
@@ -20,8 +20,8 @@ LOG_MAX_LINES = 5000
 ROW_HEIGHT = 22
 
 __all__ = ["exec_", "flag", "shortcut", "hint", "button", "tool_button", "scroll_page", "make_table", "text_item",
-           "set_problem", "FieldEdit", "TextBox", "CheckField", "ChoiceField", "RadioField", "EditTable", "RowsField",
-           "FileState", "Section", "ElidedLabel", "Preview", "LogView", "TextDialog", "LOG_MAX_LINES",
+           "set_problem", "FieldEdit", "PickEdit", "TextBox", "CheckField", "ChoiceField", "RadioField", "EditTable",
+           "RowsField", "FileState", "Section", "ElidedLabel", "Preview", "LogView", "TextDialog", "LOG_MAX_LINES",
            "ROW_HEIGHT"]
 
 
@@ -152,6 +152,99 @@ class FieldEdit(QtWidgets.QLineEdit):
         set_problem(self, text, "\n\n".join(t for t in (self.text() if wide else "", self.tip) if t))
 
 
+def draw_arrow(w):
+    """The arrow of a drop-down at the right end of a widget, in the colour of its text."""
+    p = QtGui.QPainter(w)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    p.setPen(QtGui.QPen(w.palette().color(QtGui.QPalette.ColorRole.Text), 1.4))
+    x, y = w.width() - 13, w.height() / 2.0
+    p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 4, y - 2), QtCore.QPointF(x, y + 2),
+                                    QtCore.QPointF(x + 4, y - 2)]))
+    p.end()
+
+
+class PickEdit(FieldEdit):
+    """Editable drop-down: a line edit with a list of names. Typing shows the names that contain the text (any case);
+    the arrow, or the key Down, shows all of them. Any text is accepted. An editable QComboBox is not used: when it is
+    left, it replaces the text by an entry that differs from it in case only."""
+    ARROW = 18                                      # width of the arrow at the right end
+
+    def __init__(self, opening=lambda: None, tip="", placeholder="", parent=None):
+        super(PickEdit, self).__init__(tip, placeholder, parent)
+        self.opening = opening
+        self.setTextMargins(0, 0, self.ARROW - 4, 0)
+        self.setMouseTracking(True)
+        self.names = []
+        self.model = QtCore.QStringListModel(self)
+        self.matches = QtWidgets.QCompleter(self.model, self)     # not setCompleter: that would put a name into the
+        self.matches.setWidget(self)                              # field while the user only moves over the list
+        self.matches.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.matches.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.matches.setMaxVisibleItems(16)
+        self.matches.popup().setUniformItemSizes(True)
+        self.matches.activated[str].connect(self._picked)
+        self.textEdited.connect(self._filter)
+
+    def set_names(self, names):
+        names = list(names)
+        if names != self.names:
+            self.names = names
+            self.model.setStringList(names)
+
+    def _show(self, prefix):
+        """Open the list with the names that contain prefix; wide enough for the longest name."""
+        popup = self.matches.popup()
+        self.matches.setCompletionPrefix(prefix)
+        if not self.matches.completionCount():
+            popup.hide()
+            return
+        widest = popup.fontMetrics().horizontalAdvance(max(self.names, key=len)) + 34
+        self.matches.complete(QtCore.QRect(0, 0, max(self.width(), min(widest, 600)), self.height()))
+
+    def _filter(self, text):
+        if text and [n for n in self.names if text.lower() in n.lower()] != [text]:
+            self._show(text)
+        else:
+            self.matches.popup().hide()
+
+    def open_list(self):
+        """The whole list, read again, at the name that is entered."""
+        self.opening()
+        self.setFocus()
+        self._show("")
+        if self.text() in self.names:
+            popup = self.matches.popup()
+            popup.setCurrentIndex(self.matches.completionModel().index(self.names.index(self.text()), 0))
+            popup.scrollTo(popup.currentIndex())
+
+    def _picked(self, name):
+        self.setText(name)
+        self.edited.emit(name)
+
+    def _on_arrow(self, ev):
+        return ev.pos().x() >= self.width() - self.ARROW
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton and self._on_arrow(ev):
+            self.open_list()
+        else:
+            super(PickEdit, self).mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        self.setCursor(Qt.CursorShape.ArrowCursor if self._on_arrow(ev) else Qt.CursorShape.IBeamCursor)
+        super(PickEdit, self).mouseMoveEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if ev.key() == Qt.Key.Key_Down and not self.matches.popup().isVisible():
+            self.open_list()
+        else:
+            super(PickEdit, self).keyPressEvent(ev)
+
+    def paintEvent(self, ev):
+        super(PickEdit, self).paintEvent(ev)
+        draw_arrow(self)
+
+
 class TextBox(QtWidgets.QPlainTextEdit):
     """Small multi-line edit of `lines` lines."""
     edited = Signal(object)
@@ -213,13 +306,7 @@ class ChoiceField(QtWidgets.QComboBox):
     def paintEvent(self, ev):
         """The style sheet removes the arrow of the style: draw one, in the colour of the text."""
         super(ChoiceField, self).paintEvent(ev)
-        p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        p.setPen(QtGui.QPen(self.palette().color(QtGui.QPalette.ColorRole.Text), 1.4))
-        x, y = self.width() - 13, self.height() / 2.0
-        p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 4, y - 2), QtCore.QPointF(x, y + 2),
-                                        QtCore.QPointF(x + 4, y - 2)]))
-        p.end()
+        draw_arrow(self)
 
     def set_value(self, text):
         if self.findText(text) < 0:                    # a hand-edited setup: shown, and reported as a problem

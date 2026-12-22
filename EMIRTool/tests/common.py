@@ -81,6 +81,15 @@ class WorkDir(unittest.TestCase):
         os.environ["PATH"] = os.path.dirname(path) + os.pathsep + os.environ.get("PATH", "")
         return path
 
+    def libs(self, tree, top="versic_libs"):
+        """Synthetic libraries folder in the work area: {library: {cell: "view view"}}; returns its path."""
+        for lib, cells in tree.items():
+            os.makedirs(self.path(top, lib), exist_ok=True)
+            for cell, views in cells.items():
+                for view in [""] + views.split():
+                    os.makedirs(self.path(top, lib, cell, view), exist_ok=True)
+        return self.path(top)
+
     def path(self, *parts):
         return os.path.join(self.d, *parts)
 
