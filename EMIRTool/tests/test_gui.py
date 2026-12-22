@@ -45,6 +45,7 @@ from emirtool.setup import Setup  # noqa: E402
 IGNORED_QT = ("This plugin does not support propagateSizeHints()", "This plugin does not support raise()",
               "This plugin does not support grabbing the keyboard")
 APP = None
+FLOW_CFG = [[k, "YES" if k == X.POWER_KEY else v] for k, v in X.cfg_defaults()]          # the table of ready()
 
 
 def setUpModule():
@@ -129,7 +130,7 @@ class GuiBase(FlowDir):
         """A window whose setup can run with the stub."""
         return self.open(**dict({"xcalibre": FAKE_CMD, "lib": "mylib", "cell": "mycell",
                                  "verif_dir": ".",
-                                 "spf_file": "./{cell}.pwr.spf"}, **overrides))
+                                 "power_extract": True, "spf_file": "./{cell}.pwr.spf"}, **overrides))
 
     def flow(self, *steps, **run):
         """A window on the complete setup of the flow: `steps` are checked, run: fields of the Run tab."""
@@ -200,6 +201,19 @@ class GuiBase(FlowDir):
         self.assertEqual(self.shown[-1][0], "Config file")
         return self.shown[-1][1]
 
+    def power_row(self, value):
+        """Set POWER_EXTRACT with a key on its cell in the config table."""
+        w = self.win
+        w.tabs.setCurrentIndex(0)
+        w.prep.select("lpe")
+        t, row = w.prep.cfg.table, [p[0] for p in w.setup.extraction.cfg].index(X.POWER_KEY)
+        if t.item(row, 1).text() != value:
+            t.setCurrentCell(row, 1)
+            t.setFocus()
+            QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Space)
+            self.settle()
+        self.assertEqual(t.item(row, 1).text(), value)
+
     def pairs(self):
         """The cfg table as shown."""
         t = self.win.prep.cfg.table
@@ -220,7 +234,7 @@ class Form(GuiBase):
         for step in X.STEPS:
             self.assertEqual(self.preview(step).text(), E.command_line(E.step_command(ex, step)))
         with open(GOLDEN) as fh:
-            self.assertEqual(self.cfg_text(), fh.read())
+            self.assertEqual(self.cfg_text(), fh.read().replace("POWER_EXTRACT: YES", "POWER_EXTRACT: NO"))
         self.assertEqual(self.pairs(), X.cfg_defaults())
         self.assertEqual(self.field("workdir").text(), self.d)
         time.sleep(0.6)
@@ -382,7 +396,9 @@ class Form(GuiBase):
             theme.apply(APP, name, persist=False)
             self.assertEqual((w.width(), w.height()), (1200, 820))
             pages = [(s, w.prep.pages[s]) for s in P.STEPS] + [("run", w.run_tab.page)]
-            for step, page in pages:
+            for step, page in pages + [("lpe", w.prep.pages["lpe"])]:         # the extraction in both states
+                if step == "lpe":
+                    self.power_row("NO" if w.setup.extraction.power_extract else "YES")
                 w.tabs.setCurrentIndex(step == "run")
                 if step != "run":
                     w.prep.select(step)
@@ -828,7 +844,69 @@ class CfgTable(GuiBase):
         QtTest.QTest.mouseClick(t.viewport(), QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier,
                                 QtCore.QPoint(rect.left() + 9, rect.center().y()))
         self.assertEqual(cfg[1], ["TARGET_PWRA", "YES"])
-        self.assertEqual(self.saved()["cfg"], X.cfg_defaults())
+        self.assertEqual(self.saved()["cfg"], FLOW_CFG)
+
+    def on_screen(self):
+        """(result fields shown, the line on the use of the file, the preview passes it)"""
+        passed = X.CFG_SWITCH in self.preview("lpe").text().split()
+        return [k for k in E.RESULTS if self.field(k).isVisible()], self.win.prep.cfg.use.text(), passed
+
+    def test_power_extraction_is_the_row(self):
+        """The row of the table is the only control; the form shows the field that applies and whether the file is
+        passed."""
+        off = (["spf_plain_file"], "not passed: POWER_EXTRACT is NO", False)
+        on = (["spf_file"], "passed in the run: -cfg emir.cfg", True)
+        w = self.ready(power_extract=False)
+        self.assertEqual(self.on_screen(), off)
+        self.assertEqual(self.state(), "not there yet")
+        form = w.prep.pages["lpe"].findChildren(QtWidgets.QAbstractButton)
+        self.assertEqual([b.text() for b in form if b.isCheckable()], [])
+        self.power_row("YES")
+        self.assertEqual(self.on_screen(), on)
+        self.assertEqual(self.saved()["cfg"], FLOW_CFG)
+        self.power_row("NO")
+        self.assertEqual(self.on_screen(), off)
+        self.type("spf_plain_file", "x/{cell}.spf")
+        self.assertEqual((w.setup.extraction.spf_plain_file, w.setup.extraction.spf_file),
+                         ("x/{cell}.spf", "./{cell}.pwr.spf"))
+        self.type("extra_args:lpe", "-cfg my.cfg")
+        self.assertEqual(self.on_screen(), (off[0], "not written: -cfg is in Extra arguments", True))
+        self.power_row("YES")
+        self.assertEqual([p.field for p in w.problems], ["extra_args:lpe"])
+
+    def test_power_row_missing_or_misspelled(self):
+        w = self.ready(power_extract=False)
+        row = [p[0] for p in w.setup.extraction.cfg].index(X.POWER_KEY)
+        w.prep.select("lpe")
+        w.prep.cfg.select(row)
+        self.press("Remove")
+        self.assertEqual(self.on_screen()[1], "not passed: there is no row POWER_EXTRACT: YES")
+        self.assertEqual(w.problems, [])
+        self.press("Add")
+        editor, = w.prep.cfg.table.editors()
+        QtTest.QTest.keyClicks(editor, "POWER_EXTRACT")
+        self.commit()
+        at = w.prep.cfg.table.currentRow()
+        self.edit_cell(at, 1, "yes")                                      # free text as long as it is not YES or NO
+        self.commit()
+        self.assertEqual([p.text for p in w.problems], ["cfg: POWER_EXTRACT wants YES or NO, got 'yes'"])
+        self.assertEqual(self.on_screen()[1], "not passed: POWER_EXTRACT is not YES")
+        self.edit_cell(at, 1, "YES")
+        self.commit()
+        self.assertEqual((w.problems, self.on_screen()[0]), ([], ["spf_file"]))
+
+    def test_way_from_the_missing_power_spf_to_the_row(self):
+        """The problem of the instance file names the row, and a double click on it goes there."""
+        w = self.ready(power_extract=False)
+        self.extracted()
+        os.unlink(self.path("mycell.pwr.spf"))
+        for step in P.STEPS:
+            self.check_step(step, step == "subckt")
+        text, = [p.text for p in w.problems if p.field == "spf_file"]
+        self.assertIn("set POWER_EXTRACT to YES in the config table", text)
+        w.jump("spf_file")
+        t = w.prep.cfg.table
+        self.assertEqual((w.prep.step(), t.item(t.currentRow(), 0).text()), ("lpe", "POWER_EXTRACT"))
 
     def test_values_keys_and_errors(self):
         w = self.ready()
@@ -868,7 +946,7 @@ class CfgTable(GuiBase):
         self.commit()
         self.edit_cell(1, 1, "abc")
         self.commit()
-        want = X.cfg_defaults()
+        want = [list(pair) for pair in FLOW_CFG]
         want.insert(1, ["X_NEW", "abc"])
         self.assertEqual((w.setup.extraction.cfg, self.pairs()), (want, want))
         self.assertIn("X_NEW is not in the registry", "".join(map(str, w.warnings)))
@@ -882,7 +960,7 @@ class CfgTable(GuiBase):
         self.assertEqual((w.setup.extraction.cfg, t.currentRow()), (want, 2))
         self.press("Remove")
         del want[2]
-        self.assertEqual((self.pairs(), want), (want, X.cfg_defaults()))
+        self.assertEqual((self.pairs(), want), (want, FLOW_CFG))
         t.setCurrentCell(0, 0)
         self.press("Remove")
         self.answers = ["no", "yes"]
@@ -895,12 +973,12 @@ class CfgTable(GuiBase):
         w = self.ready()
         self.file = self.write("bad.cfg", b"NUM_CORES: 4\nno colon here\n\nSHORT_PINS:\n")
         self.press("Load file\u2026")
-        self.assertEqual(self.pairs(), X.cfg_defaults())
+        self.assertEqual(self.pairs(), FLOW_CFG)
         self.assertIn("line 2 is not KEY: VALUE", self.shown[0][1])
         self.assertIn("line 4", self.shown[0][1])
         self.file = self.write("empty.cfg", b"\n")
         self.press("Load file\u2026")
-        self.assertEqual(self.pairs(), X.cfg_defaults())
+        self.assertEqual(self.pairs(), FLOW_CFG)
         self.file = self.write("good.cfg", b"NUM_CORES: 4\r\nX_NEW: a b\r\n")
         self.press("Load file\u2026")
         self.assertEqual(w.setup.extraction.cfg, [["NUM_CORES", "4"], ["X_NEW", "a b"]])
@@ -1057,6 +1135,18 @@ class Runs(GuiBase):
         self.assertIn("mycell.gds is a folder and is not deleted", self.status())
         self.assertEqual((self.asked, self.trace(), w.running), ([], [], ""))
 
+    def test_plain_extraction(self):
+        """The default: a hand-made emir.cfg is neither asked about nor touched."""
+        os.environ["FAKE_XCALIBRE_LPE_OUT"] = "mycell.spf"
+        self.write("emir.cfg", b"mine\n")
+        w = self.ready(power_extract=False, spf_plain_file="{cell}.spf")
+        self.run_to_end()
+        self.assertEqual([r[1:] for r in self.rows()], [("ok", "4 of 4 checks passed")] * 2
+                         + [("ok", "3 of 3 checks passed")])
+        self.assertEqual((self.asked, self.read("emir.cfg")), ([], b"mine\n"))
+        self.assertNotIn(X.CFG_SWITCH, self.trace()[2]["argv"])
+        self.assertFalse([x for x in w.panel.log.lines() if x.startswith("config file:")])
+
     def test_foreign_config(self):
         w = self.ready()
         mine = b"NUM_CORES: 2\nX_MINE: 1\n"
@@ -1073,10 +1163,10 @@ class Runs(GuiBase):
     def test_a_loaded_config_file_is_not_asked_for(self):
         """After Load file the file is the text of the table: the run does not ask."""
         w = self.ready()
-        self.file = self.write("emir.cfg", b"NUM_CORES: 2\n")
+        self.file = self.write("emir.cfg", b"NUM_CORES: 2\nPOWER_EXTRACT: YES\n")
         w.prep.cfg.buttons["Load file\u2026"].click()
         self.run_to_end()
-        self.assertEqual((self.asked, self.trace()[2]["cfg"]), ([], "NUM_CORES: 2\n"))
+        self.assertEqual((self.asked, self.trace()[2]["cfg"]), ([], "NUM_CORES: 2\nPOWER_EXTRACT: YES\n"))
 
     def test_all_foreign_files_are_one_question(self):
         self.extracted()

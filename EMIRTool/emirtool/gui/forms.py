@@ -38,10 +38,6 @@ OWN = {
     "lib_dir": ("Libraries folder", "Folder of the design libraries; relative to the work area. The lists of Library "
                 "and Cell come from the names of the folders in it; no file is read. Empty: no lists.", ""),
     "xcalibre": ("xcalibre command", _COMMAND + " One setting for the three steps that use it.", ""),
-    "spf_file": (E.SPF_LABEL, "Path or pattern (* and ?) of the power SPF file this step writes. " + _NAMES +
-                 " {date} is any run date, eight digits; {corner}, {temp} (-40 is m40) and {mode} are the values of "
-                 "this form. Of several matches the one modified last is used. Empty: the step ends 'unverified'.",
-                 "path or pattern of the file this step writes"),
     "subckt.instance": ("Instance name", "Name of the cell instance at the top level; starts with X.", ""),
     "subckt.subckt_file": ("Instance file", "File this step writes; the deck includes it. " + _EMIR_NAMES, ""),
     "sig.get_pins": ("SKILL file", "SKILL script that lists the pins of the cell, as Virtuoso finds it.", ""),
@@ -86,6 +82,12 @@ OWN = {
     "run.probes": ("Probes", "Probe lines, copied as they are; the current of each analysed supply is added.", ""),
     "run.extra_lines": ("Additional lines", "Last lines of the deck, copied as they are.", ""),
 }
+OWN.update((field, (label, "Path or pattern (* and ?) of the %s this step writes %s the config file (%s in the config "
+                    "table). %s {date} is any run date, eight digits; {corner}, {temp} (-40 is m40) and {mode} are the "
+                    "values of this form. Of several matches the one modified last is used. Empty: the step ends "
+                    "'unverified'." % (label.replace("Power", "power"), use, X.POWER_KEY, _NAMES),
+                    "path or pattern of the file this step writes"))
+           for (field, label), use in zip(E.RESULTS.items(), ("with", "without")))
 OWN.update(("extra_args:" + s, ("Extra arguments", _EXTRA, "")) for s in X.STEPS)
 _OPTIONS = {"workdir": "--workarea", "verif_dir": "--verif-dir", "lib_dir": "--lib-dir", "lib": "--lib",
             "cell": "--cell", "xcalibre": "--xcalibre", "spf_file": "--spf", "run.rundir": "--rundir",
@@ -321,6 +323,18 @@ class Form(QtWidgets.QWidget):
             self.grid.addWidget(self.states[key], self.row, 1, 1, self.last - 1)
             self.row += 1
         return widget
+
+    def exchange(self, *keys):
+        """Fields of which show_only() shows one; the rows of the others take no room."""
+        self.shared = {}
+        for key in keys:
+            widget = self.long(key, state="below")
+            self.shared[key] = (self.labels[key], widget, self.states[key])
+
+    def show_only(self, key):
+        for k, widgets in self.shared.items():
+            for w in widgets:
+                w.setVisible(k == key)
 
     def info(self, title, widget, tip=""):
         """A read-only row."""

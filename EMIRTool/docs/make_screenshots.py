@@ -18,7 +18,7 @@ Output, light theme, window 1200 x 820:
     run_setup.png         Run tab in EM/IR mode, before a run
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
 Prints one line per image and the final line
-    PASS: 5/5 screenshots written, <total> MB in <dir>
+    PASS: 6/6 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -36,7 +36,7 @@ sys.path.insert(0, ROOT)
 
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
-NAMES = ("prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result")
+NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
@@ -50,7 +50,7 @@ FILES = {
     "work/emir_mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
 }
 SETUP = {
-    "version": 2,
+    "version": 3,
     "extraction": {"lib": "mylib", "cell": "mycell"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
@@ -112,14 +112,12 @@ def shoot(out):
             if not any(m in message for m in QT_NOISE):
                 sys.stderr.write("Qt: %s\n" % message)
         QtCore.qInstallMessageHandler(handler)
-        from emirtool import prep
+        from emirtool import prep, xcalibre
         from emirtool.gui import theme
         from emirtool.gui.app import open_setup
         from emirtool.gui.mainwindow import MainWindow
         theme.apply(app, "light", persist=False)
         setup = open_setup(setup_path)
-        for step in prep.STEPS:
-            prep.set_step(setup, step, True)
         win = MainWindow(setup)
         win.resize(*SIZE)
         win.show()
@@ -146,23 +144,41 @@ def shoot(out):
             """The open question before a second run; it is answered with Cancel."""
             box = app.activeModalWidget()
             if box is not None:
-                save(NAMES[1], box)
+                save(NAMES[2], box)
                 box.reject()
+
+        def power_row(state):
+            """The row of the config table that switches the power extraction, set as a click on it does."""
+            table = win.prep.cfg.table
+            row = [k for k, _ in setup.extraction.cfg].index(xcalibre.POWER_KEY)
+            table.item(row, 1).setCheckState(state)
+            table.setCurrentCell(row, 1)
+            win.refresh()
+        checked = QtCore.Qt.CheckState
+        win.prep.select("lpe")                    # as the tool starts: the three extraction steps, no config file
+        power_row(checked.Unchecked)
+        if passes("PREP PASS"):
+            save(NAMES[0])
+        for name in ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds"):
+            os.unlink(os.path.join(top, "work", "verification", name))
+        for row in range(len(prep.STEPS)):
+            win.prep.table.item(row, 0).setCheckState(checked.Checked)
+        power_row(checked.Checked)
         good = passes("PREP PASS")
         win.prep.select("lpe")
         if good:
-            save(NAMES[0])
+            save(NAMES[1])
             QtCore.QTimer.singleShot(300, question)
             win.run()                             # returns after the question
         win.prep.select("sig")
-        save(NAMES[2])
-        win.tabs.setCurrentIndex(1)
         save(NAMES[3])
+        win.tabs.setCurrentIndex(1)
+        save(NAMES[4])
         good = passes("RUN PASS")
         bar = win.run_tab.page.verticalScrollBar()
         bar.setValue(bar.maximum())
         if good:
-            save(NAMES[4])
+            save(NAMES[5])
         win.close()
         QtCore.qInstallMessageHandler(None)
     finally:

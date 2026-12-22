@@ -18,7 +18,7 @@ from emirtool.setup import Setup
 EMIR = [sys.executable, os.path.join(ROOT, "emir.py")]
 NAMES = ["--lib", "mylib", "--cell", "mycell", "--verif-dir", "."]
 STUB = NAMES + ["--xcalibre", FAKE_CMD]
-OUT = ["--lpe-output", "{cell}.spf"]
+OUT = ["--lpe-output", "{cell}.spf", "--power-extract", "yes"]
 
 
 class Cli(WorkDir):
@@ -36,7 +36,7 @@ class Cli(WorkDir):
 
     def test_print(self):
         self.install()
-        rc, out, _ = self.emir("--print", *NAMES)
+        rc, out, _ = self.emir("--print", "--power-extract", "yes", *NAMES)
         self.assertEqual(rc, 0)
         self.assertIn("cdl (in %s): xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl"
                       % self.d, out)
@@ -158,7 +158,7 @@ class Cli(WorkDir):
         self.assertIn("[lpe] skipped, 0.0 s", out)
 
     def test_extract_unverified(self):
-        rc, out, _ = self.emir("--extract", "--spf", "", *STUB)
+        rc, out, _ = self.emir("--extract", "--power-extract", "yes", "--spf", "", *STUB)
         self.assertEqual(rc, 1)
         self.assertTrue(out[-1].startswith("PREP UNVERIFIED: lpe unverified: "), out[-1])
         self.assertIn("Power SPF file (spf_file, --spf PATTERN) is not set", out[-1])

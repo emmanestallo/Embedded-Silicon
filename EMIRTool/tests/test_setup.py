@@ -55,7 +55,8 @@ class SetupFile(WorkDir):
         self.assertEqual(d["extraction"]["cell"], "c2")
 
     def test_file_of_version_0_1_0(self):
-        """Loads unchanged, gives the same commands; lpe_output becomes spf_file, new sections get their defaults."""
+        """Loads unchanged, gives the same commands except -cfg; lpe_output becomes spf_file, new sections get their
+        defaults."""
         old = {"version": 1, "extraction": {
             "workdir": ".", "xcalibre": "xcalibre", "lib": "mylib", "cell": "mycell", "schematic_view": "schematic",
             "layout_view": "layout", "cdl_file": "./CDLOUT/{cell}.cdl", "gds_file": "./STREAMOUT/{cell}.gds",
@@ -69,7 +70,7 @@ class SetupFile(WorkDir):
             "xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl -q",
             "xcalibre -gds -lib mylib -cell mycell -view layout -l ./STREAMOUT/mycell.gds",
             "xcalibre -lpe -cell mycell -mode ronly -s ./CDLOUT/mycell.cdl -l ./STREAMOUT/mycell.gds -res 10 "
-            "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn -cfg emir.cfg"])
+            "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn"])                # no -cfg since 0.8.0
         self.assertEqual((s.extraction.spf_file, s.extraction.cfg), ("spf/{cell}*.spf", [["NUM_CORES", "8"]]))
         new = Setup.new(self.path("x.json"))
         self.assertEqual((s.extraction.verif_dir, s.run.rundir), (".", "."))
@@ -95,11 +96,11 @@ class SetupFile(WorkDir):
             for version in (1, 2):
                 self.write("emirtool.json", json.dumps({"version": version, "extraction": {key: value}}).encode())
                 s = Setup.load(self.path("emirtool.json"))
-                self.assertEqual((s.extraction.spf_file, len(s.notes)), (want, notes), (key, value, version))
+                self.assertEqual((s.extraction.spf_file, len(s.notes)), (want, notes + 1), (key, value, version))
         self.write("emirtool.json", b'{"version": 2, "extraction": {"spf_file": "{cell}.pwr.spf"}}')
         s = Setup.load(self.path("emirtool.json"))
-        self.assertEqual(s.notes, ["setup %s: spf_file was the former default {cell}.pwr.spf, a guess, and is now "
-                                   "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf" % s.path])
+        self.assertEqual(s.notes[:1], ["setup %s: spf_file was the former default {cell}.pwr.spf, a guess, and is now "
+                                       "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf" % s.path])
         s.save()
         self.assertEqual(Setup.load(s.path).notes, [])
 
@@ -143,11 +144,11 @@ class SetupFile(WorkDir):
                     "subckt": {"selected": True}}).encode())
                 s = Setup.load(path)
                 self.assertEqual((s.extraction.cell, s.subckt.selected, s.extra), ("c1", True, {"note": "x"}))
-                self.assertEqual(s.notes, ["setup %s: the step config was removed in version 0.4.0: the verification "
-                                           "folder is expected to exist" % path] * notes)
+                self.assertEqual(s.notes[:-1], ["setup %s: the step config was removed in version 0.4.0: the "
+                                                "verification folder is expected to exist" % path] * notes)
                 s.save()
                 d = json.loads(self.read("emirtool.json"))
-                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (2, False, False, "x"))
+                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (3, False, False, "x"))
                 self.assertEqual(Setup.load(path).notes, [])
 
     def test_save_makes_no_folder_in_the_verification_folder(self):
@@ -176,7 +177,7 @@ class SetupFile(WorkDir):
         path = self.path("bad.json")
         with self.assertRaisesRegex(SetupError, "bad.json"):
             Setup.load(path)                                                           # missing
-        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 3}', b'{"version": "1"}', b'{"extraction": 3}',
+        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 4}', b'{"version": "1"}', b'{"extraction": 3}',
                      b'{"extraction": {"cell": ["a"]}}', b'{"extraction": {"res": true}}',
                      b'{"extraction": {"steps": {"cdl": "yes"}}}', b'{"extraction": {"steps": {"drc": true}}}',
                      b'{"extraction": {"extra_args": "x"}}', b'{"extraction": {"cfg": {"A": "1"}}}',

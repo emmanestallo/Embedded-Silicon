@@ -7,17 +7,19 @@ and comes from the registry xcalibre.py. Nothing here starts a process.
 
 The three commands start in the verification folder and every path here is seen from it. That folder and the folders in
 it are made outside this tool and must exist: nothing here creates a folder (no_new_folder is the rule for the others).
-emir.cfg is written before a run that includes the LPE step: write_cfg(ex, force) raises CfgForeignError for a file
-the tool did not write; save the setup after it (ownership hash).
+The LPE step gets the config file only with power extraction (ex.power_extract: the row X.POWER_KEY of the config
+table); without it a run neither writes nor checks emir.cfg. With it emir.cfg is written before the run:
+write_cfg(ex, force) raises CfgForeignError for a file the tool did not write; save the setup after it (ownership hash).
 A step is judged from the files it leaves, not from its exit code alone and never from console messages: before a
 step starts, the signature of its outputs is recorded (modification time, size, inode, change time); an output is
 fresh when the signature changed. No wall clock is involved (the folder may be on a file server with another
 clock).
 
-The LPE step writes the power SPF file into a folder that the wrapper names after the cell and the run date. So the
-field spf_file is a pattern and matches the files of earlier dates as well: core.newest() is the one rule for the file
-that is meant, and spf_pick() applies it for every reader. Files of other corners and temperatures lie in the same
-folder; the default pattern names the ones of the setup.
+The LPE step writes the power SPF file (field spf_file) with power extraction and the SPF file (spf_plain_file) without
+it: result_fields(). The later steps read only the power SPF file. Both lie in a folder that the wrapper names after the
+cell and the run date. So these fields are patterns and match the files of earlier dates as well: core.newest() is the
+one rule for the file that is meant, and spf_pick() applies it for every reader. Files of other corners and temperatures
+lie in the same folder; the default patterns name the ones of the setup.
 
 The wrapper leaves a result file that exists already as it is (X.NO_REWRITE), so a step whose target() exists is not
 started unless the engineer confirmed that this file is deleted. The question is asked before the run with existing();
@@ -37,14 +39,15 @@ from .setup import atomic_write_text
 
 __all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "verif_dir", "area", "resolve",
            "no_new_folder", "step_command", "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg",
-           "validate", "validate_cfg", "cfg_state", "write_cfg", "run_dir", "spf_names", "spf_pattern", "spf_text",
+           "validate", "validate_cfg", "cfg_state", "write_cfg", "run_dir", "RESULTS", "result_field", "result_fields",
+           "cfg_given", "cfg_use", "step_switches", "no_spf", "spf_names", "spf_pattern", "spf_text",
            "spf_files", "spf_pick", "spf_path", "spf_line", "check_spf", "today", "Target",
            "target", "existing", "Judge"]
 
 ExtractError = FlowError
 CfgForeignError = ForeignFileError
-SPF_LABEL = "Power SPF file"                  # form label of spf_file; messages name label, field and option
-NO_SPF = "%s (spf_file, --spf PATTERN) is not set" % SPF_LABEL
+RESULTS = OrderedDict((("spf_file", "Power SPF file"), ("spf_plain_file", "SPF file")))    # of the LPE: field, label
+NO_SPF = "Power SPF file (spf_file, --spf PATTERN) is not set"
 PLACEHOLDERS = ("cell", "lib")                # {cell}, {lib}: attributes of Extraction
 FILE_FIELDS = tuple(OrderedDict.fromkeys(s.field for s in X.SWITCHES if s.kind == "file"))
 DATE_SEAM = "_EMIRTOOL_DATE"                  # environment variable of the tests: yyyymmdd in place of today
@@ -52,6 +55,47 @@ _WHOLE = re.compile(r"-?[0-9]+")
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _CFG_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9_]*):[ \t]+(\S(?:.*\S)?)[ \t]*")
 GDS_HEADER = b"\x00\x06\x00\x02"              # record length 6, record type HEADER, data type 2-byte integer
+
+
+# ======================================================================== power extraction and its config file
+def cfg_given(ex):
+    """The extra arguments of the LPE step give a config file."""
+    try:
+        return X.CFG_SWITCH in core.split_args(ex.extra_args.get("lpe", ""), "")
+    except FlowError:                                         # reported by the rules of the field
+        return False
+
+
+def result_field(ex):
+    """The field with the file the LPE step writes."""
+    return "spf_file" if ex.power_extract else "spf_plain_file"
+
+
+def result_fields(ex):
+    """The fields a result of the LPE step may match: both when the extra arguments give a config file, because which
+    file the wrapper then writes is not known."""
+    return tuple(RESULTS) if cfg_given(ex) and not ex.power_extract else (result_field(ex),)
+
+
+def cfg_use(ex):
+    """Whether a run writes the config file and passes it to the extraction, and why not; one short line."""
+    if ex.power_extract:
+        return "passed in the run: %s %s" % (X.CFG_SWITCH, ex.cfg_file)
+    if cfg_given(ex):
+        return "not written: %s is in Extra arguments" % X.CFG_SWITCH
+    values = [value for key, value in ex.cfg if key == X.POWER_KEY]
+    if not values:
+        return "not passed: there is no row %s: YES" % X.POWER_KEY
+    return "not passed: %s is %s" % (X.POWER_KEY, "NO" if values == ["NO"] else "not YES")
+
+
+def step_switches(ex, step):
+    """X.switches() without the one of the config file when power extraction is off."""
+    return [s for s in X.switches(step) if s.role != "cfg" or ex.power_extract]
+
+
+def no_spf(field):
+    return NO_SPF if field == "spf_file" else "%s (%s) is not set" % (RESULTS[field], field)
 
 
 # ======================================================================== paths and commands
@@ -109,7 +153,7 @@ def run_dir(ex):
 
 
 def _spf_values(ex, date, escape):
-    """Values of the placeholders of the power SPF field: those of every file field, and the ones only it has. The
+    """Values of the placeholders of the SPF fields: those of every file field, and the ones only they have. The
     temperature is spelled as in the name of the file: -40 is m40."""
     out = OrderedDict((p, escape(getattr(ex, p))) for p in PLACEHOLDERS + X.SPF_FIELDS)
     if _WHOLE.fullmatch(ex.temp):
@@ -123,55 +167,61 @@ def spf_names(ex):
     return _spf_values(ex, core.DATE_GLOB, glob.escape)
 
 
-def spf_pattern(ex):
-    """The power SPF field as a glob pattern."""
+# field: a key of RESULTS; the default is the power SPF file, the one that is read after the extraction
+def spf_pattern(ex, field="spf_file"):
+    """The field as a glob pattern."""
     try:
-        return core.expand(ex.spf_file, spf_names(ex))
+        return core.expand(getattr(ex, field), spf_names(ex))
     except FlowError as e:
-        raise FlowError("spf_file: %s" % e)
+        raise FlowError("%s: %s" % (field, e))
 
 
-def spf_text(ex):
-    """The power SPF field for a message."""
-    return core.expand(ex.spf_file, _spf_values(ex, core.DATE_TEXT, str))
+def spf_text(ex, field="spf_file"):
+    """The field for a message."""
+    return core.expand(getattr(ex, field), _spf_values(ex, core.DATE_TEXT, str))
 
 
-def spf_files(ex):
-    """Files (absolute, sorted) matching the power SPF field."""
-    return core.matches(verif_dir(ex), spf_pattern(ex)) if ex.spf_file else []
+def spf_files(ex, field="spf_file"):
+    """Files (absolute, sorted) matching the field."""
+    return core.matches(verif_dir(ex), spf_pattern(ex, field)) if getattr(ex, field) else []
 
 
-def spf_pick(ex):
-    """core.Pick of the power SPF file; FlowError when the field is empty or matches no file."""
-    if not ex.spf_file:
-        raise FlowError(NO_SPF)
-    return core.pick(verif_dir(ex), spf_pattern(ex), "spf_file")
+def spf_pick(ex, field="spf_file"):
+    """core.Pick of the file; FlowError when the field is empty or matches no file."""
+    if not getattr(ex, field):
+        raise FlowError(no_spf(field))
+    hint = ""
+    if field == "spf_file":
+        hint = "run the step Parasitic extraction with %s: YES" % X.POWER_KEY if ex.power_extract else \
+            "%s and run the step Parasitic extraction" % X.power_on_text(ex.cfg)
+    return core.pick(verif_dir(ex), spf_pattern(ex, field), field, hint)
 
 
 def spf_path(ex):
     return spf_pick(ex).path
 
 
-def spf_line(ex):
-    """The power SPF file with its modification time, or why there is none, for a view."""
+def spf_line(ex, field="spf_file"):
+    """The file with its modification time, or why there is none, for a view."""
     try:
-        return spf_pick(ex).text()
+        return spf_pick(ex, field).text()
     except FlowError as e:
         return str(e)
 
 
-def check_spf(ex, warnings):
-    """Warnings of the power SPF field, for every reader: a temperature whose spelling in the file name is not known,
-    and several matches in the folder of the file that is used."""
-    if _uses(ex.spf_file, "temp") and ex.temp and not _WHOLE.fullmatch(ex.temp):
-        warnings.append(Issue("temp", "temp is no whole number: how %r is spelled in the name of the power SPF file is "
-                                      "not known, {temp} in spf_file is used as typed" % ex.temp))
+def check_spf(ex, warnings, field="spf_file"):
+    """Warnings of the field, for every reader: a temperature whose spelling in the file name is not known, and several
+    matches in the folder of the file that is used."""
+    if _uses(getattr(ex, field), "temp") and ex.temp and not _WHOLE.fullmatch(ex.temp):
+        warnings.append(Issue("temp", "temp is no whole number: how %r is spelled in the name of the %s is not known, "
+                                      "{temp} in %s is used as typed" % (
+                                          ex.temp, RESULTS[field].replace("Power", "power"), field)))
     try:
-        text = spf_pick(ex).warning(verif_dir(ex))
+        text = spf_pick(ex, field).warning(verif_dir(ex))
     except FlowError:                                         # reported by the rules of the field
         return
     if text:
-        warnings.append(Issue("spf_file", "spf_file: %s. %s" % (text, X.SPF_EXACT)))
+        warnings.append(Issue(field, "%s: %s. %s" % (field, text, X.SPF_EXACT % RESULTS[field])))
 
 
 # ======================================================================== result files from before the run
@@ -194,14 +244,16 @@ class Target(namedtuple("Target", "step path key size modified link why")):
 
 
 def target(ex, step):
-    """Path of the file the step is about to write, '' when it is not known: the field is empty, or the one of the
-    power SPF file holds a wildcard."""
+    """Path of the file the step is about to write, '' when it is not known: the field is empty, the one of the SPF
+    file holds a wildcard, or the LPE step may write either file of result_fields()."""
     if step != "lpe":
         text = getattr(ex, X.output_field(step))
         return resolve(ex, text) if text else ""
-    if not ex.spf_file or glob.has_magic(ex.spf_file):
+    fields = result_fields(ex)
+    text = getattr(ex, fields[0]) if len(fields) == 1 else ""
+    if not text or glob.has_magic(text):
         return ""
-    return core.join(verif_dir(ex), core.expand(ex.spf_file, _spf_values(ex, today(), str)))
+    return core.join(verif_dir(ex), core.expand(text, _spf_values(ex, today(), str)))
 
 
 def existing(ex, step):
@@ -257,7 +309,7 @@ def step_command(ex, step):
     """Argument list of a step; relative paths as typed. An empty required value stays visible as ''."""
     selected_steps(ex, [step])
     argv = core.split_args(ex.xcalibre, "xcalibre command")
-    for s in X.switches(step):
+    for s in step_switches(ex, step):
         if not s.field:
             argv.append(s.name)
             continue
@@ -402,12 +454,11 @@ def _check_cfg_folder(ex, problems):
 
 def _check_output_folders(ex, steps, paths, warnings):
     """A missing folder of a file the wrapper writes. Whether the wrapper makes it is not known: the run is not
-    blocked, the checks of the step decide. A pattern in the folder part of the power SPF file is not looked at: the
-    wrapper makes the folder with the run date."""
-    for step in steps:
-        field = X.output_field(step) or "spf_file"
+    blocked, the checks of the step decide. A pattern in the folder part of an SPF file is not looked at: the wrapper
+    makes the folder with the run date."""
+    for field in [f for step in steps for f in (result_fields(ex) if step == "lpe" else [X.output_field(step)])]:
         text = paths.get(field)
-        if text is None or (field == "spf_file" and glob.has_magic(os.path.dirname(text))):
+        if text is None or (field in RESULTS and glob.has_magic(os.path.dirname(text))):
             continue
         folder = os.path.dirname(core.join(verif_dir(ex), text))
         if not os.path.isdir(folder):
@@ -465,10 +516,10 @@ def validate(ex, steps=None):
 
     # ---- values of the switches, each field once, in the order of the registry
     paths = OrderedDict()                                     # file field -> expanded text
-    used = OrderedDict((s.field, s) for step in steps for s in X.switches(step) if s.field)
+    used = OrderedDict((s.field, s) for step in steps for s in step_switches(ex, step) if s.field)
     needed = set(p for p in PLACEHOLDERS for f in used if f in FILE_FIELDS and _uses(getattr(ex, f), p))
     if lpe:
-        needed |= set(p for p in PLACEHOLDERS if _uses(ex.spf_file, p))
+        needed |= set(p for p in PLACEHOLDERS for f in result_fields(ex) if _uses(getattr(ex, f), p))
     for field in [p for p in PLACEHOLDERS if p in needed and p not in used] + list(used):
         s = used.get(field) or X.field_switches(field)[0]
         value = getattr(ex, field)
@@ -522,23 +573,39 @@ def validate(ex, steps=None):
                                          time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)))))
         if there and "cfg_file" in paths:
             _check_cfg_folder(ex, problems)
-        if ex.spf_file:
-            paths["spf_file"] = core.check_path("spf_file", ex.spf_file, spf_names(ex), problems, warnings,
-                                                on_command_line=False)
-            check_spf(ex, warnings)
-            if glob.has_magic(ex.spf_file):
-                warnings.append(Issue("spf_file", "spf_file holds a wildcard: which file xcalibre will write is not "
-                                      "known, so an existing one is neither named before the run nor deleted. %s; the "
-                                      "check lpe.fresh then fails" % X.NO_REWRITE))
-        else:
-            warnings.append(Issue("spf_file", NO_SPF + ": the result of step lpe cannot be checked and the step "
-                                                       "will end 'unverified'"))
+        _check_results(ex, paths, problems, warnings)
         p, w = _check_pairs(ex.cfg)
+        if not ex.power_extract:                              # the file is not used: only the row of the switch counts
+            rows = ["cfg:%d" % i for i, (key, _) in enumerate(ex.cfg) if key == X.POWER_KEY]
+            p, w = [i for i in p if i.field in rows], []
         problems += p
         warnings += w
     if there:
         _check_output_folders(ex, steps, paths, warnings)
     return problems, warnings
+
+
+def _check_results(ex, paths, problems, warnings):
+    """Rules of the files the LPE step writes, and of a config file among its extra arguments."""
+    unknown = "which file xcalibre will write is not known, so an existing one is neither named before the run nor " \
+              "deleted. %s; the check lpe.fresh then fails" % X.NO_REWRITE
+    fields = [f for f in result_fields(ex) if getattr(ex, f)]
+    if not fields:
+        warnings.append(Issue(result_field(ex), no_spf(result_field(ex)) + ": the result of step lpe cannot be checked "
+                                                                           "and the step will end 'unverified'"))
+    for field in fields:
+        paths[field] = core.check_path(field, getattr(ex, field), spf_names(ex), problems, warnings,
+                                       on_command_line=False)
+        check_spf(ex, warnings, field)
+        if glob.has_magic(getattr(ex, field)) and not cfg_given(ex):
+            warnings.append(Issue(field, "%s holds a wildcard: %s" % (field, unknown)))
+    if cfg_given(ex) and ex.power_extract:
+        problems.append(Issue("extra_args:lpe", "%s would be given twice: it is in the extra arguments of step lpe, "
+                              "and %s: YES adds it. Remove it from the extra arguments, or set %s to NO in the config "
+                              "table (--power-extract no)" % (X.CFG_SWITCH, X.POWER_KEY, X.POWER_KEY)))
+    elif cfg_given(ex):
+        warnings.append(Issue("extra_args:lpe", "the extra arguments of step lpe hold %s: %s" % (
+            X.CFG_SWITCH, unknown)))
 
 
 # ======================================================================== judge
@@ -575,11 +642,11 @@ class Judge(object):
     def files(self):
         if self.out:
             return [self.out]
-        return spf_files(self.ex)
+        return sorted(set(p for field in result_fields(self.ex) for p in spf_files(self.ex, field)))
 
     def before(self):
         """Right before the process starts: nothing is deleted for a step that is not going to start."""
-        if self.step == "lpe":
+        if self.step == "lpe" and self.ex.power_extract:
             try:
                 with open(cfg_path(self.ex), "rb") as fh:
                     self.cfg_sha = sha256(fh.read())
@@ -599,8 +666,8 @@ class Judge(object):
         """(status, first_error, checks)"""
         checks = [self._check("exit", returncode == 0, returncode, "0")]
         checks += self._lpe() if self.step == "lpe" else self._export()
-        return core.verdict(checks, NO_SPF + ": the result was not checked; enter the file the step writes",
-                            ("gds.header",))
+        return core.verdict(checks, no_spf(result_field(self.ex)) + ": the result was not checked; enter the file the "
+                                                                    "step writes", ("gds.header",))
 
     def _check(self, name, state, got, expected):
         return core.check("%s.%s" % (self.step, name), state, got, expected)
@@ -612,7 +679,8 @@ class Judge(object):
         return core.some([os.path.relpath(p, verif_dir(self.ex)) for p in paths])
 
     def _unchanged(self, paths):
-        return "unchanged: %s (%s, Overwrite or --overwrite deletes it first)" % (self._seen(paths), X.NO_REWRITE)
+        return "unchanged: %s (%s, %s)" % (self._seen(paths), X.NO_REWRITE, (
+            "Overwrite or --overwrite deletes it first" if target(self.ex, self.step) else "delete it before the run"))
 
     def _export(self):
         """Checks of the CDL and GDS export: one output file of known format."""
@@ -641,16 +709,19 @@ class Judge(object):
         return checks + [self._check(content, head == GDS_HEADER, head.hex() or "nothing", expected)]
 
     def _lpe(self):
-        want = cfg_sha256(self.ex)
-        checks = [self._check("cfg", self.cfg_sha == want, self._short(), want[:12])]
-        if not self.ex.spf_file:
-            return checks + [self._check("output", "SKIP", "spf_file not set", "a file with content"),
-                             self._check("fresh", "SKIP", "spf_file not set", "written by this step")]
-        now = core.signatures(spf_files(self.ex))
+        checks, fields = [], [f for f in result_fields(self.ex) if getattr(self.ex, f)]
+        if self.ex.power_extract:
+            want = cfg_sha256(self.ex)
+            checks.append(self._check("cfg", self.cfg_sha == want, self._short(), want[:12]))
+        if not fields:
+            got = result_field(self.ex) + " not set"
+            return checks + [self._check("output", "SKIP", got, "a file with content"),
+                             self._check("fresh", "SKIP", got, "written by this step")]
+        now = core.signatures(self.files())
         new = OrderedDict((p, sig) for p, sig in now.items() if self.old.get(p) != sig)
         if not now:
-            return checks + [self._check("output", False, "no file matching %s" % spf_text(self.ex),
-                                         "a file with content"),
+            got = "no file matching " + " or ".join(spf_text(self.ex, f) for f in fields)
+            return checks + [self._check("output", False, got, "a file with content"),
                              self._check("fresh", "SKIP", "no file", "written by this step")]
         if not new:                               # only results of earlier runs
             return checks + [self._check("output", "SKIP", "no new file", "a file with content"),
@@ -660,9 +731,14 @@ class Judge(object):
             self._seen([result.path]), result.signature[1], core.stamp(result.signature),
             ", the newest of %d files of this step" % len(new) if len(new) > 1 else "")
         checks.append(self._check("output", not empty, got, "a file with content"))
-        used, n = core.newest(now).path, len(now) - len(new)
-        if used not in new:                       # a copy with its old time, or an older file dated ahead
-            return checks + [self._fresh(False, "%d new or rewritten, but %s is modified later and unchanged: the "
-                                                "steps after this one would read it" % (len(new), self._seen([used])))]
+        for field in fields:                      # each has its own file in use
+            mine = dict((p, now[p]) for p in spf_files(self.ex, field) if p in now)
+            if set(mine) & set(new) and core.newest(mine).path not in new:
+                # a copy with its old time, or an older file dated ahead
+                why = "the steps after this one would read it" if field == "spf_file" else \
+                    "it would be taken for the result"
+                return checks + [self._fresh(False, "%d new or rewritten, but %s is modified later and unchanged: %s"
+                                             % (len(new), self._seen([core.newest(mine).path]), why))]
+        n = len(now) - len(new)
         return checks + [self._fresh(True, "%d new or rewritten%s" % (
             len(new), ", %d unchanged of earlier runs" % n if n else ""))]

@@ -463,7 +463,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _prep_jobs(self, force, overwrite):
         """Config file, setup file, jobs and rows of the checked steps."""
-        if "lpe" in P.selected_steps(self.setup):
+        if P.uses_cfg(self.setup):
             self.log("config file: %s" % E.write_cfg(self.setup.extraction, force))
         if not self._saved():
             return []

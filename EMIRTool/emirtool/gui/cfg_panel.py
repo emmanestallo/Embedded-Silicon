@@ -12,6 +12,7 @@ Qt = QtCore.Qt
 
 __all__ = ["CfgPanel", "CFG_STATE_TEXT"]
 
+# what the file on disk is: what the next run does with it when it passes the file
 CFG_STATE_TEXT = {
     "absent": "not there yet: written by the next extraction",
     "same": "up to date",
@@ -44,8 +45,7 @@ class CfgPanel(QtWidgets.QGroupBox):
                 ("Remove", self.remove, "Remove the selected key"),
                 ("Up", lambda: self.move(-1), "Move the selected key up"),
                 ("Down", lambda: self.move(1), "Move the selected key down"),
-                ("Defaults", self.defaults, "Replace the table by the keys and values of the engineer's flow "
-                                            "description (asks first)"),
+                ("Defaults", self.defaults, "Replace the table by the default keys and values (asks first)"),
                 ("Load file…", self.load_file, "Read the keys of an existing config file into the table"),
                 ("Write file", self.write_file, "Write the config file now, without a run"),
                 ("Text…", self.show_text, "Show the text of the file as it will be written, with its path"))):
@@ -60,6 +60,8 @@ class CfgPanel(QtWidgets.QGroupBox):
         lay.addWidget(self.path)
         self.state = hint("", False)
         lay.addWidget(self.state)
+        self.use = hint("", False)                            # display only: the switch is a row of the table
+        lay.addWidget(self.use)
 
     @property
     def ex(self):
@@ -262,7 +264,9 @@ class CfgPanel(QtWidgets.QGroupBox):
     def refresh_state(self):
         try:
             self.path.set_full_text(E.cfg_path(self.ex))
-            self.state.setText(CFG_STATE_TEXT[E.cfg_state(self.ex)])
+            text = CFG_STATE_TEXT[E.cfg_state(self.ex)]
+            self.state.setText(text if self.ex.power_extract else text.partition(":")[0])
         except (E.ExtractError, ValueError) as e:
             self.path.set_full_text(str(e))
             self.state.setText("")
+        self.use.setText(E.cfg_use(self.ex))

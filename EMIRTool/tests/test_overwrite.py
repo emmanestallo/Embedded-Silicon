@@ -203,7 +203,8 @@ class Steps(Base):
         text, = [w.text for w in P.validate(self.s, THREE)[1] if w.field == "spf_file"]
         self.assertIn("neither named before the run nor deleted. xcalibre does not rewrite an existing file", text)
         self.assertEqual([t.step for t in P.targets(self.s, THREE)], ["cdl", "gds"])
-        self.assertIn("PREP FAIL: lpe failed: lpe.fresh got unchanged: %s %s expected" % (SPF, HINT), self.go(THREE))
+        self.assertIn("PREP FAIL: lpe failed: lpe.fresh got unchanged: %s (xcalibre does not rewrite an "
+                      "existing file, delete it before the run) expected" % SPF, self.go(THREE))
         self.assertEqual(self.is_old(), [False, False, True])
         self.s.extraction.spf_file = "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf"
         self.assertEqual([w for w in P.validate(self.s, THREE)[1] if w.field == "spf_file"], [])

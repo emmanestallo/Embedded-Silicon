@@ -5,6 +5,7 @@ of the selected step on the right. Every form ends with what the step gives: the
 Commands, file texts, file states and pin comparisons come from prep.py; the fields are bound by forms.Binder.
 """
 from .. import core
+from .. import extract as E
 from .. import prep as P
 from .. import signals
 from .. import vcd2vec as V
@@ -23,7 +24,8 @@ __all__ = ["PrepTab", "ScopeDialog", "ABOUT", "step_of"]
 ABOUT = {
     "cdl": "Exports the netlist of the schematic. Needs the library and the cell.",
     "gds": "Exports the layout. Needs the library and the cell.",
-    "lpe": "Extracts the parasitics into the power SPF file. Needs the CDL file and the GDS file.",
+    "lpe": "Extracts the parasitics into the SPF file, or with %s: YES in the config table into the power SPF file. "
+           "Needs the CDL and GDS files." % X.POWER_KEY,
     "subckt": "Writes the line that places the cell at the top level of the simulation. Needs the CDL file and the "
               "power SPF file, with the same pins in the same order.",
     "sig": "Writes the signal file for the vector conversion. Needs the raw pin file from Virtuoso.",
@@ -41,7 +43,7 @@ def step_of(field):
         return ""
     if field.startswith("extra_args:"):
         return field.split(":")[1]
-    if field in ("spf_file", "cfg_file", "cfg") or field.startswith("cfg:"):
+    if field in E.RESULTS or field in ("cfg_file", "cfg") or field.startswith("cfg:"):
         return "lpe"
     steps = [s.step for s in X.field_switches(name)] if name else []
     if name in ("lib", "cell") or not steps:
@@ -201,7 +203,7 @@ class PrepTab(QtWidgets.QWidget):
         inner.short("res", "cap")
         inner.short("temp", "inc")
         inner.long("cfg_file")
-        inner.long("spf_file", state="below")
+        inner.exchange(*E.RESULTS)
         self.inputs = {}
         for name in [s.field for s in X.switches("lpe") if s.role == "input"]:
             label, tip, _ = texts(name)
@@ -211,7 +213,7 @@ class PrepTab(QtWidgets.QWidget):
         inner.wide(QtWidgets.QLabel("Command"))
         inner.wide(prev)
         inner.end()
-        form.states = inner.states
+        form.states, self.results = inner.states, inner
         self.cfg = CfgPanel(self.setup, self.binder.changed, self.services)
         row = QtWidgets.QWidget()
         lay = QtWidgets.QHBoxLayout(row)
@@ -312,8 +314,10 @@ class PrepTab(QtWidgets.QWidget):
         step, setup = self.step(), self.setup
         files = dict((f.field, f) for f in P.step_files(setup, step))
         for key, line in self.forms[step].states.items():
-            line.show_file(files[key].path, files[key].state)
+            if key in files:                                  # else the result field that does not apply
+                line.show_file(files[key].path, files[key].state)
         if step == "lpe":
+            self.results.show_only(E.result_field(setup.extraction))
             for key, line in self.inputs.items():
                 line.show_file(files[key].path, files[key].state)
         elif step == "vec":
@@ -349,7 +353,11 @@ class PrepTab(QtWidgets.QWidget):
             self.select(step_of(field))
         elif field == "xcalibre" and self.step() not in X.STEPS:
             self.select(next(s for s in P.selected_steps(self.setup) + ["cdl"] if s in X.STEPS))
-        if field == "cfg" or field.startswith("cfg:"):
+        ex = self.setup.extraction
+        if field in E.RESULTS and field != E.result_field(ex):          # not on screen: the row that changes it
+            self.cfg.select(next((n for n, pair in enumerate(ex.cfg) if pair[0] == X.POWER_KEY), 0))
+            self.cfg.table.setFocus()
+        elif field == "cfg" or field.startswith("cfg:"):
             self.cfg.select(int(field.split(":")[1]) if ":" in field else 0)
             self.cfg.table.setFocus()
         else:

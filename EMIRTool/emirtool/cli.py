@@ -18,12 +18,14 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py --qt-report                    why Qt starts or does not start on this machine (gui/qtreport.py)
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
-Overrides for all modes: --workarea (or --workdir) --verif-dir --lib-dir --rundir --lib --cell --xcalibre --spf --mode
-(saved only by an edit in the GUI). --workarea is seen from the current directory, the other folders from the work area.
+Overrides for all modes: --workarea (or --workdir) --verif-dir --lib-dir --rundir --lib --cell --xcalibre
+--power-extract yes|no (one row of the cfg table) --spf --mode (saved only by an edit in the GUI). --workarea is seen
+from the current directory, the other folders from the work area.
 SETUP is by default emirtool.json in the current directory; without that file the registry defaults are used.
 
---write-cfg and --prep store the hash of the cfg file they wrote in the setup file (nothing else changes in it),
-so that the tool recognizes its own file the next time.
+--prep writes the cfg file and passes it to the extraction only with power extraction; --write-cfg writes it in any
+case. Both store the hash of the cfg file they wrote in the setup file (nothing else changes in it), so that the tool
+recognizes its own file the next time.
 --prep starts nothing when a result file of a selected extraction step exists, because the wrapper would leave it as it
 is; with --overwrite each of them is deleted right before its step. --force and --overwrite do not imply each other.
 Exit codes: 0 success (--prep, --run: every step 'ok'), 1 problems or a step that is not 'ok', 2 usage error or no
@@ -49,7 +51,8 @@ __all__ = ["main", "build_parser"]
 
 # option dest -> setup field
 _OVERRIDES = {"workdir": "workdir", "verif_dir": "verif_dir", "lib_dir": "lib_dir", "lib": "lib",
-              "cell": "cell", "xcalibre": "xcalibre", "spf": "spf_file", "rundir": "run.rundir", "mode": "run.mode"}
+              "cell": "cell", "xcalibre": "xcalibre", "spf": "spf_file",
+              "power_extract": "power_extract", "rundir": "run.rundir", "mode": "run.mode"}
 
 
 def _steps(text):
@@ -105,9 +108,12 @@ def build_parser():
     o.add_argument("--lib", metavar="NAME", help="library")
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
+    o.add_argument("--power-extract", choices=("yes", "no"),
+                   help="row %s of the cfg table: with yes the extraction gets the cfg file and writes the power SPF "
+                        "file, with no it runs without it and writes the SPF file" % X.POWER_KEY)
     o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
-                   help="power SPF file the extraction writes (path or glob; {date} is a run date, eight digits); of "
-                        "several matches the one modified last is used")
+                   help="power SPF file the power extraction writes (path or glob; {date} is a run date, eight "
+                        "digits); of several matches the one modified last is used")
     o.add_argument("--rundir", metavar="DIR", help="EMIR folder, in which xa is started, seen from the work area")
     o.add_argument("--mode", choices=XA.MODES, help="deck of the XA run")
     p.add_argument("--version", action="version", version="EMIRTool %s" % __version__)
@@ -118,6 +124,8 @@ def _overrides(args):
     out = dict((k, getattr(args, o)) for o, k in _OVERRIDES.items() if getattr(args, o) is not None)
     if out.get("workdir"):
         out["workdir"] = os.path.abspath(os.path.expanduser(out["workdir"]))
+    if "power_extract" in out:
+        out["power_extract"] = out["power_extract"] == "yes"
     return out
 
 
@@ -188,8 +196,12 @@ def _cmd_print(args, setup):
     for t in P.targets(setup, args.steps):
         print("%s: %s" % (t.step, t.refusal() or "%s exists (%s), and %s: --prep needs --overwrite" % (
             t.path, t.detail(), X.NO_REWRITE)))
-    if set(("lpe", "subckt")) & set(P.selected_steps(setup, args.steps)):
-        print("power SPF file: %s" % E.spf_line(setup.extraction))
+    steps, ex = P.selected_steps(setup, args.steps), setup.extraction
+    for field, label in E.RESULTS.items():
+        if ("lpe" in steps and field in E.result_fields(ex)) or ("subckt" in steps and field == "spf_file"):
+            print("%s: %s" % (label.replace("Power", "power"), E.spf_line(ex, field)))
+    if "lpe" in steps:
+        print("cfg file %s" % E.cfg_use(ex))
     for item in P.file_texts(setup, args.steps):
         what = "cfg file" if item.step == "lpe" else P.TITLES[item.step].lower()
         print("%s: %s" % (what, "%s (%s)" % (item.path, item.state) if item.path else item.state))
@@ -273,7 +285,7 @@ def _cmd_prep(args, setup, own):
         if why:
             print("PREP FAIL: not started, %s" % "; ".join(why))
             return 1
-        if "lpe" in steps:
+        if P.uses_cfg(setup, steps):
             _write_cfg(setup, own, args.force)
         jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force, found)
     except (FlowError, OSError) as e:

@@ -5,8 +5,9 @@ One JSON file, by default `emirtool.json` in the current directory. The top-leve
 the folders and the CDL, GDS and LPE steps; `subckt`, `sig` and `vec` the other preprocessing steps; `run` the XA run.
 A missing section or key gets its default. Keys this version does not know, at the top level and inside a section, are
 kept and written back. The section of a removed step (REMOVED_STEP) is dropped, with a line in Setup.notes when the step
-was selected; the former default of spf_file is replaced, with a line as well. Saving is atomic (temporary file and
-rename).
+was selected; the former default of spf_file is replaced, with a line as well. A file of version 1 or 2 is loaded with
+power extraction off, with a line (OLD_POWER_TEXT): up to 0.7.0 every extraction got the config file, and YES was only
+the default. Saving is atomic (temporary file and rename).
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
 lies under its directory. extraction.verif_dir (the extraction commands), extraction.lib_dir (the libraries that are
@@ -28,11 +29,13 @@ from . import xcalibre as X
 __all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "REMOVED_STEP", "REMOVED_TEXT", "Extraction", "Subckt", "Sig",
            "Vec", "Run", "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SETUP_NAME = "emirtool.json"
 OLD_SPF_KEY = "lpe_output"                                    # name of extraction.spf_file in version 0.1.0
 OLD_SPF_DEFAULT = "{cell}.pwr.spf"                            # its default, a guess, up to version 0.5.0
 OLD_SPF_TEXT = "spf_file was the former default %s, a guess, and is now %s" % (OLD_SPF_DEFAULT, X.SPF_DEFAULT)
+OLD_POWER_TEXT = "since 0.8.0 the config file is passed only for a power extraction, which is off after this update. " \
+                 "To get the power SPF file, %s"
 REMOVED_STEP = "config"                                       # step and section of the versions 0.2.0 to 0.3.4
 REMOVED_TEXT = "the step %s was removed in version 0.4.0: the verification folder is expected to exist" % REMOVED_STEP
 _tmp_ids = itertools.count(1)
@@ -137,11 +140,26 @@ class Extraction:
     temp: str = X.field_default("temp")
     inc: str = X.field_default("inc")
     cfg_file: str = X.field_default("cfg_file")
-    spf_file: str = X.SPF_DEFAULT                         # path or glob of the power SPF file the LPE writes
+    spf_file: str = X.SPF_DEFAULT                         # result of the LPE with power extraction: path or glob
+    spf_plain_file: str = X.SPF_PLAIN_DEFAULT             # the same without power extraction
     extra_args: dict = field(default_factory=_all_steps(""))      # step -> further arguments (shlex)
     steps: dict = field(default_factory=_all_steps(True))         # step -> selected
     cfg: list = field(default_factory=X.cfg_defaults)             # [[key, value], ...] in file order
     cfg_written_sha256: str = ""                          # of the last cfg text this tool wrote
+
+    @property
+    def power_extract(self):
+        """Power extraction: on exactly when the config table holds the key with YES. Nothing else is stored."""
+        return any(k == X.POWER_KEY and v == "YES" for k, v in self.cfg)
+
+    @power_extract.setter
+    def power_extract(self, on):
+        """Set the row of the key (command line, older setup files); a missing row is added when it has to be YES."""
+        rows = [pair for pair in self.cfg if pair[0] == X.POWER_KEY]
+        for pair in rows:
+            pair[1] = "YES" if on else "NO"
+        if on and not rows:
+            self.cfg.append([X.POWER_KEY, "YES"])
 
     def to_json(self, base_dir):
         d = OrderedDict()
@@ -314,14 +332,14 @@ class Setup:
 
     def apply(self, overrides):
         """Set fields: {'cell': ..., 'run.mode': ..., 'extra_args:cdl': ...}; a bare name is a field of
-        `extraction`."""
+        `extraction`, or its property power_extract (a bool)."""
         for key, value in (overrides or {}).items():
             if key.startswith("extra_args:"):
                 self.extraction.extra_args[key.split(":")[1]] = value
                 continue
             section, _, name = key.rpartition(".")
             obj = getattr(self, section or "extraction")
-            if name not in (f.name for f in fields(obj)):
+            if name not in (f.name for f in fields(obj)) and not isinstance(getattr(type(obj), name, None), property):
                 raise SetupError("no setup field %s" % key)
             setattr(obj, name, value)
 
@@ -405,6 +423,9 @@ class Setup:
         if s.extraction.spf_file == OLD_SPF_DEFAULT:
             s.extraction.spf_file = X.SPF_DEFAULT
             s.notes.append("setup %s: %s" % (path, OLD_SPF_TEXT))
+        if ver < 3:
+            s.extraction.power_extract = False
+            s.notes.append("setup %s: %s" % (path, OLD_POWER_TEXT % X.power_on_text(s.extraction.cfg)))
         if ver == 1:
             s._upgrade(d, base)
         s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction") + tuple(SECTIONS))

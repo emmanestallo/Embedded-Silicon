@@ -7,7 +7,7 @@ what this tool owns lies in the work area below emirtool_runs, wherever a step s
 
 Order of a run (command line and window alike):
     problems, warnings = validate(setup, steps)      any problem blocks the run
-    extract.write_cfg(setup.extraction, force)       only with the LPE step; save the setup after it
+    extract.write_cfg(setup.extraction, force)       only when uses_cfg(setup, steps); save the setup after it
     found = targets(setup, steps)                    result files of the extraction that are in the way: ask first
     runner.submit_chain(build_run(setup, steps, setup_path, force, found))
 A step starts only when the one before it ended 'ok'. The steps `subckt` and `sig` run as child processes of this
@@ -30,8 +30,8 @@ from .core import FileInfo, FlowError, Issue, check
 from .runner import Job
 
 __all__ = ["STEPS", "TITLES", "INTERNAL", "FileText", "step_on", "set_step", "selected_steps", "step_command",
-           "supply_nets", "ciw_lines", "base", "step_dir", "folders", "file_texts", "step_files", "instance_info",
-           "validate", "confirmations", "targets", "build_run", "summary"]
+           "uses_cfg", "supply_nets", "ciw_lines", "base", "step_dir", "folders", "file_texts", "step_files",
+           "instance_info", "validate", "confirmations", "targets", "build_run", "summary"]
 
 STEPS = X.STEPS + ("subckt", "sig", V.STEP)
 TITLES = dict(X.STEP_TITLES, subckt="Instance file", sig="Signal file", vec="Vector file")
@@ -68,6 +68,11 @@ def selected_steps(setup, steps=None):
     if unknown:
         raise FlowError("unknown step %s (known: %s)" % (", ".join(unknown), ", ".join(STEPS)))
     return [s for s in STEPS if s in steps]
+
+
+def uses_cfg(setup, steps=None):
+    """The run writes the config file and passes it to the extraction."""
+    return "lpe" in selected_steps(setup, steps) and setup.extraction.power_extract
 
 
 def supply_nets(setup):
@@ -196,7 +201,7 @@ def file_texts(setup, steps=None):
     """FileText of every file this tool generates in the selected steps, as the inputs are now."""
     out = []
     for step in selected_steps(setup, steps):
-        if step == "lpe":
+        if step == "lpe" and uses_cfg(setup, steps):
             try:
                 path, state = E.cfg_path(setup.extraction), E.cfg_state(setup.extraction)
             except FlowError as e:
@@ -217,18 +222,18 @@ def step_files(setup, step):
     rows = _FILES.get(step)
     if rows is None:
         rows = [("extraction", s.field, "output" if s.role == "output" else "input")
-                for s in X.switches(step) if s.kind == "file"]
-        rows += [("extraction", "spf_file", "output")] if step == "lpe" else []
+                for s in E.step_switches(setup.extraction, step) if s.kind == "file"]
+        rows += [("extraction", f, "output") for f in E.result_fields(setup.extraction)] if step == "lpe" else []
     out = []
     for section, name, role in rows:
         field = name if section == "extraction" else "%s.%s" % (section, name)
         try:
-            if name == "spf_file" and (step != "lpe" or E.spf_files(setup.extraction)):
-                chosen = E.spf_pick(setup.extraction)
+            if name in E.RESULTS and (step != "lpe" or E.spf_files(setup.extraction, name)):
+                chosen = E.spf_pick(setup.extraction, name)
                 out.append(FileInfo(field, role, chosen.path, chosen.state()))
                 continue
-            if name == "spf_file" and setup.extraction.spf_file:
-                path = core.join(E.verif_dir(setup.extraction), E.spf_text(setup.extraction))
+            if name in E.RESULTS and getattr(setup.extraction, name):
+                path = core.join(E.verif_dir(setup.extraction), E.spf_text(setup.extraction, name))
             elif getattr(getattr(setup, section), name):
                 path = _path(setup, section, name)
             else:
@@ -282,17 +287,21 @@ def _check_file(setup, section, name, problems, warnings, exist="", escape=None)
 
 def _validate_subckt(setup, steps, problems, warnings):
     ex = setup.extraction
-    if "lpe" not in steps:                                    # else checked with the LPE step
-        if "cdl" not in steps:
-            _check_file(setup, "extraction", "cdl_file", problems, warnings, " and step cdl is not selected")
+    if "lpe" not in steps and "cdl" not in steps:             # else checked with the extraction
+        _check_file(setup, "extraction", "cdl_file", problems, warnings, " and step cdl is not selected")
+    if "lpe" not in steps or "spf_file" not in E.result_fields(ex):          # no step of this run writes the file
         if not ex.spf_file:
             problems.append(Issue("spf_file", E.NO_SPF))
         elif core.check_path("spf_file", ex.spf_file, E.spf_names(ex), problems, warnings, on_command_line=False):
             E.check_spf(ex, warnings)
             try:
-                E.spf_path(ex)
+                chosen = E.spf_pick(ex)
+                if "lpe" in steps:
+                    warnings.append(Issue("spf_file", "spf_file: the extraction of this run writes no power SPF file "
+                                                      "(%s is not YES), step subckt uses the existing one %s" % (
+                                                          X.POWER_KEY, chosen.text())))
             except FlowError as e:
-                problems.append(Issue("spf_file", "%s; step lpe is not selected" % e))
+                problems.append(Issue("spf_file", "%s%s" % (e, "" if "lpe" in steps else "; step lpe is not selected")))
     elif not ex.spf_file:
         problems.append(Issue("spf_file", E.NO_SPF + ": step subckt reads that file"))
     if not subckt.INSTANCE.fullmatch(setup.subckt.instance):
@@ -402,7 +411,7 @@ def confirmations(setup, steps=None):
     """Issues for files on disk that a run would replace although this tool did not write them: ask the engineer,
     then run with force. A file whose text will only be known during the run counts by its hash."""
     steps, out, ex = selected_steps(setup, steps), [], setup.extraction
-    if "lpe" in steps and E.cfg_state(ex) == "foreign":
+    if uses_cfg(setup, steps) and E.cfg_state(ex) == "foreign":
         out.append(Issue("cfg_file", core.foreign_text(E.cfg_path(ex))))
     for step, name in (("subckt", "subckt_file"), ("sig", "sig_file")):
         if step not in steps:
@@ -496,7 +505,7 @@ def build_run(setup, steps=None, setup_path="", force=False, overwrite=()):
     problems, _ = validate(setup, steps)
     if problems:
         raise FlowError("; ".join(str(p) for p in problems))
-    if "lpe" in steps and E.cfg_state(ex) != "same":
+    if uses_cfg(setup, steps) and E.cfg_state(ex) != "same":
         raise FlowError("%s does not hold the config of this setup: write it first" % E.cfg_path(ex))
     directory, jobs, judges = E.run_dir(ex), [], []
     for step in steps:
@@ -507,7 +516,7 @@ def build_run(setup, steps=None, setup_path="", force=False, overwrite=()):
         jobs.append(Job(step_command(setup, step, force, report), step_dir(setup, step), step,
                         os.path.join(directory, step + ".console.log"), setting_hint=hint))
         judges.append(_judge(setup, step, report, tuple(overwrite)))
-    cfg = OrderedDict([("path", E.cfg_path(ex)), ("sha256", E.cfg_sha256(ex))]) if "lpe" in steps else None
+    cfg = OrderedDict([("path", E.cfg_path(ex)), ("sha256", E.cfg_sha256(ex))]) if uses_cfg(setup, steps) else None
     record = core.Record(directory, ex.workdir, jobs, setup_path, [("lib", ex.lib), ("cell", ex.cell), ("cfg", cfg)])
     for job, judge in zip(jobs, judges):
         core.attach(job, judge, record)

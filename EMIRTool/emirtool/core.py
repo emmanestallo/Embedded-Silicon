@@ -231,11 +231,12 @@ def newest(found):
                 [p for p in others if os.path.dirname(p) != folder])
 
 
-def pick(base, pattern, what):
-    """newest() of the files matching the pattern; FlowError when there is none."""
+def pick(base, pattern, what, hint=""):
+    """newest() of the files matching the pattern; FlowError, with the hint, when there is none."""
     chosen = newest(signatures(matches(base, pattern)))
     if chosen is None:
-        raise FlowError("%s: no file matches %s" % (what, pattern.replace(DATE_GLOB, DATE_TEXT)))
+        raise FlowError("%s: no file matches %s%s" % (what, pattern.replace(DATE_GLOB, DATE_TEXT),
+                                                      "; " + hint if hint else ""))
     return chosen
 
 
