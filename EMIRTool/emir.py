@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EMIRTool launcher: python3 emir.py [SETUP] [--print | --write-cfg | --extract] (see --help)."""
+"""EMIRTool launcher: python3 emir.py [SETUP] [--print | --prep | --print-run | --run] (see --help)."""
 import os
 import sys
 

@@ -1,103 +1,56 @@
 """
-extract.py -- the parasitic extraction stage: commands, emir.cfg, validation, judge, jobs of a run (no Qt).
+extract.py -- the parasitic extraction of a cell: commands, emir.cfg, validation and judge of the steps cdl, gds and
+lpe (no Qt). The chain with the other preprocessing steps is in prep.py.
 
 Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known); every switch and cfg key is unchecked
-and comes from the registry xcalibre.py. Nothing here starts a process: build_run() returns jobs for runner.JobRunner.
+and comes from the registry xcalibre.py. Nothing here starts a process.
 
-Order of a run (CLI and GUI alike):
-    problems, warnings = validate(ex)        any problem blocks the run
-    write_cfg(ex, force)                     only when the LPE step is selected; raises CfgForeignError for a file
-                                             the tool did not write; save the setup after it (ownership hash)
-    runner.submit_chain(build_run(ex))       build_run refuses a run whose cfg file is not in place
+emir.cfg is written before a run that includes the LPE step: write_cfg(ex, force) raises CfgForeignError for a file
+the tool did not write; save the setup after it (ownership hash).
 A step is judged from the files it leaves, not from its exit code alone and never from console messages: before a
 step starts, the signature of its outputs is recorded (modification time, size, inode, change time); an output is
 fresh when the signature changed. No wall clock is involved (the work directory may be on a file server with another
 clock).
 """
-import copy
 import glob
-import hashlib
-import json
-import math
 import os
 import re
-import shlex
-import shutil
-import threading
 import time
-import unicodedata
 from collections import OrderedDict
-from dataclasses import dataclass
-from datetime import datetime
 
-from . import __version__
+from . import core
 from . import xcalibre as X
-from .runner import Job
+from .core import GZIP_MAGIC, Check, FlowError, ForeignFileError, Issue, command_line, sha256
 from .setup import atomic_write_text
 
-__all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "expand", "resolve", "step_command", "command_line",
-           "selected_steps", "cfg_text", "cfg_path", "parse_cfg", "validate", "validate_cfg", "cfg_state",
-           "write_cfg", "build_run", "run_dir", "summary"]
+__all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "resolve", "step_command",
+           "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg", "validate", "validate_cfg",
+           "cfg_state", "write_cfg", "run_dir", "spf_pattern", "spf_files", "spf_path", "Judge"]
 
-OUTPUT_LABEL = "Expected result file"         # form label of lpe_output; messages name label, field and option
-_NO_OUTPUT = "%s (lpe_output, --lpe-output PATTERN) is not set" % OUTPUT_LABEL
+ExtractError = FlowError
+CfgForeignError = ForeignFileError
+SPF_LABEL = "Power SPF file"                  # form label of spf_file; messages name label, field and option
+NO_SPF = "%s (spf_file, --spf PATTERN) is not set" % SPF_LABEL
 PLACEHOLDERS = ("cell", "lib")                # {cell}, {lib}: attributes of Extraction
 FILE_FIELDS = tuple(OrderedDict.fromkeys(s.field for s in X.SWITCHES if s.kind == "file"))
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _CFG_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9_]*):[ \t]+(\S(?:.*\S)?)[ \t]*")
-_NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
-_CHUNK = 65536
 GDS_HEADER = b"\x00\x06\x00\x02"              # record length 6, record type HEADER, data type 2-byte integer
-GZIP_MAGIC = b"\x1f\x8b"
-
-
-class ExtractError(ValueError):
-    """A setup value makes the requested step impossible."""
-
-
-class CfgForeignError(ExtractError):
-    """The cfg file exists and was not written by this tool: ask the engineer, then write with force=True."""
-
-
-@dataclass(frozen=True)
-class Issue:
-    """A problem or warning. `field`: the Extraction attribute it belongs to, 'cfg:<row index>' (from 0) for one
-    cfg pair, 'cfg' for the cfg as a whole, 'extra_args:<step>', 'steps', 'line:<n>' (parse_cfg), or ''."""
-    field: str
-    text: str
-
-    def __str__(self):
-        return self.text
-
-
-@dataclass(frozen=True)
-class Check:
-    name: str                         # <step>.<check>
-    state: str                        # PASS | FAIL | SKIP
-    got: str
-    expected: str
-
-    def line(self):
-        return "%s %s got %s expected %s" % (self.state, self.name, self.got, self.expected)
 
 
 # ======================================================================== paths and commands
+def names(ex):
+    """Values of the placeholders."""
+    return OrderedDict((p, getattr(ex, p)) for p in PLACEHOLDERS)
+
+
 def expand(text, ex, escape=None):
-    """Replace {cell} and {lib} (in one pass, values are not expanded again); ExtractError for any other brace.
-    escape: function applied to the inserted names (glob.escape for a pattern)."""
-    def replace(m):
-        name = m.group(1)                         # None for a single brace
-        if name in PLACEHOLDERS:
-            value = getattr(ex, name)
-            return escape(value) if escape else value
-        raise ExtractError("%s %r (allowed: %s)" % ("stray brace" if name is None else "unknown placeholder",
-                                                    m.group(0), ", ".join("{%s}" % p for p in PLACEHOLDERS)))
-    return re.sub(r"\{([^{}]*)\}|[{}]", replace, text)
+    return core.expand(text, names(ex), escape)
 
 
 def resolve(ex, text):
     """Absolute path of a path field after placeholder expansion, seen from the work directory."""
-    return os.path.normpath(os.path.join(os.path.abspath(ex.workdir), expand(text, ex)))
+    return core.join(ex.workdir, expand(text, ex))
 
 
 def cfg_path(ex):
@@ -105,15 +58,25 @@ def cfg_path(ex):
 
 
 def run_dir(ex):
-    """Tool-owned directory with the console logs and run.json of a cell."""
-    return os.path.join(os.path.abspath(ex.workdir), "emirtool_runs", "extract", ex.cell)
+    """Tool-owned directory with the console logs and run.json of the preprocessing of a cell."""
+    return os.path.join(os.path.abspath(ex.workdir), core.RUNS, "prep", ex.cell or "_no_cell")
 
 
-def _split(text, what):
-    try:
-        return shlex.split(text)
-    except ValueError as e:
-        raise ExtractError("%s cannot be split into arguments (%s): check the quotes" % (what, e))
+def spf_pattern(ex):
+    """The power SPF field as a glob pattern; the inserted names are not read as wildcards."""
+    return expand(ex.spf_file, ex, glob.escape)
+
+
+def spf_files(ex):
+    """Files (absolute, sorted) matching the power SPF field."""
+    return core.matches(ex.workdir, spf_pattern(ex)) if ex.spf_file else []
+
+
+def spf_path(ex):
+    """The one power SPF file; FlowError when the field is empty or does not match exactly one file."""
+    if not ex.spf_file:
+        raise FlowError(NO_SPF)
+    return core.one_match(ex.workdir, spf_pattern(ex), "spf_file")
 
 
 def selected_steps(ex, steps=None):
@@ -129,7 +92,7 @@ def selected_steps(ex, steps=None):
 def step_command(ex, step):
     """Argument list of a step; relative paths as typed. An empty required value stays visible as ''."""
     selected_steps(ex, [step])
-    argv = _split(ex.xcalibre, "xcalibre command")
+    argv = core.split_args(ex.xcalibre, "xcalibre command")
     for s in X.switches(step):
         if not s.field:
             argv.append(s.name)
@@ -142,12 +105,7 @@ def step_command(ex, step):
                 raise ExtractError("%s: %s" % (s.field, e))
         if value or s.required:
             argv += [s.name, value]
-    return argv + _split(ex.extra_args.get(step, ""), "extra arguments of step %s" % step)
-
-
-def command_line(argv):
-    """Shell-quoted text of an argument list, for display and copy."""
-    return " ".join(shlex.quote(a) for a in argv)
+    return argv + core.split_args(ex.extra_args.get(step, ""), "extra arguments of step %s" % step)
 
 
 # ======================================================================== emir.cfg
@@ -156,12 +114,8 @@ def cfg_text(ex):
     return "".join("%s: %s\n" % (k, v) for k, v in ex.cfg)
 
 
-def _sha256(data):
-    return hashlib.sha256(data).hexdigest()
-
-
 def _cfg_sha256(ex):
-    return _sha256(cfg_text(ex).encode("utf-8", "backslashreplace"))
+    return sha256(cfg_text(ex).encode("utf-8", "backslashreplace"))
 
 
 def parse_cfg(text):
@@ -198,7 +152,7 @@ def _check_pairs(pairs):
             bad = "has no value"
         elif value != value.strip():
             bad = "has leading or trailing blanks: %r" % value
-        elif _has_control(value):
+        elif core.has_control(value):
             bad = "holds a line break or control character: %r" % value
         elif entry is not None and entry.kind == "yesno" and value not in ("YES", "NO"):
             bad = "wants YES or NO, got %r" % value
@@ -231,7 +185,7 @@ def cfg_state(ex):
         return "absent"
     try:
         with open(path, "rb") as fh:
-            sha = _sha256(fh.read())
+            sha = sha256(fh.read())
     except OSError:
         return "foreign"
     if sha == _cfg_sha256(ex):
@@ -249,8 +203,7 @@ def write_cfg(ex, force=False):
     path = cfg_path(ex)
     state = cfg_state(ex)
     if state == "foreign" and not force:
-        raise CfgForeignError("%s exists and was not written by this tool: it is not overwritten without "
-                              "confirmation" % path)
+        raise CfgForeignError(core.foreign_text(path))
     if state != "same":
         atomic_write_text(path, cfg_text(ex))
     ex.cfg_written_sha256 = _cfg_sha256(ex)
@@ -258,154 +211,72 @@ def write_cfg(ex, force=False):
 
 
 # ======================================================================== validation
-def _has_control(text):
-    """Line breaks, control characters and undecodable bytes (lone surrogates)."""
-    return any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in text)
-
-
-def _is_number(text):
-    """A finite number as float() reads it, in plain ASCII without blanks or '_' (it is emitted as typed)."""
-    return bool(_NUMBER.fullmatch(text)) and math.isfinite(float(text))
-
-
 def _uses(text, name):
     return "{%s}" % name in text
-
-
-def _check_text(field, value, problems, on_command_line=True):
-    """Rules of every value; True when it may be looked at further."""
-    if _has_control(value):
-        problems.append(Issue(field, "%s holds a line break or control character: %r" % (field, value)))
-        return False
-    if on_command_line and value.startswith("-") and not _is_number(value):
-        problems.append(Issue(field, "%s starts with '-' and would be read as a switch: %r" % (field, value)))
-        return False
-    return True
-
-
-def _check_path(ex, field, problems, warnings, escape=None):
-    """Rules of a non-empty path field; returns its expanded text or None."""
-    value = getattr(ex, field)
-    try:
-        path = expand(value, ex, escape)
-    except ExtractError as e:
-        problems.append(Issue(field, "%s: %s" % (field, e)))
-        return None
-    if not _check_text(field, path, problems, bool(X.field_switches(field))):
-        return None
-    if any(c.isspace() for c in path):
-        warnings.append(Issue(field, "%s holds white space: %r" % (field, path)))
-    if path.startswith("~") or "$" in path:
-        warnings.append(Issue(field, "%s: '~' and '$' are not expanded (no shell is used): %r" % (field, path)))
-    return path
-
-
-def _check_workdir(ex, problems, warnings):
-    if _has_control(ex.workdir):
-        problems.append(Issue("workdir", "workdir holds a line break or control character: %r" % ex.workdir))
-    elif not ex.workdir or not os.path.isdir(ex.workdir):
-        problems.append(Issue("workdir", "workdir: the work directory %s does not exist" % (ex.workdir or "(empty)")))
-    elif any(c.isspace() for c in ex.workdir):
-        warnings.append(Issue("workdir", "workdir holds white space: %r" % ex.workdir))
-
-
-def _check_name(ex, name, problems):
-    """Rules of lib, cell and the views."""
-    value = getattr(ex, name)
-    if not value:
-        problems.append(Issue(name, "%s is empty" % name))
-    elif any(c.isspace() for c in value):
-        problems.append(Issue(name, "%s holds white space: %r" % (name, value)))
-    elif _check_text(name, value, problems) and name == "cell" and (value in (".", "..") or "/" in value):
-        problems.append(Issue(name, "cell %r cannot name a directory (it names the run directory)" % value))
 
 
 def validate_cfg(ex):
     """(problems, warnings) of what write_cfg needs: work directory, cfg file field, cfg pairs."""
     problems, warnings = [], []
-    _check_workdir(ex, problems, warnings)
-    if not ex.cfg_file:
-        problems.append(Issue("cfg_file", "cfg_file is empty"))
-    else:
-        for name in PLACEHOLDERS:
-            if _uses(ex.cfg_file, name):
-                _check_name(ex, name, problems)
-        _check_path(ex, "cfg_file", problems, warnings)
+    check_workdir(ex, problems, warnings)
+    for name in PLACEHOLDERS:
+        if _uses(ex.cfg_file, name):
+            core.check_name(name, getattr(ex, name), problems)
+    core.check_path("cfg_file", ex.cfg_file, names(ex), problems, warnings)
     p, w = _check_pairs(ex.cfg)
     return problems + p, warnings + w
 
 
-def _command_problem(ex, word):
-    """Why the first word of the xcalibre command cannot be started, '' when it can."""
-    if "/" in word:
-        path = os.path.join(os.path.abspath(ex.workdir), word)
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return ""
-        why = "%r is not an executable file" % word
-    elif shutil.which(word):
-        return ""
-    else:
-        why = "%r is not found on PATH" % word
-    return ("xcalibre command: %s (an alias or function of the interactive shell is not visible to the tool: enter "
-            "the path of the script behind it)" % why)
+def check_workdir(ex, problems, warnings):
+    core.check_directory("workdir", ex.workdir, "work directory", problems, warnings)
+
+
+def check_xcalibre(ex, problems, warnings):
+    core.check_command("xcalibre", ex.xcalibre, "xcalibre command", ex.workdir, problems, warnings)
 
 
 def validate(ex, steps=None):
-    """(problems, warnings) of a run of `steps` (default: the selected ones), lists of Issue. Problems block it."""
+    """(problems, warnings) of the extraction steps `steps` (default: the selected ones), lists of Issue. Problems
+    block a run."""
     problems, warnings = [], []
     steps = selected_steps(ex, steps)
     if not steps:
         problems.append(Issue("steps", "steps: no step is selected"))
     lpe = "lpe" in steps
-    _check_workdir(ex, problems, warnings)
+    check_workdir(ex, problems, warnings)
 
     # ---- command and extra arguments
-    for field, text, what in [("xcalibre", ex.xcalibre, "xcalibre command")] + [
-            ("extra_args:" + s, ex.extra_args.get(s, ""), "extra arguments of step %s" % s) for s in steps]:
-        if _has_control(text):
-            problems.append(Issue(field, "%s: line break or control character in %r" % (what, text)))
-            continue
-        try:
-            words = _split(text, what)
-        except ExtractError as e:
-            problems.append(Issue(field, str(e)))
-            continue
-        if field == "xcalibre":
-            if not (words and words[0]):
-                problems.append(Issue(field, "xcalibre command is empty"))
-            elif not any(i.field == "workdir" for i in problems):
-                why = _command_problem(ex, words[0])
-                if why:
-                    problems.append(Issue(field, why))
-        if any(w.startswith("~") or "$" in w for w in words):
-            warnings.append(Issue(field, "%s: '~' and '$' are not expanded (no shell is used): %s" % (what, text)))
+    check_xcalibre(ex, problems, warnings)
+    for s in steps:
+        core.check_words("extra_args:" + s, ex.extra_args.get(s, ""), "extra arguments of step %s" % s, problems,
+                         warnings)
 
     # ---- values of the switches, each field once, in the order of the registry
     paths = OrderedDict()                                     # file field -> expanded text
     used = OrderedDict((s.field, s) for step in steps for s in X.switches(step) if s.field)
     needed = set(p for p in PLACEHOLDERS for f in used if f in FILE_FIELDS and _uses(getattr(ex, f), p))
     if lpe:
-        needed |= set(p for p in PLACEHOLDERS if _uses(ex.lpe_output, p))
+        needed |= set(p for p in PLACEHOLDERS if _uses(ex.spf_file, p))
     for field in [p for p in PLACEHOLDERS if p in needed and p not in used] + list(used):
         s = used.get(field) or X.field_switches(field)[0]
         value = getattr(ex, field)
         if s.kind == "name":
-            _check_name(ex, field, problems)
+            core.check_name(field, value, problems)
         elif not value:
             if s.required:
                 problems.append(Issue(field, "%s is empty" % field))
         elif s.kind == "file":
-            path = _check_path(ex, field, problems, warnings)
+            path = core.check_path(field, value, names(ex), problems, warnings)
             if path is not None:
                 paths[field] = path
         elif s.kind == "number":
-            if not _is_number(value):
+            if not core.is_number(value):
                 problems.append(Issue(field, "%s is not a finite number: %r (plain digits and exponent, no unit or "
                                              "suffix)" % (field, value)))
             elif s.minimum is not None and float(value) < s.minimum:
                 problems.append(Issue(field, "%s must not be below %g: %r" % (field, s.minimum, value)))
         else:
-            _check_text(field, value, problems)
+            core.check_text(field, value, problems)
 
     # ---- one path, one file: also against the file of a step that is not selected (it would be overwritten)
     seen = {}
@@ -436,11 +307,11 @@ def validate(ex, steps=None):
                 warnings.append(Issue(s.field, "%s: step %s is not selected, the existing file %s of %s is used"
                                       % (s.field, maker, path,
                                          time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)))))
-        if ex.lpe_output:
-            _check_path(ex, "lpe_output", problems, warnings, glob.escape)
+        if ex.spf_file:
+            core.check_path("spf_file", ex.spf_file, names(ex), problems, warnings, glob.escape, False)
         else:
-            warnings.append(Issue("lpe_output", _NO_OUTPUT + ": the result of the LPE step cannot be checked and the "
-                                                             "step will end 'unverified'"))
+            warnings.append(Issue("spf_file", NO_SPF + ": the result of step lpe cannot be checked and the step "
+                                                       "will end 'unverified'"))
         p, w = _check_pairs(ex.cfg)
         problems += p
         warnings += w
@@ -448,33 +319,13 @@ def validate(ex, steps=None):
 
 
 # ======================================================================== judge
-def _signature(path):
-    """(modification time in ns, size, inode, change time in ns) of a file, None when it does not exist. Inode and
-    change time show a file that was copied into place with its old time and the same size."""
-    try:
-        st = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns
-
-
-def _lpe_files(ex):
-    """Files matching the expected LPE output, sorted. Names from the setup are not read as wildcards."""
-    pattern = os.path.join(glob.escape(os.path.abspath(ex.workdir)), expand(ex.lpe_output, ex, glob.escape))
-    return sorted(set(os.path.normpath(p) for p in glob.glob(pattern) if os.path.isfile(p)))
-
-
-def _some(names, limit=5):
-    return ", ".join(names[:limit]) + (" and %d more" % (len(names) - limit) if len(names) > limit else "")
-
-
 def _scan_subckt(path, cell):
     """(number of .SUBCKT lines, first name, cell found) of a CDL file; case ignored. O(file size), and constant
     memory also for a file without line breaks: only the first 64 KiB of a line are looked at."""
     count, first, found, at_start = 0, "", False, True
     with open(path, "rb") as fh:
         while True:
-            chunk = fh.readline(_CHUNK)
+            chunk = fh.readline(core.CHUNK)
             if not chunk:
                 return count, first, found
             if at_start and chunk.lstrip()[:7].lower() == b".subckt":
@@ -487,7 +338,7 @@ def _scan_subckt(path, cell):
             at_start = chunk.endswith(b"\n")
 
 
-class _Judge(object):
+class Judge(object):
     """before() records the outputs of a step, judge() compares them after the step ended."""
 
     def __init__(self, ex, step):
@@ -500,16 +351,16 @@ class _Judge(object):
     def files(self):
         if self.out:
             return [self.out]
-        return _lpe_files(self.ex) if self.ex.lpe_output else []
+        return spf_files(self.ex)
 
     def before(self):
         if self.out:
             os.makedirs(os.path.dirname(self.out), exist_ok=True)
-        self.old = dict((p, _signature(p)) for p in self.files())
+        self.old = dict((p, core.signature(p)) for p in self.files())
         if self.step == "lpe":
             try:
                 with open(cfg_path(self.ex), "rb") as fh:
-                    self.cfg_sha = _sha256(fh.read())
+                    self.cfg_sha = sha256(fh.read())
             except OSError as e:
                 self.cfg_sha = "unreadable (%s)" % (e.strerror or e)
             want = _cfg_sha256(self.ex)
@@ -524,28 +375,22 @@ class _Judge(object):
         """(status, first_error, checks)"""
         checks = [self._check("exit", returncode == 0, returncode, "0")]
         checks += self._lpe() if self.step == "lpe" else self._export()
-        failed = [c for c in checks if c.state == "FAIL"]
-        if failed:
-            return "failed", "%s got %s expected %s" % (failed[0].name, failed[0].got, failed[0].expected), checks
-        if any(c.state == "SKIP" and c.name != "gds.header" for c in checks):
-            return "unverified", _NO_OUTPUT + ": the result was not checked; enter the file the step writes", checks
-        return "ok", "", checks
+        return core.verdict(checks, NO_SPF + ": the result was not checked; enter the file the step writes",
+                            ("gds.header",))
 
     def _check(self, name, state, got, expected):
-        if isinstance(state, bool):
-            state = "PASS" if state else "FAIL"
-        return Check("%s.%s" % (self.step, name), state, str(got), str(expected))
+        return core.check("%s.%s" % (self.step, name), state, got, expected)
 
     def _fresh(self, now):
         """now: {path: signature} of the files that exist."""
         stale = [os.path.relpath(p, os.path.abspath(self.ex.workdir)) for p in sorted(now)
                  if self.old.get(p) == now[p]]
-        return self._check("fresh", not stale, "unchanged: " + _some(stale) if stale else "new or rewritten",
+        return self._check("fresh", not stale, "unchanged: " + core.some(stale) if stale else "new or rewritten",
                            "written by this step")
 
     def _export(self):
         """Checks of the CDL and GDS export: one output file of known format."""
-        sig = _signature(self.out)
+        sig = core.signature(self.out)
         there = sig is not None and os.path.isfile(self.out)
         got = "%d bytes" % sig[1] if there else "no file %s" % self.out
         checks = [self._check("file", there and sig[1] > 0, got, "a file with content")]
@@ -571,117 +416,17 @@ class _Judge(object):
     def _lpe(self):
         want = _cfg_sha256(self.ex)
         checks = [self._check("cfg", self.cfg_sha == want, self._short(), want[:12])]
-        if not self.ex.lpe_output:
-            return checks + [self._check("output", "SKIP", "lpe_output not set", "a file with content"),
-                             self._check("fresh", "SKIP", "lpe_output not set", "written by this step")]
-        now = OrderedDict((p, _signature(p)) for p in _lpe_files(self.ex))
+        if not self.ex.spf_file:
+            return checks + [self._check("output", "SKIP", "spf_file not set", "a file with content"),
+                             self._check("fresh", "SKIP", "spf_file not set", "written by this step")]
+        now = OrderedDict((p, core.signature(p)) for p in spf_files(self.ex))
         now = OrderedDict((p, sig) for p, sig in now.items() if sig is not None)
         if not now:
-            return checks + [self._check("output", False, "no file matching %s" % expand(self.ex.lpe_output, self.ex),
+            return checks + [self._check("output", False, "no file matching %s" % expand(self.ex.spf_file, self.ex),
                                          "a file with content"),
                              self._check("fresh", "SKIP", "no file", "written by this step")]
         base = os.path.abspath(self.ex.workdir)
         empty = [os.path.relpath(p, base) for p, sig in now.items() if sig[1] == 0]
-        got = "empty: " + _some(empty) if empty else "%d file(s), %d bytes: %s" % (
-            len(now), sum(sig[1] for sig in now.values()), _some([os.path.relpath(p, base) for p in now]))
+        got = "empty: " + core.some(empty) if empty else "%d file(s), %d bytes: %s" % (
+            len(now), sum(sig[1] for sig in now.values()), core.some([os.path.relpath(p, base) for p in now]))
         return checks + [self._check("output", not empty, got, "a file with content"), self._fresh(now)]
-
-
-# ======================================================================== run
-def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-class _Record(object):
-    """run.json of a run: rewritten (atomically) at the start of the run and at every change of a step."""
-
-    def __init__(self, ex, jobs, setup_path):
-        self.workdir = os.path.abspath(ex.workdir)
-        self.dir = run_dir(ex)
-        self.lock = threading.Lock()              # a cancelled step ends in another thread than the running one
-        self.logs = dict((step, job.log_path) for step, job in jobs.items())
-        self.steps = OrderedDict((step, OrderedDict([
-            ("step", step), ("argv", list(job.argv)), ("cwd", job.cwd), ("status", "waiting"), ("returncode", None),
-            ("started", None), ("ended", None), ("elapsed_s", None), ("first_error", ""), ("checks", []),
-            ("console_log", "")])) for step, job in jobs.items())
-        self.data = OrderedDict([
-            ("tool", "EMIRTool"), ("version", __version__), ("state", "waiting"), ("result", None),
-            ("setup", os.path.abspath(setup_path) if setup_path else ""), ("lib", ex.lib), ("cell", ex.cell),
-            ("started", None), ("ended", None),
-            ("cfg", OrderedDict([("path", cfg_path(ex)), ("sha256", _cfg_sha256(ex))]) if "lpe" in jobs else None),
-            ("steps", list(self.steps.values()))])
-
-    def begin(self, step):
-        with self.lock:
-            os.makedirs(self.dir, exist_ok=True)
-            if self.data["state"] == "waiting":
-                for log in self.logs.values():    # a log of an earlier run must not pass for one of this run
-                    if os.path.lexists(log):
-                        os.unlink(log)
-                self.data.update(state="running", started=_now())
-            self.steps[step].update(status="running", started=_now(), console_log=self.logs[step])
-            self._write()
-
-    def end(self, step, result):
-        with self.lock:
-            self.steps[step].update(
-                status=result.status, returncode=result.returncode, ended=_now(),
-                elapsed_s=round(result.elapsed_s, 3), first_error=result.first_error, console_log=result.log_path,
-                checks=[OrderedDict([("name", c.name), ("state", c.state), ("got", c.got), ("expected", c.expected)])
-                        for c in result.checks])
-            left = [s for s in self.steps.values() if s["status"] in ("waiting", "running")]
-            if not left:
-                bad = [s["status"] for s in self.steps.values() if s["status"] != "ok"]
-                self.data.update(state="finished", ended=_now(), result=bad[0] if bad else "ok")
-            if os.path.isdir(self.workdir):       # never create a work directory that has gone
-                self._write()
-
-    def _write(self):
-        atomic_write_text(os.path.join(self.dir, "run.json"), json.dumps(self.data, indent=2) + "\n")
-
-
-def build_run(ex, steps=None, setup_path=""):
-    """Jobs of a run in order, for JobRunner.submit_chain or run_all(jobs, chain=True); label = step name.
-
-    Nothing is written before the first job starts. The setup is copied: later edits do not reach the run.
-    ExtractError when validate() reports a problem or the cfg file is not in place (call write_cfg first)."""
-    ex = copy.deepcopy(ex)
-    steps = selected_steps(ex, steps)
-    problems, _ = validate(ex, steps)
-    if problems:
-        raise ExtractError("; ".join(str(p) for p in problems))
-    if "lpe" in steps and cfg_state(ex) != "same":
-        raise ExtractError("%s does not hold the config of this setup: write it first" % cfg_path(ex))
-    cwd = os.path.abspath(ex.workdir)
-    hint = "the xcalibre command (setup field xcalibre, --xcalibre)"
-    jobs = OrderedDict((step, Job(step_command(ex, step), cwd, step,
-                                  os.path.join(run_dir(ex), step + ".console.log"), setting_hint=hint))
-                       for step in steps)
-    record = _Record(ex, jobs, setup_path)
-
-    def hooks(step, job):
-        judge = _Judge(ex, step)
-
-        def before():
-            if not os.path.isdir(cwd):
-                raise ExtractError("the work directory %s does not exist" % cwd)
-            record.begin(step)
-            judge.before()
-        job.before, job.judge = before, judge.judge
-        job.after = lambda result: record.end(step, result)
-    for step, job in jobs.items():
-        hooks(step, job)
-    return list(jobs.values())
-
-
-def summary(jobs, results):
-    """(state, text) of a finished run: 'PASS', 'FAIL' or 'UNVERIFIED' and the one line that says why, from the first
-    step that is not 'ok' and the file to look at."""
-    n_ok = sum(1 for r in results if r.status == "ok")
-    if n_ok == len(jobs):
-        return "PASS", "EXTRACT PASS: %d of %d steps ok" % (n_ok, len(jobs))
-    job, res = [(j, r) for j, r in zip(jobs, results) if r.status != "ok"][0]
-    state = "UNVERIFIED" if res.status == "unverified" else "FAIL"
-    look = res.log_path or os.path.join(os.path.dirname(job.log_path), "run.json")
-    return state, "EXTRACT %s: %s %s: %s%s" % (state, job.label, res.status, res.first_error,
-                                               " -- look at: " + look if os.path.exists(look) else "")

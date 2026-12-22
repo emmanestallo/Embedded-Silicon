@@ -2,13 +2,16 @@
 import ast
 import glob
 import os
+import re
 import unittest
 from dataclasses import fields
 
 from common import ROOT
 
+from emirtool import vcd2vec as V
+from emirtool import xa as XA
 from emirtool import xcalibre as X
-from emirtool.setup import Extraction
+from emirtool.setup import SECTIONS, Extraction
 
 
 class Registry(unittest.TestCase):
@@ -38,17 +41,18 @@ class Registry(unittest.TestCase):
 
     def test_everything_is_unchecked_and_listed(self):
         report = X.unchecked_report()
-        for e in X.SWITCHES + X.CFG_KEYS:
+        known = X.CONFIG_SWITCHES + X.SWITCHES + X.CFG_KEYS
+        for e in known:
             self.assertFalse(e.verified)
             self.assertEqual(e.source, "engineer's flow description, 2026-12-22")
         listed = [line.split()[0] for line in report if X.SOURCE in line]
-        self.assertEqual(listed, [e.name for e in X.SWITCHES + X.CFG_KEYS])
+        self.assertEqual(listed, [e.name for e in known])
 
     def test_readme_tables(self):
         """The tables of the README name every switch with its field label and default, and every key."""
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             rows = [line for line in fh if line.startswith("|")]
-        for s in X.SWITCHES:
+        for s in X.CONFIG_SWITCHES + X.SWITCHES + V.SWITCHES:
             if s.field and s.role != "input":
                 head = "| %s | `%s` | " % (s.label, s.name)
                 default = "| %s | " % ("`%s`" % s.default if s.default else "empty")
@@ -60,17 +64,50 @@ class Registry(unittest.TestCase):
             self.assertTrue(any(r.startswith("| `%s` |" % k.name) and r.endswith("| `%s` |\n" % k.default)
                                 for r in rows), k.name)
 
+    def test_flow_registries(self):
+        """The fields of every switch and directive exist in their section; verified entries cite a page."""
+        for s in X.CONFIG_SWITCHES + V.SWITCHES:
+            if s.field:
+                self.assertIn(s.field, [f.name for f in fields(SECTIONS[s.section])], s)
+        self.assertEqual([d.field for d in V.parameters()],
+                         [f.name for f in fields(SECTIONS["sig"]) if f.name in
+                          ("vih", "vil", "voh", "vol", "trise", "tfall", "slope", "scope")])
+        entries = XA.SWITCHES + XA.COMMANDS + XA.RA_OPTIONS + XA.RATCL
+        for e in entries:
+            self.assertEqual(e.verified, bool(re.fullmatch(r"(CR|UG) p\. [0-9]+(-[0-9]+)?", e.source)), e)
+        self.assertEqual([e.name for e in entries if not e.verified],
+                         ["-nspectre", "load_vector_file -file", "set_vector_option -vec_mode",
+                          "set_ra_option -static_pwra", "temp", "source"])
+        self.assertEqual([e.name for e in XA.COMMANDS if e.emir_only],
+                         ["set_powernet_option -report", "set_powernet_option -supply_node", "set_ra_net -selectnet",
+                          "set_ra_net_type -pwnet"])
+
+    def test_every_registry_lists_what_is_unchecked(self):
+        text = "\n".join(V.unchecked_report())
+        for e in V.SWITCHES + tuple(V.parameters()) + V.PINS:
+            self.assertIn("  %s " % e.name, text)
+        text = "\n".join(XA.unchecked_report())
+        for e in XA.SWITCHES + XA.COMMANDS + XA.RA_OPTIONS + XA.RATCL + (XA.XA_CMD, XA.LAYOUT):
+            self.assertEqual("  %s " % e.name in text, not e.verified, e.name)
+
     def test_names_are_spelled_only_in_the_registry(self):
-        names = set(e.name for e in X.SWITCHES + X.CFG_KEYS)
+        exact = set(e.name for e in X.CONFIG_SWITCHES + X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES
+                    + tuple(V.parameters()))
+        inside = set(t for e in XA.COMMANDS + XA.RA_OPTIONS for t in (e.command, e.option)) | {
+            XA.RATCL_WINDOWS.name, XA.SSL2_VARIABLE, "xa_cmd=", "simulator lang"}
         files = [p for p in glob.glob(os.path.join(ROOT, "emirtool", "*.py"))
-                 + glob.glob(os.path.join(ROOT, "emirtool", "gui", "*.py")) if not p.endswith("xcalibre.py")]
-        self.assertGreaterEqual(len(files), 5)
+                 + glob.glob(os.path.join(ROOT, "emirtool", "gui", "*.py"))
+                 if os.path.basename(p) not in ("xcalibre.py", "vcd2vec.py", "xa.py")]
+        self.assertGreaterEqual(len(files), 12)
         for path in files:
             with open(path, encoding="utf-8") as fh:
                 tree = ast.parse(fh.read())
-            found = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                     and n.value in names]
-            self.assertEqual(found, [], path)
+            docs = set(id(n.body[0].value) for n in ast.walk(tree) if isinstance(
+                n, (ast.Module, ast.ClassDef, ast.FunctionDef)) and n.body and isinstance(n.body[0], ast.Expr))
+            texts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                     and id(n) not in docs]
+            self.assertEqual([t for t in texts if t in exact or any(
+                re.search(r"(?<![\w-])%s(?!\w)" % re.escape(n), t) for n in inside)], [], path)
 
 
 if __name__ == "__main__":

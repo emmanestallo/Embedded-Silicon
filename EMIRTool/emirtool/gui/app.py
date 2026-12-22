@@ -24,10 +24,9 @@ def _prefer_pyqt5():
 
 def open_setup(setup_path, overrides=None):
     """The Setup the window starts with: the file, or the defaults when there is none (nothing is written). The
-    overrides {Extraction field: value} are in the form and reach the file with the next edit."""
+    overrides {setup field: value} (Setup.apply) are in the form and reach the file with the next edit."""
     setup = Setup.load(setup_path) if os.path.lexists(setup_path) else Setup.new(setup_path)
-    for name, value in (overrides or {}).items():
-        setattr(setup.extraction, name, value)
+    setup.apply(overrides)
     return setup
 
 
@@ -42,7 +41,7 @@ def main(setup_path, overrides=None, theme_name=None):
         from pyqtgraph.Qt import QtWidgets
     except Exception as e:                    # pyqtgraph raises a plain Exception when it finds no binding
         print("the GUI cannot start (%s): install its packages with python3 -m pip install --user -r "
-              "requirements.txt; --print, --write-cfg, --extract and --unchecked work without them" % e,
+              "requirements.txt; --print, --prep, --print-run, --run and --unchecked work without them" % e,
               file=sys.stderr)
         return 2
     from . import theme

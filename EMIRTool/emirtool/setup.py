@@ -1,10 +1,11 @@
 """
 setup.py -- the setup data model and its JSON file (no Qt).
 
-One JSON file, by default `emirtool.json` in the current directory. The top-level key `extraction` holds stage 1
-(parasitic extraction); later stages add their own keys. Keys this version does not know, at the top level and
-inside `extraction`, are kept and written back. The work directory is absolute in memory; in the file it is relative
-to the setup file when it lies under the file's directory. Saving is atomic (temporary file + rename).
+One JSON file, by default `emirtool.json` in the current directory. The top-level key `extraction` holds the design,
+the work directory and the CDL, GDS and LPE steps; `config`, `subckt`, `sig` and `vec` the other preprocessing steps;
+`run` the XA run. A missing section or key gets its default. Keys this version does not know, at the top level and
+inside a section, are kept and written back. The work and run directories are absolute in memory; in the file they
+are relative to the setup file when they lie under its directory. Saving is atomic (temporary file + rename).
 
 Every value is text exactly as typed, because it goes to the command line as typed (`10e-15` stays `10e-15`).
 """
@@ -14,13 +15,16 @@ import os
 from collections import OrderedDict
 from dataclasses import dataclass, field, fields
 
+from . import vcd2vec as V
+from . import xa as XA
 from . import xcalibre as X
 
-__all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "Extraction", "Setup", "default_setup_path",
-           "atomic_write_text"]
+__all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "Extraction", "Config", "Subckt", "Sig", "Vec", "Run",
+           "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
 
 SCHEMA_VERSION = 1
 SETUP_NAME = "emirtool.json"
+OLD_SPF_KEY = "lpe_output"                                    # name of extraction.spf_file in version 0.1.0
 _tmp_ids = itertools.count(1)
 
 
@@ -30,7 +34,12 @@ class SetupError(Exception):
 
 # ======================================================================== helpers
 def atomic_write_text(path, text):
-    """Write text (UTF-8, LF) to path via a temporary file in the same directory and an atomic rename.
+    """Write text (UTF-8, LF) to path: see atomic_write_bytes."""
+    return atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def atomic_write_bytes(path, data):
+    """Write data to path via a temporary file in the same directory and an atomic rename.
 
     An existing file keeps its permission bits; a new one gets the usual ones (umask), so that a file
     written for a flow stays readable for the group as a hand-made one is."""
@@ -40,8 +49,8 @@ def atomic_write_text(path, text):
     tmp = os.path.join(d, ".%s.%d.%d.tmp" % (os.path.basename(path), os.getpid(), next(_tmp_ids)))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         try:
@@ -114,7 +123,7 @@ class Extraction:
     temp: str = X.field_default("temp")
     inc: str = X.field_default("inc")
     cfg_file: str = X.field_default("cfg_file")
-    lpe_output: str = ""                                  # path or glob of the extracted netlist; unknown
+    spf_file: str = "{cell}.pwr.spf"                      # path or glob of the power SPF file the LPE writes
     extra_args: dict = field(default_factory=_all_steps(""))      # step -> further arguments (shlex)
     steps: dict = field(default_factory=_all_steps(True))         # step -> selected
     cfg: list = field(default_factory=X.cfg_defaults)             # [[key, value], ...] in file order
@@ -132,7 +141,9 @@ class Extraction:
 
     @classmethod
     def from_json(cls, d, base_dir):
-        d = _table(d, "extraction")
+        d = dict(_table(d, "extraction"))
+        if d.get("spf_file") is None and d.get(OLD_SPF_KEY):  # 0.1.0; its empty default gives the new default
+            d["spf_file"] = d[OLD_SPF_KEY]
         ex = cls(workdir=os.path.abspath(base_dir))
         for f in fields(cls):
             if f.name not in ("workdir", "extra_args", "steps", "cfg"):
@@ -162,12 +173,139 @@ class Extraction:
         return ex
 
 
+def _default(switches, name):
+    return next(s.default for s in switches if s.field == name)
+
+
+def _parameter(name):
+    return next(d.default for d in V.parameters() if d.field == name)
+
+
+@dataclass
+class Config:
+    """Technology config, once per workspace."""
+    selected: bool = False
+    tech: str = _default(X.CONFIG_SWITCHES, "tech")
+    cdslib: str = _default(X.CONFIG_SWITCHES, "cdslib")
+    config_output: str = ".config"                        # file the step writes; name unchecked
+    extra_args: str = ""
+
+
+@dataclass
+class Subckt:
+    """Instance file: the cell at the top level of the simulation."""
+    selected: bool = False
+    instance: str = "XI0"
+    subckt_file: str = "I0.subckt"
+
+
+@dataclass
+class Sig:
+    """Signal file of the vector conversion."""
+    selected: bool = False
+    get_pins: str = "get_pins.il"                         # SKILL script of the engineer
+    sig_raw: str = "{cell}.pins.sig"                      # what the script writes
+    sig_file: str = _default(V.SWITCHES, "sig_file")
+    vih: str = _parameter("vih")
+    vil: str = _parameter("vil")
+    voh: str = _parameter("voh")
+    vol: str = _parameter("vol")
+    trise: str = _parameter("trise")
+    tfall: str = _parameter("tfall")
+    slope: str = _parameter("slope")
+    scope: str = _parameter("scope")
+
+
+@dataclass
+class Vec:
+    """Vector conversion."""
+    selected: bool = False
+    vcd2vec: str = V.DEFAULT_COMMAND
+    vcd_file: str = _default(V.SWITCHES, "vcd_file")
+    vec_file: str = _default(V.SWITCHES, "vec_file")
+    extra_args: str = ""
+
+
+@dataclass
+class Run:
+    """The XA run. Multi-line fields are texts with line breaks; relative paths are seen from the run directory."""
+    rundir: str = ""                                      # '' = the work directory; absolute in memory
+    xa: str = XA.DEFAULT_COMMAND
+    format: str = XA.FORMAT.name
+    mode: str = XA.MODES[0]
+    deck_file: str = "{cell}_{mode}.sp"
+    output: str = "{mode}/{cell}/{run}"                   # {run}: first unused run001, run002, ...
+    xa_cfg: str = "xa.cfg"
+    ratcl: str = "ra.ratcl"
+    windows: list = field(default_factory=list, metadata={"row": (str, str)})       # [start, stop]
+    header: str = XA.DEFAULT_HEADER
+    temp: str = "125"
+    tran_step: str = ""
+    tran_stop: str = ""
+    models: str = ""
+    model_syntax: str = "spectre"                         # spectre | spice
+    use_vec: bool = False
+    vec_mode: str = "hsim"
+    supplies: list = field(default_factory=lambda: [["VDD", "", True], ["VSS", "0", False]],
+                           metadata={"row": (str, str, bool)})                      # [net, voltage, analysed]
+    netlist: str = ""                                     # '' = the CDL file of the extraction
+    probes: str = XA.DEFAULT_PROBES
+    extra_lines: str = ""
+    extra_args: str = ""
+    env: str = ""                                         # NAME=VALUE lines
+    done_text: str = ""                                   # text of the log that marks a complete run
+    expect_initial: str = ""                              # result file patterns, one per line
+    expect_emir: str = "*.rasim*"
+
+
+SECTIONS = OrderedDict((("config", Config), ("subckt", Subckt), ("sig", Sig), ("vec", Vec), ("run", Run)))
+
+
+def _section_to_json(obj, base_dir):
+    d = OrderedDict((f.name, getattr(obj, f.name)) for f in fields(obj))
+    if d.get("rundir"):
+        d["rundir"] = _rel(d["rundir"], base_dir)
+    return d
+
+
+def _bool(v, key):
+    if not isinstance(v, bool):
+        raise SetupError("%s must be true or false, got %r" % (key, v))
+    return v
+
+
+def _section_from_json(name, d, base_dir):
+    d, obj = _table(d, name), SECTIONS[name]()
+    for f in fields(obj):
+        key, value, old = "%s.%s" % (name, f.name), d.get(f.name), getattr(obj, f.name)
+        if value is None:
+            continue
+        if isinstance(old, bool):
+            value = _bool(value, key)
+        elif isinstance(old, str):
+            value = _text(value, key, old)
+        else:
+            shape = f.metadata["row"]
+            if not isinstance(value, list) or any(not isinstance(r, list) or len(r) != len(shape) for r in value):
+                raise SetupError("%s must be a list of rows with %d values" % (key, len(shape)))
+            value = [[_bool(v, key) if t is bool else _text(v, key, "") for t, v in zip(shape, r)] for r in value]
+        setattr(obj, f.name, value)
+    if name == "run" and obj.rundir:
+        obj.rundir = os.path.normpath(os.path.join(os.path.abspath(base_dir), os.path.expanduser(obj.rundir)))
+    return obj
+
+
 @dataclass
 class Setup:
     extraction: Extraction = field(default_factory=Extraction)
     path: str = ""                                                # the setup file; '' = not saved yet
+    config: Config = field(default_factory=Config)
+    subckt: Subckt = field(default_factory=Subckt)
+    sig: Sig = field(default_factory=Sig)
+    vec: Vec = field(default_factory=Vec)
+    run: Run = field(default_factory=Run)
     extra: dict = field(default_factory=OrderedDict)              # unknown top-level keys, written back
-    extraction_extra: dict = field(default_factory=OrderedDict)   # unknown keys of `extraction`, written back
+    section_extra: dict = field(default_factory=OrderedDict)      # section -> its unknown keys, written back
 
     @classmethod
     def new(cls, path=None):
@@ -175,9 +313,31 @@ class Setup:
         path = os.path.abspath(str(path)) if path else default_setup_path()
         return cls(Extraction(workdir=os.path.dirname(path)), path)
 
+    def apply(self, overrides):
+        """Set fields: {'cell': ..., 'run.mode': ..., 'extra_args:cdl': ...}; a bare name is a field of
+        `extraction`."""
+        for key, value in (overrides or {}).items():
+            if key.startswith("extra_args:"):
+                self.extraction.extra_args[key.split(":")[1]] = value
+                continue
+            section, _, name = key.rpartition(".")
+            obj = getattr(self, section or "extraction")
+            if name not in (f.name for f in fields(obj)):
+                raise SetupError("no setup field %s" % key)
+            setattr(obj, name, value)
+
+    def get(self, key):
+        """Value of a field, named as in apply()."""
+        if key.startswith("extra_args:"):
+            return self.extraction.extra_args.get(key.split(":")[1], "")
+        section, _, name = key.rpartition(".")
+        return getattr(getattr(self, section or "extraction"), name)
+
     def dumps(self, base_dir):
         d = OrderedDict([("version", SCHEMA_VERSION), ("extraction", self.extraction.to_json(base_dir))])
-        for target, extra in ((d["extraction"], self.extraction_extra), (d, self.extra)):
+        for name in SECTIONS:
+            d[name] = _section_to_json(getattr(self, name), base_dir)
+        for target, extra in [(d[n], x) for n, x in self.section_extra.items()] + [(d, self.extra)]:
             for k, v in extra.items():
                 target.setdefault(k, v)
         return json.dumps(d, indent=2) + "\n"
@@ -211,10 +371,14 @@ class Setup:
             ver = d.get("version", SCHEMA_VERSION)
             if isinstance(ver, bool) or not isinstance(ver, int) or not 1 <= ver <= SCHEMA_VERSION:
                 raise SetupError("version %r is not supported (this tool reads up to %d)" % (ver, SCHEMA_VERSION))
-            s = cls(Extraction.from_json(d.get("extraction"), os.path.dirname(path)), path)
+            base = os.path.dirname(path)
+            s = cls(Extraction.from_json(d.get("extraction"), base), path)
+            for name in SECTIONS:
+                setattr(s, name, _section_from_json(name, d.get(name), base))
         except SetupError as e:
             raise SetupError("setup %s: %s" % (path, e))
-        s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction"))
-        known = set(f.name for f in fields(Extraction))
-        s.extraction_extra = OrderedDict((k, v) for k, v in (d.get("extraction") or {}).items() if k not in known)
+        s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction") + tuple(SECTIONS))
+        for name in ("extraction",) + tuple(SECTIONS):
+            known = set(f.name for f in fields(getattr(s, name))) | ({OLD_SPF_KEY} if name == "extraction" else set())
+            s.section_extra[name] = OrderedDict((k, v) for k, v in (d.get(name) or {}).items() if k not in known)
         return s

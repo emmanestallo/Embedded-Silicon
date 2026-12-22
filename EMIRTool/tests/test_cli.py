@@ -6,9 +6,11 @@ import subprocess
 import sys
 import unittest
 
-from common import FAKE_CMD, GOLDEN, ROOT, WorkDir, alive, wait_for
+from common import FAKE_CMD, GOLDEN, ROOT, FlowDir, WorkDir, alive, wait_for
 
 from emirtool import __version__
+from emirtool import vcd2vec as V
+from emirtool import xa as XA
 from emirtool import xcalibre as X
 from emirtool.setup import Setup
 
@@ -47,7 +49,8 @@ class Cli(WorkDir):
 
     def test_unchecked_and_version(self):
         rc, out, _ = self.emir("--unchecked")
-        self.assertEqual((rc, out), (0, X.unchecked_report()))
+        self.assertEqual((rc, out), (0, X.unchecked_report() + [""]
+                                     + V.unchecked_report() + [""] + XA.unchecked_report()))
         self.assertEqual(self.emir("--version")[:2], (0, ["EMIRTool %s" % __version__]))
 
     def test_usage_errors(self):
@@ -99,12 +102,12 @@ class Cli(WorkDir):
 
     def test_extract_pass(self):
         rc, out, err = self.emir("--extract", *(STUB + OUT))
-        self.assertEqual((rc, out[-1], err), (0, "EXTRACT PASS: 3 of 3 steps ok", ""))
+        self.assertEqual((rc, out[-1], err), (0, "PREP PASS: 3 of 3 steps ok", ""))
         self.assertEqual(sum(x.startswith("PASS ") for x in out), 12)
         self.assertEqual(sum(x.startswith("[") and FAKE_CMD in x for x in out), 3)
         self.assertEqual([c["cwd"] for c in self.trace()], [self.d] * 3)
         rc, out, _ = self.emir("--extract", "--steps", "gds,cdl", *STUB)
-        self.assertEqual((rc, out[-1]), (0, "EXTRACT PASS: 2 of 2 steps ok"))
+        self.assertEqual((rc, out[-1]), (0, "PREP PASS: 2 of 2 steps ok"))
         self.assertEqual([c["step"] for c in self.trace()][3:], ["cdl", "gds"])
 
     def test_extract_with_setup_file(self):
@@ -113,26 +116,26 @@ class Cli(WorkDir):
         p = subprocess.run(EMIR + [self.path("emirtool.json"), "--extract"], cwd=self.path("elsewhere"),
                            stdout=subprocess.PIPE, universal_newlines=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout)
-        run = json.loads(self.read("emirtool_runs/extract/mycell/run.json"))
+        run = json.loads(self.read("emirtool_runs/prep/mycell/run.json"))
         self.assertEqual(run["setup"], self.path("emirtool.json"))
         self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.cfg_written_sha256, run["cfg"]["sha256"])
 
     def test_extract_fail(self):
         os.environ["FAKE_XCALIBRE"] = "exit-gds=3"
         rc, out, _ = self.emir("--extract", *(STUB + OUT))
-        self.assertEqual((rc, out[-1]), (1, "EXTRACT FAIL: gds failed: gds.exit got 3 expected 0 -- look at: "
-                                         + self.path("emirtool_runs/extract/mycell/gds.console.log")))
+        self.assertEqual((rc, out[-1]), (1, "PREP FAIL: gds failed: gds.exit got 3 expected 0 -- look at: "
+                                         + self.path("emirtool_runs/prep/mycell/gds.console.log")))
         self.assertIn("[lpe] skipped, 0.0 s", out)
 
     def test_extract_unverified(self):
-        rc, out, _ = self.emir("--extract", *STUB)
+        rc, out, _ = self.emir("--extract", "--spf", "", *STUB)
         self.assertEqual(rc, 1)
-        self.assertTrue(out[-1].startswith("EXTRACT UNVERIFIED: lpe unverified: "), out[-1])
-        self.assertIn("Expected result file (lpe_output, --lpe-output PATTERN) is not set", out[-1])
+        self.assertTrue(out[-1].startswith("PREP UNVERIFIED: lpe unverified: "), out[-1])
+        self.assertIn("Power SPF file (spf_file, --spf PATTERN) is not set", out[-1])
 
     def test_extract_not_started(self):
         rc, out, _ = self.emir("--extract", "--cell", "mycell", "--xcalibre", FAKE_CMD)
-        self.assertEqual((rc, out[-1]), (1, "EXTRACT FAIL: not started, 1 problem(s)"))
+        self.assertEqual((rc, out[-1]), (1, "PREP FAIL: not started, 1 problem(s)"))
         self.write("emir.cfg", b"mine\n")
         rc, out, _ = self.emir("--extract", *(STUB + OUT))
         self.assertEqual(rc, 1)
@@ -141,7 +144,7 @@ class Cli(WorkDir):
         self.assertEqual(self.emir("--extract", "--force", *(STUB + OUT))[0], 0)
         rc, out, _ = self.emir("--extract", "--xcalibre", "/no/xcalibre", *(NAMES + OUT))
         self.assertEqual(rc, 1)
-        self.assertEqual(out[-1], "EXTRACT FAIL: not started, 1 problem(s)")
+        self.assertEqual(out[-1], "PREP FAIL: not started, 1 problem(s)")
         self.assertIn("problem: xcalibre command: '/no/xcalibre' is not an executable file (an alias", "\n".join(out))
 
     def test_signals_cancel_the_run(self):
@@ -156,7 +159,7 @@ class Cli(WorkDir):
             p.send_signal(sig)
             out, err = p.communicate(timeout=30)
             self.assertEqual((p.returncode, err), (1, ""))
-            self.assertTrue(out.splitlines()[-1].startswith("EXTRACT FAIL: cdl cancelled: cancelled by the user"), out)
+            self.assertTrue(out.splitlines()[-1].startswith("PREP FAIL: cdl cancelled: cancelled by the user"), out)
             wait_for(lambda: not alive(call["pid"]) and not alive(call["child"]))
 
     def test_closed_pipe(self):
@@ -177,6 +180,104 @@ class Cli(WorkDir):
         self.assertEqual(rc, 2)
         self.assertIn("no pyqtgraph here", err)
         self.assertIn("requirements.txt", err)
+
+
+
+class FlowCli(FlowDir):
+    """The modes of the whole flow; the setup file holds the stubs."""
+
+    def setUp(self):
+        super(FlowCli, self).setUp()
+        self.s.save()
+
+    def emir(self, *args):
+        p = subprocess.run(EMIR + list(args), cwd=self.d, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=60)
+        self.assertNotIn("Traceback", p.stderr)
+        return p.returncode, p.stdout.splitlines(), p.stderr
+
+    def test_whole_flow(self):
+        rc, out, _ = self.emir("--prep", "--steps", "config,cdl,gds,lpe,subckt,sig,vec")
+        self.assertEqual((rc, out[-1]), (0, "PREP PASS: 7 of 7 steps ok"))
+        self.assertEqual(sum(x.startswith("PASS ") for x in out), 25)
+        rc, out, _ = self.emir("--run", "--mode", "initial")
+        self.assertEqual((rc, out[-1]), (0, "RUN PASS: 3 of 3 checks ok"))
+        self.s.run.windows = [["9n", "10n"]]
+        self.s.save()
+        rc, out, _ = self.emir("--run", "--mode", "emir")
+        self.assertEqual((rc, out[-1]), (0, "RUN PASS: 4 of 4 checks ok"))
+        path = self.path("ra.ratcl")
+        self.assertIn("%s: old line: swin 1n 2n" % path, out)
+        self.assertIn("%s: new line: swin 9n 10n" % path, out)
+
+    def test_print_writes_nothing(self):
+        before = sorted(os.listdir(self.d))
+        rc, out, _ = self.emir("--print", "--steps", "subckt,sig")
+        self.assertEqual(rc, 1)
+        self.assertIn('sig: type in the Virtuoso CIW: load("get_pins.il")', out)
+        self.assertIn("#out B[[3:0]]", out)
+        rc, out, _ = self.emir("--print-run")
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("mycell.cdl does not exist" in x for x in out))
+        self.extracted()
+        before += ["CDLOUT", "I0.subckt", "mycell.pwr.spf", "mycell.vec"]
+        self.write("mycell_emir.sp", b"mine")
+        self.s.run.windows = [["9n", "10n"]]
+        self.s.save()
+        rc, out, _ = self.emir("--print-run", "--mode", "emir")
+        self.assertEqual(rc, 0, out)
+        for line in ("deck: %s (foreign)" % self.path("mycell_emir.sp"), "vvdd VDD 0 dc=0.9", "old line: swin 1n 2n",
+                     "new line: swin 9n 10n", "xa.cfg: -pwra 1, -ratcl ra.ratcl"):
+            self.assertIn(line, out)
+        self.assertTrue(any(x.startswith("needs --force: ") for x in out))
+        self.assertEqual(sorted(os.listdir(self.d)), sorted(before + ["mycell_emir.sp"]))
+
+    def test_refusals(self):
+        rc, out, _ = self.emir("--run")
+        self.assertEqual(rc, 1)
+        self.assertRegex(out[-1], r"^RUN FAIL: not started, \d problem\(s\)$")
+        self.extracted()
+        self.write("mycell_initial.sp", b"mine")
+        rc, out, _ = self.emir("--run")
+        self.assertEqual(rc, 1)
+        self.assertIn("(--force does it)", out[-1])
+        self.assertEqual(self.emir("--run", "--force")[0], 0)
+        self.write("I0.subckt", b"mine")
+        rc, out, _ = self.emir("--prep", "--steps", "subckt")
+        self.assertEqual((rc, "--force" in out[-1], self.read("I0.subckt")), (1, True, b"mine"))
+        self.assertEqual(self.emir("--prep", "--steps", "subckt", "--force")[0], 0)
+        for args in (["--print-run", "--force"], ["--run", "--steps", "cdl"], ["--run", "--mode", "x"],
+                     ["--run", "--prep"], ["make-sig"], ["make-subckt", "--nope"]):
+            self.assertEqual(self.emir(*args)[0], 2, args)
+
+    def test_run_directory_override(self):
+        self.extracted()
+        os.mkdir(self.path("sim"))
+        rc, out, _ = self.emir("--print-run", "--rundir", "sim")
+        self.assertIn("run directory: " + self.path("sim"), out)
+        self.assertEqual(rc, 1)
+
+    def test_scopes(self):
+        self.assertEqual(self.emir("--scopes", "mycell.vcd")[:2],
+                         (0, ["tb\tmodule", "tb.dut\tmodule", "tb.dut.u1\tbegin", "tb.dut.u2\tmodule"]))
+        rc, out, err = self.emir("--scopes", "xa.cfg")
+        self.assertEqual((rc, out), (1, []))
+        self.assertIn("not a VCD header", err)
+
+    def test_steps_by_hand(self):
+        self.extracted()
+        os.unlink(self.path("I0.subckt"))
+        args = ["make-subckt", "--cell", "mycell", "--cdl", "CDLOUT/mycell.cdl", "--spf", "mycell.pwr.spf"]
+        rc, out, _ = self.emir(*args)
+        self.assertEqual((rc, out[-1], len(out)), (0, "STEP PASS: I0.subckt", 7))
+        self.write("mycell.pwr.spf", b".SUBCKT mycell B A VDD VSS\n")
+        rc, out, _ = self.emir(*args)
+        self.assertEqual(rc, 1)
+        self.assertTrue(out[-1].startswith("STEP FAIL: subckt.pins got position 1: CDL A, SPF B"), out[-1])
+        rc, out, _ = self.emir("make-sig", "--raw", "mycell.pins.sig", "--out", "x.sig", "--vih", "1", "--voh", "1",
+                               "--scope", "tb", "--supply", "VDD")
+        self.assertEqual((rc, out[-1]), (0, "STEP PASS: x.sig"))
+        self.assertIn(b"#in VSS\n#out B[[3:0]]\n", self.read("x.sig"))
 
 
 if __name__ == "__main__":

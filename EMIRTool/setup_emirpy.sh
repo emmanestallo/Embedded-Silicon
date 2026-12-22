@@ -1,0 +1,426 @@
+#!/usr/bin/env bash
+# setup_emirpy.sh -- create or update the Python environment `emirpy` of EMIRTool, check it, enable it.
+#
+#   ./setup_emirpy.sh [options]          from any shell (tcsh too): install, check, print how to enable it
+#   source setup_emirpy.sh [options]     from bash or zsh: the same, then enable it in this shell
+#
+# Options: see usage() below or --help. Environment: EMIRPY_DIR, PYTHON (the options win).
+# Needs: bash 3.2 or newer, Python 3.8 or newer with its venv module. No root; nothing is installed outside the
+# environment directory (pip keeps its usual download cache).
+# Exit code (return code when sourced): 0 SETUP PASS, 1 SETUP FAIL, 2 usage error.
+#
+# Part 1 runs in the calling shell when the file is sourced: POSIX syntax only, valid under `set -e` and `set -u`,
+# names with the prefix _emirpy_ which are unset again. All work is done by part 2 in a bash process of its own.
+# A script that sources this file without options passes its own arguments on (a rule of bash and zsh).
+
+# ================================================================ part 1: how was the file started
+_emirpy_self=
+if [ -n "${ZSH_VERSION:-}" ]; then
+    case "${ZSH_EVAL_CONTEXT:-}" in
+        *:file*) eval '_emirpy_self=${(%):-%x}' ;;
+        *) exec bash "$0" "$@" ;;                             # zsh setup_emirpy.sh
+    esac
+elif [ -n "${BASH_VERSION:-}" ]; then
+    if [ "$BASH_SOURCE" != "$0" ]; then
+        _emirpy_self=$BASH_SOURCE
+    fi
+else
+    case "$0" in
+        *setup_emirpy.sh) exec bash "$0" "$@" ;;              # sh setup_emirpy.sh, with an sh that is not bash
+        *) unset _emirpy_self
+           echo "setup_emirpy.sh: source it from bash or zsh, or execute it" >&2
+           return 2 ;;
+    esac
+fi
+
+if [ -n "$_emirpy_self" ]; then
+    _emirpy_rc=0
+    _emirpy_dir=
+    _EMIRPY_MODE=sourced command bash "$_emirpy_self" "$@" || _emirpy_rc=$?
+    if [ "$_emirpy_rc" -eq 0 ]; then
+        _emirpy_dir=$(_EMIRPY_MODE=where command bash "$_emirpy_self" "$@") || _emirpy_rc=$?
+    fi
+    if [ -n "$_emirpy_dir" ]; then                            # empty after --help
+        . "$_emirpy_dir/bin/activate" || _emirpy_rc=1
+        if [ "$(command -v python)" = "${VIRTUAL_ENV:-}/bin/python" ]; then
+            echo "emirpy is active: $VIRTUAL_ENV/bin/python"
+        else
+            echo "emirpy is active, but 'python' is an alias or function of this shell: use ${VIRTUAL_ENV:-}/bin/python"
+        fi
+    fi
+    unset _emirpy_self _emirpy_dir
+    eval "unset _emirpy_rc; return $_emirpy_rc"
+fi
+unset _emirpy_self
+
+# ================================================================ part 2: the work, in a process of its own
+MIN_MINOR=8                                                   # Python 3.8, as emir.py
+NEWEST_MINOR=13                                               # python3.13 ... python3.8 are tried after python3
+mode=${_EMIRPY_MODE:-executed}                                # executed | sourced | where (print the directory only)
+unset _EMIRPY_MODE CDPATH
+
+usage() {
+    cat <<'TEXT'
+Create or update the Python environment emirpy of EMIRTool, check it and enable it.
+
+  ./setup_emirpy.sh [options]        install, check, print how to enable the environment (any shell)
+  source setup_emirpy.sh [options]   the same, then enable it in the calling shell (bash, zsh)
+
+Options:
+  --dir DIR       environment directory (default: $EMIRPY_DIR, else emirpy beside this script)
+  --python EXE    interpreter for a new environment (default: $PYTHON, else python3 when it is 3.8 or newer,
+                  else the newest of python3.13 ... python3.8 on PATH)
+  --wheels DIR    install from the wheel files in DIR, without network access
+  --recreate      remove the environment and build it again
+  --test          run the unit tests of EMIRTool with the environment as the last check
+  -h, --help      this text
+
+Run it again after a change of requirements.txt: an existing environment is updated in place.
+Each check prints PASS, FAIL or SKIP; the last line is SETUP PASS or SETUP FAIL.
+Exit code: 0 pass, 1 fail, 2 usage error.
+TEXT
+}
+
+usage_error() {
+    echo "setup_emirpy.sh: $1 (see --help)" >&2
+    exit 2
+}
+
+absolute() {                                                  # absolute path; as short as its existing part allows
+    local p=$1 parent
+    case "$p" in /*) ;; *) p=$PWD/$p ;; esac
+    while [ "$p" != / ] && [ "$p" != "${p%/}" ]; do p=${p%/}; done
+    parent=$(dirname -- "$p")
+    if [ -d "$p" ]; then
+        p=$(cd -- "$p" && { [ -L "$p" ] && pwd -P || pwd; })  # a link: work on the directory, not on the link
+    elif [ -d "$parent" ]; then
+        parent=$(cd -- "$parent" && pwd)
+        p=${parent%/}/$(basename -- "$p")
+    fi
+    printf '%s\n' "$p"
+}
+
+quoted() {                                                    # for a command line of bash, zsh, csh and tcsh
+    case "$1" in
+        *[!A-Za-z0-9_./+:@%-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# ---------------------------------------------------------------- options
+here=$(cd -- "$(dirname -- "$BASH_SOURCE")" && pwd)
+requirements=$here/requirements.txt
+dir=${EMIRPY_DIR:-$here/emirpy}
+python_opt=${PYTHON:-}
+wheels= recreate= with_tests=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir|--python|--wheels)
+            case "${2:-}" in ''|--*) usage_error "$1 needs a value" ;; esac
+            case "$1" in --dir) dir=$2 ;; --python) python_opt=$2 ;; --wheels) wheels=$2 ;; esac
+            shift ;;
+        --recreate) recreate=1 ;;
+        --test) with_tests=1 ;;
+        -h|--help) [ "$mode" = where ] || usage; exit 0 ;;
+        *) usage_error "unknown option '$1'" ;;
+    esac
+    shift
+done
+dir=$(absolute "$dir")
+if [ "$mode" = where ]; then
+    printf '%s\n' "$dir"
+    exit 0
+fi
+if [ -n "$wheels" ]; then
+    [ -d "$wheels" ] || usage_error "--wheels: no directory $wheels"
+    wheels=$(absolute "$wheels")
+fi
+[ -r "$requirements" ] || usage_error "requirements.txt is not beside the script: $requirements"
+
+# ---------------------------------------------------------------- results
+first_fail=
+versions=
+
+check() {                                                     # check PASS|FAIL|SKIP name got expected
+    echo "$1 $2 got $3 expected $4"
+    if [ "$1" = FAIL ] && [ -z "$first_fail" ]; then
+        first_fail="$2 got $3 expected $4"
+    fi
+}
+
+note() { echo "$*"; }
+detail() { sed 's/^/    /'; }                                 # text of another program, indented
+last_line() { sed -n '/[^[:space:]]/h; ${g;p;}' "$1"; }
+
+finish() {
+    if [ -n "$first_fail" ]; then
+        echo "SETUP FAIL: $first_fail"
+        exit 1
+    fi
+    echo "SETUP PASS: emirpy ready in $dir (Python $version$versions)"
+}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/emirpy.XXXXXX") || { echo "SETUP FAIL: no temporary directory"; exit 1; }
+trap 'rm -rf "${tmp:?}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+ulimit -c 0 2>/dev/null                                       # Qt aborts when it has no display: no core file
+
+# Settings of the user that would lead pip or the checks away from the environment
+[ -z "${PYTHONPATH:-}" ] || note "note: PYTHONPATH is set in your shell: modules found there hide those of emirpy" \
+                                 "when EMIRTool is started. It is ignored here."
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
+export PIP_USER=0 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 PYQTGRAPH_QT_LIB=PyQt5
+if [ -n "$wheels" ]; then
+    export PIP_CONFIG_FILE=/dev/null                          # no other source than the wheel directory
+    unset PIP_FIND_LINKS PIP_INDEX_URL PIP_EXTRA_INDEX_URL
+fi
+
+# ---------------------------------------------------------------- interpreter
+# Version and path of an interpreter; for one inside a virtual environment the path of its base interpreter: the
+# environment may be the one that --recreate removes. Also valid for Python 2, so that an old one can be named.
+WHO='import os, sys
+exe = sys.executable
+if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+    base = os.path.join(sys.base_prefix, "bin", "python%d.%d" % sys.version_info[:2])
+    exe = base if os.access(base, os.X_OK) else exe
+print("%d.%d.%d" % sys.version_info[:3])
+print(exe)'
+
+ask() {                                                       # sets version and exe; false when $1 does not run
+    version= exe=
+    "$1" -c "$WHO" >"$tmp/out" 2>"$tmp/log" </dev/null || return 1
+    { read -r version; read -r exe; } <"$tmp/out"
+    [ -n "$version" ] && [ -n "$exe" ]
+}
+
+new_enough() {
+    local major=${1%%.*} rest=${1#*.}
+    [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "${rest%%.*}" -ge "$MIN_MINOR" ]; }
+}
+
+choose_python() {                                             # sets python and version, or tried
+    local candidates c m
+    python= tried=
+    if [ -n "$python_opt" ]; then
+        candidates=("$python_opt")
+    else
+        candidates=(python3)
+        for ((m = NEWEST_MINOR; m >= MIN_MINOR; m--)); do candidates+=("python3.$m"); done
+    fi
+    for c in "${candidates[@]}"; do
+        if ! command -v -- "$c" >/dev/null 2>&1; then
+            [ "${#candidates[@]}" -gt 1 ] || tried="$c not found"
+        elif ! ask "$c"; then
+            tried="$tried${tried:+, }$c does not run"
+        elif ! new_enough "$version"; then
+            tried="$tried${tried:+, }$c is $version"
+        else
+            python=$exe
+            return 0
+        fi
+    done
+    [ -n "$tried" ] || tried="no python3 and no python3.$MIN_MINOR ... python3.$NEWEST_MINOR on PATH"
+    return 1
+}
+
+need_python() {
+    if ! choose_python; then
+        check FAIL python.version "$tried" ">= 3.$MIN_MINOR"
+        note "Name a newer interpreter with --python EXE."
+        finish
+    fi
+    note "interpreter: $python (Python $version)"
+}
+
+# ---------------------------------------------------------------- environment
+venv_python=$dir/bin/python
+if [ -e "$dir" ] && [ ! -f "$dir/pyvenv.cfg" ] && { [ ! -d "$dir" ] || [ -n "$(ls -A "$dir")" ]; }; then
+    check FAIL venv.python "$dir is not a Python environment (no pyvenv.cfg)" "an environment, or no such directory"
+    note "Nothing was changed. Choose another directory with --dir DIR."
+    finish
+fi
+if [ -f "$dir/pyvenv.cfg" ] && [ -z "$recreate" ]; then
+    note "environment: $dir (exists, is updated)"
+    if [ -n "$python_opt" ] && ask "$python_opt"; then        # not needed here, so never a failure
+        wanted=$version
+        if ask "$venv_python" && [ "${version%.*}" != "${wanted%.*}" ]; then
+            note "note: the environment keeps its Python $version; --recreate builds it with $python_opt ($wanted)"
+        fi
+    fi
+else
+    need_python
+    check PASS python.version "$version" ">= 3.$MIN_MINOR"
+    if [ -f "$dir/pyvenv.cfg" ]; then
+        note "environment: $dir (is removed and built again)"
+        rm -rf "${dir:?}"
+    else
+        note "environment: $dir (new)"
+    fi
+    if ! "$python" -I -m venv --prompt emirpy "$dir" >"$tmp/log" 2>&1 </dev/null; then
+        [ ! -f "$dir/pyvenv.cfg" ] || rm -rf "${dir:?}"           # half an environment would be updated next time
+        check FAIL venv.python "python -m venv failed" "a new environment"
+        tail -n 12 "$tmp/log" | detail
+        finish
+    fi
+    created=1
+fi
+if ! ask "$venv_python"; then
+    check FAIL venv.python "$venv_python does not run" "the interpreter of the environment runs"
+    tail -n 5 "$tmp/log" | detail
+    note "--recreate builds the environment again."
+    finish
+fi
+if [ -z "${created:-}" ]; then
+    if new_enough "$version"; then
+        check PASS python.version "$version" ">= 3.$MIN_MINOR"
+    else
+        check FAIL python.version "$version" ">= 3.$MIN_MINOR"
+        note "Build the environment again with --recreate --python EXE."
+        finish
+    fi
+fi
+check PASS venv.python "Python $version" "the interpreter of the environment runs"
+# activate holds the absolute path of the time the environment was built
+active=$(. "$dir/bin/activate" >/dev/null 2>&1; type -P python)
+if [ -n "$active" ] && [ "$(dirname -- "$active")" -ef "$dir/bin" ]; then
+    check PASS venv.activate "$active" "the python of the environment"
+else
+    check FAIL venv.activate "${active:-no python}" "$venv_python"
+    note "The environment was moved or copied. --recreate builds it again."
+    finish
+fi
+
+# ---------------------------------------------------------------- packages
+pip() { "$venv_python" -I -m pip "$@" >"$tmp/log" 2>&1 </dev/null; }
+
+source_opts=()
+upgrade_pip=1
+if [ -n "$wheels" ]; then
+    source_opts=(--no-index --find-links "$wheels")
+    upgrade_pip=
+    for f in "$wheels"/pip-*.whl; do [ ! -f "$f" ] || upgrade_pip=1; done
+fi
+if [ -n "$upgrade_pip" ]; then
+    note "upgrading pip ..."
+    pip install --upgrade --retries 1 "${source_opts[@]}" pip ||
+        note "note: pip was not upgraded: $(last_line "$tmp/log")"
+fi
+note "installing the packages of requirements.txt ${wheels:+from $wheels }..."
+pip install "${source_opts[@]}" -r "$requirements"
+rc=$?
+if [ $rc -ne 0 ]; then
+    check FAIL pip.install "exit code $rc" "exit code 0"
+    tail -n 12 "$tmp/log" | detail
+    if [ -n "$wheels" ]; then
+        note "$wheels must hold a wheel of every package for Python ${version%.*} and this platform (README)."
+    else
+        note "Without network access, install from downloaded files: --wheels DIR (README, Offline installation)."
+    fi
+    finish
+fi
+check PASS pip.install "exit code 0" "exit code 0"
+if pip check; then
+    check PASS pip.check "no broken requirement" "no broken requirement"
+else
+    check FAIL pip.check "$(grep -c . "$tmp/log") line(s)" "no broken requirement"
+    tail -n 12 "$tmp/log" | detail
+fi
+
+# ---------------------------------------------------------------- checks of the installed packages
+# probe import MODULE PACKAGE | probe qt offscreen|default: prints the version or the Qt platform. Qt runs in a
+# further process with a time limit: it aborts without a display and can wait for one that does not answer.
+PROBE='import os, subprocess, sys
+kind, name = sys.argv[1:3]
+if kind == "import":
+    import importlib
+    from importlib.metadata import version
+    importlib.import_module(name)
+    print(version(sys.argv[3]))
+    sys.exit(0)
+if name == "offscreen":
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+else:
+    os.environ.pop("QT_QPA_PLATFORM", None)
+code = "from PyQt5.QtWidgets import QApplication; a = QApplication([str()]); print(a.platformName())"
+try:
+    p = subprocess.run([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       universal_newlines=True, timeout=60)
+except subprocess.TimeoutExpired:
+    sys.exit("no answer within 60 s")
+sys.stderr.write(p.stderr)
+if p.returncode:
+    sys.exit("QApplication ended with exit code %d" % p.returncode)
+print(p.stdout.strip())'
+
+probe() { "$venv_python" -I -c "$PROBE" "$@" >"$tmp/out" 2>"$tmp/log" </dev/null; }
+
+import_name() {                                               # package name -> module name
+    case "$1" in                                              # add a line here where the two differ
+        *) printf '%s\n' "${1//-/_}" ;;
+    esac
+}
+
+while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    line=${line//[[:space:]]/}
+    case "$line" in ''|-*) continue ;; esac
+    package=${line%%[!A-Za-z0-9._-]*}
+    wanted=${line#"$package"}
+    wanted=${wanted%%;*}
+    module=$(import_name "$package")
+    if probe import "$module" "$package"; then
+        got=$(last_line "$tmp/out")
+        versions="$versions, $package $got"
+        check PASS "import.$module" "$got" "importable${wanted:+, $wanted}"
+    else
+        check FAIL "import.$module" "$(last_line "$tmp/log")" "importable${wanted:+, $wanted}"
+    fi
+done <"$requirements"
+
+qt_failed() {                                                 # name expected
+    check FAIL "$1" "$(last_line "$tmp/log")" "$2"
+    tail -n 8 "$tmp/log" | detail
+    note "Missing system libraries: see 'X11 libraries' in the README."
+    [ -z "${LD_LIBRARY_PATH:-}${QT_PLUGIN_PATH:-}" ] ||
+        note "LD_LIBRARY_PATH or QT_PLUGIN_PATH is set: a Qt of another tool may be loaded. Try a shell without them."
+}
+
+if probe qt offscreen; then
+    check PASS qt.offscreen "$(last_line "$tmp/out")" "QApplication starts"
+else
+    qt_failed qt.offscreen "QApplication starts"
+fi
+if [ -z "${DISPLAY:-}" ]; then
+    check SKIP qt.display "DISPLAY not set" "QApplication starts"
+elif probe qt default; then
+    check PASS qt.display "$(last_line "$tmp/out") on $DISPLAY" "QApplication starts"
+else
+    qt_failed qt.display "QApplication starts"
+fi
+
+if [ -n "$with_tests" ]; then
+    note "running the unit tests ..."
+    if (cd -- "$here" && PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen \
+            "$venv_python" -m unittest discover -s tests) >"$tmp/log" 2>&1 </dev/null; then
+        state=PASS
+    else
+        state=FAIL
+    fi
+    check $state emirtool.tests "$(grep '^Ran ' "$tmp/log" | tail -n 1), $(last_line "$tmp/log")" "OK"
+    [ $state = PASS ] || grep -E '^(FAIL|ERROR): ' "$tmp/log" | detail
+fi
+
+finish
+if [ "$mode" = executed ]; then
+    sh_line="  source $(quoted "$dir/bin/activate")        (bash, zsh)"
+    csh_line="  source $(quoted "$dir/bin/activate.csh")    (csh, tcsh)"
+    echo "Enable it in your shell:"
+    case "${SHELL:-}" in
+        *csh) printf '%s\n' "$csh_line" "$sh_line" ;;
+        *) printf '%s\n' "$sh_line" "$csh_line" ;;
+    esac
+    echo "Then start EMIRTool in the work directory:"
+    echo "  python $(quoted "$here/emir.py")"
+fi
+exit 0

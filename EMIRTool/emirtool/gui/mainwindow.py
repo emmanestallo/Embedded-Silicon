@@ -1,12 +1,14 @@
 """
-mainwindow.py -- the window: header, tabs (one per stage), run panel, status bar.
+mainwindow.py -- the window: header, design row, the tabs Preprocessing and Run, run panel, status bar.
 
-The window holds one Setup object (self.setup), the single source of truth: the tab edits it and calls changed(), which
-validates it (problems badge, red fields, Run button), refreshes the previews and saves it (debounced 500 ms, atomic).
-Nothing here composes a command, a cfg line or a verdict: they come from extract.py. The steps run in
-runner.JobRunner, whose event queue a QTimer polls; every other action is short and runs in the GUI thread.
+The window holds one Setup object (self.setup), the single source of truth: forms.Binder and the tabs edit it and call
+changed(), which saves it (debounced 500 ms, atomic) and refreshes the window (debounced 150 ms, because validation and
+previews look at files). Badge, red fields and Run button follow the problems of the current tab only.
+Nothing here composes a command, a file text or a verdict: they come from prep.py and xarun.py. The jobs run in
+runner.JobRunner, one chain at a time, whose event queue a QTimer polls; every other action is short and runs in the
+GUI thread.
 
-ask, choose_file and show_text are plain attributes, so that tests and scripts can replace the dialogs.
+ask, choose_file, show_text and pick_scope are plain attributes, so that tests and scripts can replace the dialogs.
 """
 import os
 import queue
@@ -15,21 +17,29 @@ import weakref
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
+from .. import core
 from .. import extract as E
+from .. import prep as P
 from .. import runner as runner_mod
-from .. import xcalibre as X
+from .. import xa as XA
+from .. import xarun
 from ..setup import SetupError
 from . import theme
-from .extract_tab import ExtractTab
-from .runpanel import ProblemsDialog, RunPanel, tail_text
-from .widgets import ElidedLabel, TextDialog, exec_, flag, scroll_page, shortcut, tool_button
+from .forms import Binder, texts
+from .prep_tab import PrepTab
+from .run_tab import RunTab
+from .runpanel import STATUS_COLOR, STATUS_TEXT, ProblemsDialog, RunPanel, tail_text
+from .widgets import ElidedLabel, TextDialog, exec_, flag, shortcut, tool_button
 
 Qt = QtCore.Qt
 
 __all__ = ["MainWindow"]
 
 AUTOSAVE_MS = 500
+REFRESH_MS = 150
 POLL_MS = 100
+TITLES = {"prep": "Preprocessing", "run": "Run"}
+DESIGN = ("workdir", "lib", "cell")
 EVENTS_PER_POLL = 5000                    # a chatty command must not freeze the window
 
 
@@ -44,8 +54,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.problems, self.warnings = [], []
         self.runner = None                # the JobRunner of the active or last run
         self.jobs = []                    # its jobs in order
-        self.results = {}                 # step -> JobResult
-        self.running = False
+        self.running = ""                 # tab whose chain is active: 'prep', 'run' or ''
+        self.entries = {"prep": {}, "run": {}}    # tab -> {row key: [title, job, JobResult or None]}
+        self._keys = {}                   # job id -> row key, of the active or last chain
+        self.last_output = ""             # output directory of the last XA run
         self._dirty = False
         self._stopping = False            # stop_and_wait is running (a second close is ignored)
         self._problems_dialog = None
@@ -53,6 +65,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ask = self._ask_dialog       # ask(title, text, [(key, button text), ...]) -> key; the last one = Escape
         self.choose_file = self._file_dialog      # choose_file(title, start, directory=False) -> path or ''
         self.show_text = self._text_dialog        # show_text(title, text, note='')
+        self.pick_scope = lambda scopes: self.prep.scope_dialog(scopes)      # -> path or ''
         self.setWindowTitle("EMIRTool — %s" % os.path.basename(setup.path))
         self.resize(1200, 820)
         self.setMinimumSize(760, 480)
@@ -60,6 +73,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(AUTOSAVE_MS)
         self._save_timer.timeout.connect(self.save)
+        self._refresh_timer = QtCore.QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(REFRESH_MS)
+        self._refresh_timer.timeout.connect(self.refresh)
         self._poll = QtCore.QTimer(self)
         self._poll.setInterval(POLL_MS)
         self._poll.timeout.connect(self._poll_runner)
@@ -96,28 +113,65 @@ class MainWindow(QtWidgets.QMainWindow):
         self.badge.setProperty("problems", False)
         head.addWidget(self.badge)
         lay.addLayout(head)
+        self.binder = Binder(self.setup, self.changed, self)
+        lay.addLayout(self._design_row())
         self.split = QtWidgets.QSplitter(Qt.Orientation.Vertical)
         self.tabs = QtWidgets.QTabWidget()
-        self.tab = ExtractTab(self.setup, self.changed, self)
-        self.tabs.addTab(scroll_page(self.tab), "Extraction")
+        self.prep = PrepTab(self.setup, self.binder, self)
+        self.run_tab = RunTab(self.setup, self.binder, self)
+        self.tabs.addTab(self.prep, TITLES["prep"])
+        self.tabs.addTab(self.run_tab, TITLES["run"])
+        self.tabs.setTabToolTip(0, "Ctrl+1")
+        self.tabs.setTabToolTip(1, "Ctrl+2")
+        self.prep.cfg.load()
         self.split.addWidget(self.tabs)
         self.panel = RunPanel(lambda token: theme.colors()[token])
         self.split.addWidget(self.panel)
-        self.split.setStretchFactor(0, 0)
-        self.split.setStretchFactor(1, 1)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
         self.split.setChildrenCollapsible(False)
         lay.addWidget(self.split, 1)
         self.setCentralWidget(central)
-        self.split.setSizes([self.tab.sizeHint().height() + self.tabs.tabBar().sizeHint().height() + 4, 200])
+        self.split.setSizes([510, 215])
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.panel.run_btn.clicked.connect(lambda _=False: self.run())
         self.panel.stop_btn.clicked.connect(lambda _=False: self.stop())
         self.panel.commands_btn.clicked.connect(lambda _=False: self.show_commands())
         self.panel.folder_btn.clicked.connect(lambda _=False: self.open_run_folder())
-        self.panel.rowActivated.connect(self.show_step)
+        for which, table in self.panel.tables.items():
+            table.rowActivated.connect(lambda key, w=which: self.show_entry(w, key))
         for seq, slot in (("Ctrl+R", self.run), ("Ctrl+.", self.stop), ("Ctrl+S", self.save_now),
-                          ("Ctrl+Q", self.close)):
+                          ("Ctrl+Q", self.close), ("Ctrl+1", lambda: self.tabs.setCurrentIndex(0)),
+                          ("Ctrl+2", lambda: self.tabs.setCurrentIndex(1))):
             shortcut(seq, self, slot)
         self._theme_text()
+
+    def _design_row(self):
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(8, 0, 8, 4)
+        row.setSpacing(8)
+        for key, stretch in zip(DESIGN, (3, 1, 1)):
+            label, tip, _ = texts(key)
+            lab = QtWidgets.QLabel(label)
+            lab.setToolTip(tip)
+            edit = self.binder.line(key)
+            lab.setBuddy(edit)
+            row.addWidget(lab)
+            row.addWidget(edit, stretch)
+            if key == "workdir":
+                self.browse_btn = tool_button(
+                    "Browse…", lambda: self.binder.browse("workdir", "Work directory", True),
+                    "Choose the work directory", True)
+                row.addWidget(self.browse_btn)
+        return row
+
+    def current(self):
+        """The tab on screen: 'prep' or 'run'."""
+        return "prep" if self.tabs.currentIndex() == 0 else "run"
+
+    def _tab_changed(self, _index):
+        self.panel.show_tab(self.current())
+        self.refresh()
 
     # ================================================================ messages and dialogs
     def message(self, text, error=False):
@@ -161,35 +215,50 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_problems(self):
         if self._problems_dialog is None:
             self._problems_dialog = ProblemsDialog(self.jump, self)
-        self._problems_dialog.show_issues(self.problems, self.warnings)
+        self._problems_dialog.show_issues(self.problems, self.warnings, TITLES[self.current()])
         self._problems_dialog.show()
         self._problems_dialog.raise_()
 
     def jump(self, field):
-        if field:
+        """Go to the field of an Issue, on either tab."""
+        if not field:
+            return
+        self.activateWindow()
+        if field in DESIGN:
+            self.binder.focus(field)
+        elif field.startswith("run."):
+            self.tabs.setCurrentIndex(1)
+            self.run_tab.focus_field(field)
+        else:
             self.tabs.setCurrentIndex(0)
-            self.activateWindow()
-            self.tab.focus_field(field)
+            self.prep.focus_field(field)
 
     def show_commands(self):
-        ex = self.setup.extraction
-        lines = []
-        for step in E.selected_steps(ex):
-            try:
-                lines.append(E.command_line(E.step_command(ex, step)))
-            except E.ExtractError as e:
-                lines.append("# %s: no command: %s" % (step, e))
-        lines += ["", "# %s" % ex.cfg_file, E.cfg_text(ex)]
-        self.show_text("Commands", "\n".join(lines), "Commands of the selected steps, started one after another in "
-                       "%s, and the text of the config file." % ex.workdir)
-
-    def show_step(self, step):
-        """Checks and end of the console log of a row of the run table."""
-        job = next((j for j in self.jobs if j.label == step), None)
-        if job is None:
+        """What the Run button of this tab would start now."""
+        self._commit()
+        if self.current() == "run":
+            p = xarun.plan(self.setup)
+            self.show_text("Deck", "\n".join(["# command, started in %s" % p.rundir, core.command_line(p.argv) or
+                                              "# no command", ""] + ["# " + n for n in xarun.notes(self.setup, p)]
+                                             + ["", "# deck: %s" % p.deck_path, p.deck_text]),
+                           "The command, what the run changes, and the text of the deck.")
             return
-        res = self.results.get(step)
-        lines = ["%s: %s" % (X.STEP_TITLES[step], self.panel.state[step])]
+        lines = []
+        for step in P.selected_steps(self.setup):
+            try:
+                lines.append(core.command_line(P.step_command(self.setup, step)))
+            except core.FlowError as e:
+                lines.append("# %s: no command: %s" % (step, e))
+        for f in P.file_texts(self.setup):
+            lines += ["", "# %s: %s" % (P.TITLES[f.step], f.path or f.state)] + ([f.text] if f.text else [])
+        self.show_text("Commands", "\n".join(lines) or "No step is checked.",
+                       "Commands of the checked steps, started one after another in %s, and the files EMIRTool writes "
+                       "for them." % self.setup.extraction.workdir)
+
+    def show_entry(self, which, key):
+        """Checks and end of the console log of a row of a run table."""
+        title, job, res = self.entries[which][key]
+        lines = ["%s: %s" % (title, self.panel.tables[which].state[key])]
         if res is not None:
             lines += [res.first_error] if res.first_error else []
             lines += [c.line() for c in res.checks]
@@ -200,38 +269,49 @@ class MainWindow(QtWidgets.QMainWindow):
                 lines += ["(last 200 lines)", "", tail_text(path)]
             except OSError as e:
                 lines.append("not readable: %s" % (e.strerror or e))
-        self.show_text(X.STEP_TITLES[step], "\n".join(lines))
+        self.show_text(title, "\n".join(lines))
 
     def open_run_folder(self):
-        path = E.run_dir(self.setup.extraction)
-        if not (self.setup.extraction.cell and os.path.isdir(path)):
-            self.message("No run of this cell yet: %s does not exist" % path)
+        if self.current() == "run":
+            path, none = self.last_output, "No XA run in this session yet"
+        else:
+            path = E.run_dir(self.setup.extraction) if self.setup.extraction.cell else ""
+            none = "No preprocessing run of this cell yet"
+        if not path or not os.path.isdir(path):
+            self.message(none)
         elif not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path)):
-            self.message("Run folder: %s" % path)
+            self.message("Folder: %s" % path)
 
     # ================================================================ setup
     def changed(self):
-        """After every edit: check, refresh, save soon."""
+        """After every edit: save and refresh soon. Nothing here looks at a file, so typing never waits for one."""
         self._dirty = True
         self._save_timer.start()
-        self.refresh()
+        self._refresh_timer.start()
 
     def refresh(self):
         """Validation, previews and file states of the current setup; no save."""
-        self.problems, self.warnings = E.validate(self.setup.extraction)
+        self._refresh_timer.stop()
+        which = self.current()
+        self.problems, self.warnings = (P if which == "prep" else xarun).validate(self.setup)
         text = _count(len(self.problems), "problem") if self.problems else "No problems"
         if self.warnings:
             text += ", " + _count(len(self.warnings), "warning")
         self.badge.setText(text)
         flag(self.badge, "problems", bool(self.problems))
-        self.tab.refresh(self.problems)
+        by_field = {}
+        for i in self.problems:
+            by_field.setdefault(i.field, []).append(i.text)
+        by_field = dict((f, "\n".join(t)) for f, t in by_field.items())
+        self.binder.mark(by_field)
+        (self.prep if which == "prep" else self.run_tab).refresh(by_field)
         self._update_buttons()
         if self._problems_dialog is not None and self._problems_dialog.isVisible():
-            self._problems_dialog.show_issues(self.problems, self.warnings)
+            self._problems_dialog.show_issues(self.problems, self.warnings, TITLES[self.current()])
 
     def _update_buttons(self):
         self.panel.run_btn.setEnabled(not self.problems and not self.running)
-        self.panel.stop_btn.setEnabled(self.running)
+        self.panel.stop_btn.setEnabled(bool(self.running))
 
     def save(self):
         """Write the setup file when something changed; False when it could not be written."""
@@ -245,65 +325,87 @@ class MainWindow(QtWidgets.QMainWindow):
             self._dirty = False
         return True
 
+    def _commit(self):
+        """Take over what is still being typed into a table cell."""
+        self.binder.commit()
+        self.prep.commit()
+
     def save_now(self):
-        self.tab.commit()
+        self._commit()
         self._dirty = True
         if self.save():
             self.message("Saved: %s" % self.setup.path)
 
     # ================================================================ run
-    def ask_foreign(self):
-        """What to do with the config file on disk: False = write it (absent or the tool's own), True = overwrite a
-        foreign one, None = do not write (cancelled, or its keys were loaded into the table)."""
-        ex = self.setup.extraction
-        if E.cfg_state(ex) != "foreign":
-            return False
-        path = E.cfg_path(ex)
-        ans = self.ask("Config file not written by EMIRTool",
-                       "%s exists, was not written by EMIRTool and differs from the table.\n\nOverwrite it, or load "
-                       "its keys into the table (nothing is started then)?" % path,
-                       [("overwrite", "Overwrite"), ("load", "Load the file into the setup"), ("cancel", "Cancel")])
-        if ans == "overwrite":
-            return True
-        if ans == "load":
-            self.tab.cfg.load_pairs(path)
-        else:
-            self.message("Cancelled: %s is unchanged" % path)
-        return None
-
     def run(self):
-        """Run the selected steps: config file, setup file, jobs."""
+        """Run what the current tab describes."""
         if self.running:
             return
+        which = self.current()
         try:
-            self.tab.commit()
+            self._commit()
             self.refresh()
             if self.problems:
                 self.message("Not started: %s" % self.problems[0], error=True)
                 return
-            ex = self.setup.extraction
-            if "lpe" in E.selected_steps(ex):
-                force = self.ask_foreign()
-                if force is None:
-                    return
-                self.log("config file: %s" % E.write_cfg(ex, force))
-            self._dirty = True                        # the ownership hash; a run always has its setup on disk
-            if not self.save():
+            items = (P if which == "prep" else xarun).confirmations(self.setup)
+            if items and self.ask("Confirm before the run", "%s\n\nRun anyway?" % "\n\n".join(i.text for i in items),
+                                  [("run", "Run anyway"), ("cancel", "Cancel")]) != "run":
+                self.message("Cancelled: nothing was started")
                 return
-            jobs = E.build_run(ex, setup_path=self.setup.path)
+            jobs = (self._prep_jobs if which == "prep" else self._xa_job)(bool(items))
+            if not jobs:
+                return
             self.runner = runner_mod.JobRunner()
-            self.jobs, self.results, self.running = jobs, {}, True
-            self.panel.begin([(j.label, X.STEP_TITLES[j.label]) for j in jobs])
-            self.message("Running in %s" % ex.workdir)
+            self.jobs, self.running = jobs, which
+            self.message("Running %s in %s" % ("the preprocessing" if which == "prep" else "XA", jobs[0].cwd))
             self.runner.submit_chain(jobs)
             self._poll.start()
             self.refresh()
         except Exception as e:                        # the status bar and the log name it, the window goes on
-            self.report_error("run not started", e, "" if isinstance(e, (E.ExtractError, OSError))
+            self.report_error("run not started", e, "" if isinstance(e, (core.FlowError, OSError))
                               else traceback.format_exc())
             if not self._poll.isActive():
-                self.running = False
+                self.running = ""
             self._update_buttons()
+
+    def _saved(self):
+        self._dirty = True                            # the ownership hash; a run always has its setup on disk
+        return self.save()
+
+    def _prep_jobs(self, force):
+        """Config file, setup file, jobs and rows of the checked steps."""
+        if "lpe" in P.selected_steps(self.setup):
+            self.log("config file: %s" % E.write_cfg(self.setup.extraction, force))
+        if not self._saved():
+            return []
+        jobs = P.build_run(self.setup, setup_path=self.setup.path, force=force)
+        table = self.panel.tables["prep"]
+        table.clear_rows()
+        self.entries["prep"], self._keys = {}, {}
+        for job in jobs:
+            table.add(job.label, [P.TITLES[job.label]])
+            self.entries["prep"][job.label] = [P.TITLES[job.label], job, None]
+            self._keys[job.id] = job.label
+            self._step_status(job.label, "queued")
+        return jobs
+
+    def _xa_job(self, force):
+        """Deck, window line, output directory, job and row of the XA run."""
+        if not self._saved():
+            return []
+        start = xarun.prepare(self.setup, force)
+        self.log(*start.notes)
+        job = xarun.build_job(self.setup, start, self.setup.path)
+        key, mode = str(len(self.entries["run"]) + 1), XA.MODE_TITLES[self.setup.run.mode]
+        self.last_output = start.output
+        self.panel.tables["run"].add(key, [mode, core.seen_from(job.cwd, start.output)], 0)
+        self.entries["run"][key] = ["%s, %s" % (mode, start.output), job, None]
+        self._keys = {job.id: key}
+        return [job]
+
+    def _step_status(self, step, status):
+        self.prep.set_status(step, STATUS_TEXT.get(status, status), theme.colors()[STATUS_COLOR[status]])
 
     def stop(self):
         if self.running:
@@ -318,26 +420,34 @@ class MainWindow(QtWidgets.QMainWindow):
         except queue.Empty:
             pass
         self.log(*lines)
-        if self.running and len(self.results) == len(self.jobs):
+        entries = self.entries.get(self.running, {})
+        if self.running and all(entries[self._keys[j.id]][2] is not None for j in self.jobs):
             self._finished()
 
     def _event(self, ev, lines):
         """One runner event into the run table and `lines` of the log."""
+        key, table = self._keys[ev.job_id], self.panel.tables[self.running]
         if ev.kind in ("started", "output"):
             lines.append("[%s] %s" % (ev.label, ev.text))
         if ev.kind == "started":
-            self.panel.set_status(ev.label, "running")
+            status, res = "running", None
         elif ev.kind == "finished":
             res = ev.result
-            self.results[ev.label] = res
-            self.panel.set_status(ev.label, res.status, res)
+            status = res.status
+            self.entries[self.running][key][2] = res
             lines += [c.line() for c in res.checks]
             lines.append("[%s] %s%s" % (ev.label, res.status, ": " + res.first_error if res.first_error else ""))
+        else:
+            return
+        table.set_status(key, status, res)
+        if self.running == "prep":
+            self._step_status(key, status)
 
     def _finished(self):
         self._poll.stop()
-        self.running = False
-        state, text = E.summary(self.jobs, [self.results[j.label] for j in self.jobs])
+        which, self.running = self.running, ""
+        results = [self.entries[which][self._keys[j.id]][2] for j in self.jobs]
+        state, text = P.summary(self.jobs, results) if which == "prep" else xarun.summary(self.jobs[0], results[0])
         self.log(text)
         self.message(text, error=state == "FAIL")
         self.refresh()                                # states of the files the run wrote
@@ -352,7 +462,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _theme_changed(self):
         self._theme_text()
         self.panel.recolor()
-        self.tab.refresh(self.problems)
+        for step in self.entries["prep"]:
+            self._step_status(step, self.panel.tables["prep"].state[step])
+        self.refresh()
 
     def changeEvent(self, ev):
         """Files may have changed while another window was in use."""
@@ -384,14 +496,15 @@ class MainWindow(QtWidgets.QMainWindow):
             ev.ignore()
             return
         if self.running:
-            if self.ask("A run is active", "A step is still running. Stop it and close the window, or keep it "
-                        "running?", [("stop", "Stop and close"), ("wait", "Keep running")]) != "stop":
+            if self.ask("A run is active", "%s is still running. Stop it and close the window, or keep it "
+                        "running?" % ("The preprocessing" if self.running == "prep" else "The XA run"),
+                        [("stop", "Stop and close"), ("wait", "Keep running")]) != "stop":
                 ev.ignore()
                 return
             if self.running:                          # it may have ended while the question was open
                 self.stop_and_wait()
                 self._poll_runner()
-        self.tab.commit()
+        self._commit()
         if not self.save() and self.ask(
                 "Setup not saved", "%s cannot be written. Close and lose the changes?" % self.setup.path,
                 [("close", "Close without saving"), ("keep", "Keep the window open")]) != "close":
@@ -399,6 +512,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._poll.stop()
         self._save_timer.stop()
+        self._refresh_timer.stop()
         theme.remove_callback(self._theme_cb)
         for d in self.dialogs + ([self._problems_dialog] if self._problems_dialog is not None else []):
             d.close()

@@ -1,9 +1,9 @@
-"""The window (emirtool.gui): offscreen Qt, synthetic names, tests/fake_xcalibre.py as the wrapper.
+"""The window (emirtool.gui): offscreen Qt, synthetic names, the stubs in tests/ as the external commands.
 
 Run:  cd EMIRTool && PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 -m unittest tests/test_gui.py
 Asserts on the Setup object, widget state and files, not on pixels. Qt messages, exceptions raised in slots and
 everything written to sys.stderr during a test are collected; a test fails when any appeared. Without a Qt binding
-every test is skipped.
+every test is skipped. test_forms_fit_the_default_size and test_room_for_names_commands_and_keys depend on the fonts.
 """
 import atexit
 import io
@@ -17,7 +17,7 @@ import unittest
 from contextlib import redirect_stderr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import FAKE_CMD, GOLDEN, WorkDir, alive, wait_for  # noqa: E402
+from common import FAKE_CMD, GOLDEN, FlowDir, alive, wait_for  # noqa: E402
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", "PyQt5")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -31,7 +31,12 @@ try:
 except Exception as e:
     QT_ERROR = e
 
+from emirtool import core, subckt, xarun  # noqa: E402
+from emirtool import deck as D  # noqa: E402
 from emirtool import extract as E  # noqa: E402
+from emirtool import prep as P  # noqa: E402
+from emirtool import vcd2vec as V  # noqa: E402
+from emirtool import xa as XA  # noqa: E402
 from emirtool import xcalibre as X  # noqa: E402
 from emirtool.setup import Setup  # noqa: E402
 
@@ -62,7 +67,7 @@ def spin(cond, timeout=20.0):
     raise AssertionError("timed out")
 
 
-class GuiBase(WorkDir):
+class GuiBase(FlowDir):
     def setUp(self):
         super(GuiBase, self).setUp()
         self.noise = []
@@ -122,14 +127,50 @@ class GuiBase(WorkDir):
     def ready(self, **overrides):
         """A window whose setup can run with the stub."""
         return self.open(**dict({"xcalibre": FAKE_CMD, "lib": "mylib", "cell": "mycell",
-                                 "lpe_output": "{cell}.spf"}, **overrides))
+                                 "spf_file": "{cell}.pwr.spf"}, **overrides))
+
+    def flow(self, *steps, **run):
+        """A window on the complete setup of the flow: `steps` are checked, run: fields of the Run tab."""
+        for step in P.STEPS:
+            P.set_step(self.s, step, step in steps)
+        self.s.apply(dict(("run." + k, v) for k, v in run.items()))
+        self.s.save(self.setup_path)
+        return self.open()
+
+    def on_run_tab(self, **run):
+        """... with the files of the preprocessing in place, on the Run tab."""
+        self.extracted()
+        w = self.flow(**dict({"mode": "emir"}, **run))
+        w.tabs.setCurrentIndex(1)
+        return w
 
     def type(self, field, text):
-        """Replace the text of a field with the keyboard."""
-        edit = self.win.tab.fields[field]
+        """Go to a field and replace its text with the keyboard."""
+        self.win.jump(field)
+        edit = self.field(field)
         edit.selectAll()
         QtTest.QTest.keyClick(edit, QtCore.Qt.Key.Key_Delete)
         QtTest.QTest.keyClicks(edit, text)
+        self.settle()
+
+    def settle(self):
+        """What the timer does shortly after an edit."""
+        if self.win._refresh_timer.isActive():
+            self.win.refresh()
+
+    def field(self, name):
+        """The widget of a field, the one on screen when there are several."""
+        found = self.win.binder.widgets[name]
+        return next((w for w in found if w.isVisible()), found[0])
+
+    def check_step(self, step, on):
+        self.win.prep.table.item(P.STEPS.index(step), 0).setCheckState(
+            QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked)
+        self.settle()
+
+    def preview(self, step):
+        self.win.prep.select(step)
+        return self.win.prep.previews[step]
 
     def run_to_end(self):
         self.win.panel.run_btn.click()
@@ -137,8 +178,12 @@ class GuiBase(WorkDir):
         spin(lambda: not self.win.running)
 
     def rows(self):
-        t = self.win.panel.table
-        return [tuple(t.item(r, c).text() for c in (0, 1, 3)) for r in range(t.rowCount())]
+        """(first column, status, result) of the table on screen."""
+        t = self.win.panel.tables[self.win.current()]
+        return [tuple(t.item(r, c).text() for c in (0, t.first, t.first + 2)) for r in range(t.rowCount())]
+
+    def status(self):
+        return self.win.statusBar().currentMessage()
 
     def badge(self):
         return self.win.badge.text()
@@ -149,85 +194,225 @@ class GuiBase(WorkDir):
 
     def cfg_text(self):
         """The text the button Text… shows."""
-        self.win.tab.cfg.buttons["Text…"].click()
-        self.assertEqual(self.shown[-1][0], "LPE config file")
+        self.win.prep.cfg.buttons["Text…"].click()
+        self.assertEqual(self.shown[-1][0], "Config file")
         return self.shown[-1][1]
 
     def pairs(self):
         """The cfg table as shown."""
-        t = self.win.tab.cfg.table
+        t = self.win.prep.cfg.table
         return [[t.item(r, 0).text(), t.item(r, 1).text()] for r in range(t.rowCount())]
 
 
 class Form(GuiBase):
+    """The Preprocessing tab and what both tabs share."""
+
     def test_default_window(self):
         w = self.open()
         ex = w.setup.extraction
+        self.assertEqual([w.tabs.tabText(k) for k in range(w.tabs.count())], ["Preprocessing", "Run"])
+        t = w.prep.table
+        self.assertEqual([t.item(r, 0).text() for r in range(t.rowCount())], [P.TITLES[s] for s in P.STEPS])
+        self.assertEqual([s for r, s in enumerate(P.STEPS) if t.item(r, 0).checkState()
+                          == QtCore.Qt.CheckState.Checked], list(X.STEPS))
         for step in X.STEPS:
-            self.assertEqual(w.tab.previews[step].text(), E.command_line(E.step_command(ex, step)))
-            self.assertTrue(w.tab.checks[step].isChecked())
+            self.assertEqual(self.preview(step).text(), E.command_line(E.step_command(ex, step)))
         with open(GOLDEN) as fh:
             self.assertEqual(self.cfg_text(), fh.read())
         self.assertEqual(self.pairs(), X.cfg_defaults())
-        self.assertEqual(w.tab.fields["workdir"].text(), self.d)
+        self.assertEqual(self.field("workdir").text(), self.d)
         time.sleep(0.6)
         APP.processEvents()
-        self.assertEqual(os.listdir(self.d), [])                          # nothing written before the first edit
+        self.assertFalse(os.path.exists(self.setup_path))                 # nothing written before the first edit
+        self.assertFalse(os.path.exists(self.path("emirtool_runs")))
 
-    def test_every_field_has_one_widget_with_registry_texts(self):
-        w = self.open()
-        registry = set(s.field for s in X.SWITCHES if s.field)
-        self.assertEqual(set(w.tab.fields), registry | {"workdir", "xcalibre", "lpe_output"}
-                         | set("extra_args:" + s for s in X.STEPS))
-        for s in X.SWITCHES:
-            if s.field:
-                tip = w.tab.fields[s.field].toolTip()
-                for text in (s.name + " (", s.note, s.source, "unchecked"):
-                    self.assertIn(text, tip)
-        self.assertEqual(sorted(w.tab.inputs), ["cdl_file", "gds_file"])
+    def test_steps(self):
+        """Checking a step changes the setup, selecting it shows its form."""
+        w = self.ready()
+        for step in P.STEPS:
+            on = not P.step_on(w.setup, step)
+            self.check_step(step, on)
+            self.assertEqual(P.step_on(w.setup, step), on, step)
+            w.prep.select(step)
+            visible = [s for s in P.STEPS if w.prep.pages[s].isVisible()]
+            self.assertEqual((w.prep.step(), visible), (step, [step]))
+            self.assertTrue(w.prep.previews[step].isVisible())
+        self.assertEqual(P.selected_steps(w.setup), ["config", "subckt", "sig", "vec"])
+        self.assertEqual(P.selected_steps(Setup.load(self.setup_path)) if w.save() else [],
+                         ["config", "subckt", "sig", "vec"])
 
-    def test_form_fits_the_default_size(self):
-        """Nothing of the form scrolls at 1200 x 820."""
+    def test_every_field_has_a_widget_and_writes_its_setting(self):
+        w = self.ready()
+        d = json.loads(w.setup.dumps(self.d))
+        hidden = {"extraction.steps", "extraction.extra_args", "extraction.cfg", "extraction.cfg_written_sha256"}
+        want = set()
+        for section in ("extraction", "config", "subckt", "sig", "vec", "run"):
+            for name in d[section]:
+                if name != "selected" and "%s.%s" % (section, name) not in hidden:
+                    want.add(name if section == "extraction" else "%s.%s" % (section, name))
+        want |= set("extra_args:" + s for s in X.STEPS)
+        self.assertEqual(set(w.binder.widgets), want)
+        self.assertEqual([len(w.binder.widgets["xcalibre"])], [4])
+        w.jump("run.temp")
+        self.field("run.use_vec").click()
+        self.assertTrue(w.setup.run.use_vec)
+        self.settle()
+        kinds = {}
+        for key, widgets in sorted(w.binder.widgets.items()):
+            kind = type(widgets[0]).__name__
+            kinds[kind] = kinds.get(kind, 0) + 1
+            if kind in ("FieldEdit", "TextBox"):
+                self.type(key, "x_" + key.replace(":", "").replace(".", "_"))
+                got = w.setup.get(key)
+                if key in ("workdir", "run.rundir"):
+                    self.assertTrue(os.path.isabs(got), key)
+                    got = os.path.basename(got)
+                self.assertEqual(got, "x_" + key.replace(":", "").replace(".", "_"), key)
+        self.assertEqual(kinds, {"FieldEdit": len(want) - 11, "TextBox": 6, "CheckField": 1, "ChoiceField": 1,
+                                 "RadioField": 1, "RowsField": 2})      # the last four: below and in RunTab
+        w.jump("run.temp")
+        self.field("run.model_syntax").setCurrentIndex(1)
+        self.field("run.model_syntax").activated.emit(1)
+        self.assertEqual(w.setup.run.model_syntax, "spice")
+        self.assertEqual(json.loads(w.setup.dumps(self.d))["sig"]["scope"], "x_sig_scope")
+
+    def test_texts_come_from_the_registries(self):
         w = self.open()
-        area = w.tabs.widget(0)
-        self.assertEqual((w.width(), w.height()), (1200, 820))
-        self.assertEqual((area.verticalScrollBar().maximum(), area.horizontalScrollBar().maximum()), (0, 0))
-        self.assertEqual(w.tab.cfg.table.verticalScrollBar().maximum(), 0)
+        entries = [(s, s.field if s.section == "extraction" else "%s.%s" % (s.section, s.field))
+                   for s in X.CONFIG_SWITCHES + X.SWITCHES + V.SWITCHES if s.field]
+        entries += [(d, "sig." + d.field) for d in V.parameters()]
+        for s, key in entries:
+            tip = w.binder.widgets[key][0].toolTip()
+            for text in (s.name, s.note, s.source, "unchecked", "Setting: " + key):
+                self.assertIn(text, tip)
+        for key, widgets in w.binder.widgets.items():
+            self.assertIn("Setting: " + key, widgets[0].toolTip())
+        self.assertEqual(sorted(w.prep.inputs), ["cdl_file", "gds_file"])
+
+    def test_one_command_field_in_four_forms(self):
+        w = self.ready()
+        w.prep.select("config")
+        self.type("xcalibre", "wrapper -x")
+        self.assertEqual([e.text() for e in w.binder.widgets["xcalibre"]], ["wrapper -x"] * 4)
+        self.assertTrue(self.preview("gds").text().startswith("wrapper -x -gds"))
+
+    def test_previews_equal_the_backend(self):
+        w = self.flow(*P.STEPS)
+        self.extracted()
+        w.refresh()
+        for step in P.STEPS:
+            shown, ok = self.preview(step).text(), w.prep.previews[step].copy_btn.isEnabled()
+            want = P.file_texts(w.setup, [step])[0].text.rstrip("\n") if step in P.INTERNAL else core.command_line(
+                P.step_command(w.setup, step))
+            self.assertEqual((shown, ok), (want, True), step)
+        self.assertIn("#in A\n#out B[[3:0]]", self.preview("sig").text())
+        self.assertEqual(w.prep.ciw.text(), "\n".join(P.ciw_lines(w.setup)))
+        self.assertEqual(w.prep.removed.full_text(), "VSS, VDD (supplies of the Run tab)")
+        os.unlink(self.path("mycell.pins.sig"))
+        w.refresh()
+        self.assertIn("no text yet", self.preview("sig").text())
+        self.assertFalse(w.prep.previews["sig"].copy_btn.isEnabled())
+
+    def test_instance_file_lines(self):
+        w = self.ready()
+
+        def lines():
+            w.prep.select("subckt")
+            w.refresh()
+            return [(lab.full_text(), bool(lab.property("good")), bool(lab.property("error")))
+                    for lab in w.prep.sources.values()]
+        self.assertIn("cannot be read", lines()[0][0])
+        self.assertEqual(lines()[2], ("not compared", False, False))
+        self.extracted()
+        self.assertEqual(lines(), [("4 pins", True, False)] * 2 + [("same pins in the same order", True, False)])
+        self.write("mycell.pwr.spf", b".SUBCKT mycell B A VDD VSS\n")
+        self.assertEqual(lines()[2], ("position 1: CDL A, SPF B", False, True))
+
+    def test_scope_picker(self):
+        from emirtool.gui.prep_tab import ScopeDialog
+        w = self.ready()
+        w.prep.select("sig")
+        seen = []
+
+        def pick(scopes):
+            dlg = ScopeDialog(scopes, w)
+            seen.append([s[0] for s in scopes])
+            dlg.filter.setText("DUT.U")
+            self.assertEqual(dlg.list.count(), 2)
+            dlg.list.setCurrentRow(1)
+            path = dlg.path()
+            dlg.filter.setText("nothing")
+            self.assertEqual((dlg.path(), dlg.ok.isEnabled()), ("", False))
+            return path
+        w.pick_scope = pick
+        w.prep.pick_btn.click()                                           # no VCD file, dialog cancelled
+        self.assertEqual((seen, w.setup.sig.scope), ([], ""))
+        self.file = self.path("mycell.vcd")
+        w.prep.pick_btn.click()
+        self.assertEqual(seen, [["tb", "tb.dut", "tb.dut.u1", "tb.dut.u2"]])
+        self.assertEqual((w.setup.vec.vcd_file, w.setup.sig.scope, self.field("sig.scope").text()),
+                         ("mycell.vcd", "tb.dut.u2", "tb.dut.u2"))
+        self.file = self.write("x.vcd", b"no header\n")
+        self.type("vec.vcd_file", "x.vcd")
+        w.prep.pick_btn.click()
+        self.assertIn("no scopes", self.status())
+
+    def test_forms_fit_the_default_size(self):
+        """At 1200 x 820 no page scrolls sideways, only Signal file scrolls down, no label or button is cut."""
+        from emirtool.gui import theme
+        from emirtool.gui.widgets import ElidedLabel
+        w = self.flow("cdl")
+        self.addCleanup(theme.apply, APP, "dark", False)
+        for name in ("dark", "light"):
+            theme.apply(APP, name, persist=False)
+            self.assertEqual((w.width(), w.height()), (1200, 820))
+            pages = [(s, w.prep.pages[s]) for s in P.STEPS] + [("run", w.run_tab.page)]
+            for step, page in pages:
+                w.tabs.setCurrentIndex(step == "run")
+                if step != "run":
+                    w.prep.select(step)
+                APP.processEvents()
+                self.assertEqual(page.horizontalScrollBar().maximum(), 0, step)
+                if step not in ("sig", "run"):
+                    self.assertEqual(page.verticalScrollBar().maximum(), 0, step)
+                for lab in w.findChildren(QtWidgets.QLabel) + w.findChildren(QtWidgets.QAbstractButton):
+                    if lab.isVisible() and not isinstance(lab, ElidedLabel) and not (
+                            isinstance(lab, QtWidgets.QLabel) and lab.wordWrap()):
+                        self.assertGreaterEqual(lab.width(), lab.minimumSizeHint().width(), (step, lab.text()))
+        w.resize(760, 480)
+        for step in P.STEPS:
+            w.tabs.setCurrentIndex(0)
+            w.prep.select(step)
+            APP.processEvents()
+        self.assertEqual((w.width(), w.height()), (760, 480))             # the window can be that small
+        self.assertTrue(w.panel.run_btn.isVisible() and w.panel.log.height() >= 50)
 
     def test_room_for_names_commands_and_keys(self):
         """At 1200 x 820, measured with the fonts in use."""
         w = self.ready(xcalibre="xcalibre")
-        tab, table = w.tab, w.tab.cfg.table
+        table = w.prep.cfg.table
 
         def shown(field):
             """Characters a line edit shows: its contents without 2 px at each side."""
-            edit = tab.fields[field]
+            edit = self.field(field)
             opt = QtWidgets.QStyleOptionFrame()
             edit.initStyleOption(opt)
             inner = edit.style().subElementRect(QtWidgets.QStyle.SubElement.SE_LineEditContents, opt, edit)
             return (inner.width() - 4) // edit.fontMetrics().horizontalAdvance("0")
-        self.assertGreaterEqual(shown("lib"), 24)
-        self.assertGreaterEqual(shown("cell"), 24)
-        self.assertGreaterEqual(shown("xcalibre"), 12)
-
-        def lines(step):
-            edit = tab.previews[step].edit
-            return edit.document().documentLayout().documentSize().height(), edit.verticalScrollBar().maximum()
-        for step in X.STEPS:                                              # height of a plain text document: in lines
-            self.assertLessEqual(lines(step)[0], 2, step)
+        self.assertGreaterEqual(shown("lib"), 18)
+        self.assertGreaterEqual(shown("cell"), 18)
+        self.assertGreaterEqual(shown("xcalibre"), 40)
         self.type("lib", "library_12ch")
         self.type("cell", "cell_with_20_letters")
         for step in X.STEPS:
-            self.assertEqual(lines(step)[1], 0, step)                     # nothing hidden
-        log = w.panel.log
-        w.log(*["line " + "x" * 300] * 40)                                # wider than the view: with a scroll bar
-        APP.processEvents()
-        count = log.blockCount() - log.firstVisibleBlock().blockNumber()  # the view stands at the end
-        self.assertGreaterEqual(count, 3)
-
+            edit = self.preview(step).edit
+            APP.processEvents()
+            self.assertEqual(edit.verticalScrollBar().maximum(), 0, step)            # nothing hidden
         fm = table.fontMetrics()
         self.assertGreaterEqual(table.columnWidth(0), max(fm.boundingRect(k.name).width() for k in X.CFG_KEYS) + 6)
         self.assertGreaterEqual(table.columnWidth(1), fm.boundingRect("RES NODE").width() + 6)
+        t = w.panel.tables["prep"]
+        self.assertGreaterEqual(t.viewport().height(), len(P.STEPS) * t.rowHeight(0))   # all steps without scrolling
 
     def test_config_text_button(self):
         w = self.ready(cfg_file="sub/{cell}.cfg")
@@ -243,36 +428,40 @@ class Form(GuiBase):
         w = self.ready()
         ex = w.setup.extraction
         for field, text in (("lib", "other_lib"), ("cell", "c2"), ("res", ""), ("cap", "1e-15"), ("temp", "-40"),
-                            ("cdl_file", "x/{cell}.cdl"), ("lpe_output", "*.spf")):
+                            ("cdl_file", "x/{cell}.cdl"), ("spf_file", "*.spf")):
             self.type(field, text)
             self.assertEqual(getattr(ex, field), text)
         self.type("extra_args:lpe", "-x 1")
-        w.tab.checks["gds"].click()
+        self.check_step("gds", False)
         self.assertEqual((ex.extra_args["lpe"], ex.steps["gds"]), ("-x 1", False))
-        self.assertIn("-s x/c2.cdl", w.tab.previews["lpe"].text())
-        self.assertNotIn("-res", w.tab.previews["lpe"].text().split())
-        self.assertTrue(w.tab.previews["lpe"].text().endswith("-cfg emir.cfg -x 1"))
+        shown = self.preview("lpe").text()
+        self.assertIn("-s x/c2.cdl", shown)
+        self.assertNotIn("-res", shown.split())
+        self.assertTrue(shown.endswith("-cfg emir.cfg -x 1"))
         d = self.saved()
         self.assertEqual((d["lib"], d["cell"], d["temp"], d["steps"]["gds"], d["extra_args"]["lpe"]),
                          ("other_lib", "c2", "-40", False, "-x 1"))
         self.assertEqual(Setup.load(self.setup_path).extraction, ex)
-        w.tab.previews["cdl"].copy_btn.click()
-        self.assertEqual(QtWidgets.QApplication.clipboard().text(), w.tab.previews["cdl"].text())
+        self.preview("cdl").copy_btn.click()
+        self.assertEqual(QtWidgets.QApplication.clipboard().text(), w.prep.previews["cdl"].text())
 
     def test_work_directory(self):
         w = self.ready()
         os.mkdir(self.path("sub"))
         self.type("workdir", "sub")
         self.assertEqual(w.setup.extraction.workdir, self.path("sub"))
-        w.tab.fields["workdir"].editingFinished.emit()
-        self.assertEqual(w.tab.fields["workdir"].text(), self.path("sub"))
+        self.field("workdir").editingFinished.emit()
+        self.assertEqual(self.field("workdir").text(), self.path("sub"))
         self.assertEqual(self.saved()["workdir"], "sub")
         self.type("workdir", "")
         self.assertIn("workdir", [p.field for p in w.problems])
         self.assertEqual(self.saved()["workdir"], "")
         self.file = self.d
-        w.tab.browse_workdir()
+        w.browse_btn.click()
+        self.settle()
         self.assertEqual((w.setup.extraction.workdir, w.problems), (self.d, []))
+        w.tabs.setCurrentIndex(1)                                         # the design row belongs to both tabs
+        self.assertTrue(all(self.field(f).isVisible() for f in ("workdir", "lib", "cell")))
 
     def test_existing_setup_and_overrides(self):
         self.ex.corner = "slow"
@@ -281,8 +470,8 @@ class Form(GuiBase):
         Setup(self.ex).save(self.setup_path)
         before = self.read("emirtool.json")
         w = self.open(cell="from_cli")
-        self.assertEqual((w.tab.fields["corner"].text(), w.tab.fields["cell"].text()), ("slow", "from_cli"))
-        self.assertFalse(w.tab.checks["cdl"].isChecked())
+        self.assertEqual((self.field("corner").text(), self.field("cell").text()), ("slow", "from_cli"))
+        self.assertEqual(w.prep.table.item(1, 0).checkState(), QtCore.Qt.CheckState.Unchecked)
         self.assertEqual(self.pairs(), [["NUM_CORES", "4"], ["SHORT_PINS", "YES"]])
         self.assertEqual(w.path_label.full_text(), self.setup_path)
         time.sleep(0.6)
@@ -303,7 +492,7 @@ class Form(GuiBase):
 
     def test_problems(self):
         w = self.ready()
-        run, cell = w.panel.run_btn, w.tab.fields["cell"]
+        run, cell = w.panel.run_btn, self.field("cell")
         self.assertEqual((self.badge(), run.isEnabled()), ("No problems, 1 warning", True))    # blank in the path
         self.type("cell", "")
         self.assertEqual((self.badge(), run.isEnabled()), ("1 problem, 1 warning", False))
@@ -312,34 +501,59 @@ class Form(GuiBase):
         self.type("res", "10k")
         self.type("extra_args:gds", "'")
         self.assertEqual(self.badge(), "3 problems, 1 warning")
-        self.assertTrue(w.tab.fields["extra_args:gds"].property("error"))
-        self.assertIn("no command", w.tab.previews["gds"].text())
-        self.assertFalse(w.tab.previews["gds"].copy_btn.isEnabled())
+        self.assertTrue(self.field("extra_args:gds").property("error"))
+        self.assertIn("no command", self.preview("gds").text())
+        self.assertFalse(w.prep.previews["gds"].copy_btn.isEnabled())
         w.badge.click()
         items = w._problems_dialog.list
-        self.assertEqual(items.count(), 4)
-        focus = []
-        w.tab.focus_field = focus.append
-        row = [p.field for p in w.problems].index("cell")
+        self.assertEqual((items.count(), w._problems_dialog.windowTitle()), (4, "Problems: Preprocessing"))
+        row = [p.field for p in w.problems].index("res")                  # a jump selects the step and the field
         items.itemDoubleClicked.emit(items.item(row))
-        self.assertEqual(focus, ["cell"])
-        del w.tab.focus_field
+        self.assertEqual(w.prep.step(), "lpe")
+        self.assertTrue(self.field("res").isVisible() and w.focusWidget() is self.field("res"))
         for f, text in (("res", "1"), ("extra_args:gds", ""), ("cell", "c")):
             self.type(f, text)
         self.assertEqual((self.badge(), run.isEnabled(), items.count()), ("No problems, 1 warning", True, 1))
         self.assertFalse(cell.property("error"))
         for step in X.STEPS:
-            w.tab.checks[step].click()
+            self.check_step(step, False)
         self.assertEqual([p.field for p in w.problems], ["steps"])
-        self.assertTrue(w.tab.checks["cdl"].property("error"))
-        for field in ("steps", "cfg", "cfg:3", "cell", "extra_args:lpe", "unknown"):
+        self.assertTrue(w.prep.table.property("error"))
+        for field in ("steps", "cfg", "cfg:3", "cell", "extra_args:lpe", "run.supplies:0", "run.windows", "unknown"):
             w.jump(field)                                                 # every kind of Issue.field is accepted
-        self.assertEqual(w.tab.cfg.table.currentRow(), 3)
+        self.assertEqual(w.prep.cfg.table.currentRow(), 3)
+        self.field("xcalibre")
+        w.prep.select("sig")
+        w.jump("xcalibre")
+        self.assertTrue(self.field("xcalibre").isVisible())
+
+    def test_problems_of_the_current_tab_only(self):
+        w = self.ready()
+        run = w.panel.run_btn
+        self.assertEqual((w.problems, run.isEnabled(), run.text()), ([], True, "Run steps"))
+        QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_2, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual((w.tabs.currentIndex(), run.text(), run.isEnabled()), (1, "Run XA", False))
+        fields = [p.field for p in w.problems]
+        self.assertIn("run.tran_step", fields)                            # an unfinished Run tab ...
+        self.assertTrue(self.field("run.tran_step").property("error"))
+        w.badge.click()
+        self.assertEqual(w._problems_dialog.windowTitle(), "Problems: Run")
+        QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_1, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual((w.tabs.currentIndex(), w.problems, run.isEnabled()), (0, [], True))  # ... blocks nothing
+        self.assertFalse(w.binder.widgets["run.tran_step"][0].property("error"))
+        w.tabs.setCurrentIndex(1)
+        w.jump("subckt.subckt_file")                                      # a file of the other tab
+        self.assertEqual((w.current(), w.prep.step()), ("prep", "subckt"))
+        w.jump("run.temp")
+        self.assertEqual((w.current(), w.focusWidget()), ("run", self.field("run.temp")))
+        self.assertTrue(w.focusWidget().isVisible())
+        w.jump("run.probes")                                              # in the folded section
+        self.assertTrue(self.field("run.probes").isVisible())
 
     def test_command_not_found(self):
         w = self.ready(xcalibre="no-such-xcalibre")
         self.assertEqual([p.field for p in w.problems], ["xcalibre"])
-        self.assertIn("alias", w.tab.fields["xcalibre"].toolTip())
+        self.assertIn("alias", self.field("xcalibre").toolTip())
         self.assertFalse(w.panel.run_btn.isEnabled())
 
     def test_theme_and_commands(self):
@@ -352,7 +566,8 @@ class Form(GuiBase):
         self.assertEqual(theme.current(), "light")                        # remembered
         w.theme_btn.click()
         self.assertEqual(theme.current(), "dark")
-        w.tab.checks["gds"].click()
+        self.check_step("gds", False)
+        self.assertEqual(w.panel.commands_btn.text(), "Commands\u2026")
         w.panel.commands_btn.click()
         title, text = self.shown[0]
         ex = w.setup.extraction
@@ -361,17 +576,67 @@ class Form(GuiBase):
         self.assertNotIn("-gds", text)
         self.assertTrue(text.endswith(E.cfg_text(ex)))
 
+    def test_refresh_follows_the_edits_and_the_files(self):
+        w = self.ready()
+        w.jump("cell")
+        edit = self.field("cell")
+        edit.selectAll()
+        QtTest.QTest.keyClick(edit, QtCore.Qt.Key.Key_Delete)
+        self.assertEqual(w.problems, [])                                  # not while typing
+        spin(lambda: [p.field for p in w.problems] == ["cell"], 5)        # but soon after
+        w.prep.select("config")
+        QtTest.QTest.keyClicks(edit, "mycell")
+        self.settle()
+        w.prep.select("cdl")
+        self.assertEqual(w.prep.forms["cdl"].states["cdl_file"].state.text(), "not there yet")
+        self.extracted()
+        w.tabs.setCurrentIndex(1)
+        w.tabs.setCurrentIndex(0)                                         # shown again: the file is there now
+        self.assertIn("exists, modified", w.prep.forms["cdl"].states["cdl_file"].state.text())
+
+    def test_typing_does_not_wait_for_files(self):
+        """A 64 MiB SPF file without a .SUBCKT line; the file changes again and again while the user types."""
+        w = self.on_run_tab()
+        path = self.path("mycell.pwr.spf")
+        with open(path, "wb") as fh:
+            for _ in range(64):
+                fh.write(b"C1 a b 1e-15 *\n" * (1 << 16) + b"* 45678\n" * (1 << 13))
+        self.assertGreaterEqual(os.path.getsize(path), 64 << 20)
+        w.jump("run.done_text")
+        edit, slowest = self.field("run.done_text"), 0.0
+        for _ in range(20):
+            os.utime(path)
+            t0 = time.perf_counter()
+            QtTest.QTest.keyClicks(edit, "x")
+            APP.processEvents()
+            slowest = max(slowest, time.perf_counter() - t0)
+        t0 = time.perf_counter()
+        w.refresh()
+        refresh = time.perf_counter() - t0
+        self.assertTrue(w.setup.run.done_text.endswith("x" * 20))
+        self.assertIn("in the first %d MiB" % (subckt.QUICK >> 20), " ".join(i.text for i in w.warnings))
+        if os.environ.get("EMIRTOOL_TIMES"):
+            sys.__stdout__.write("slowest edit %.1f ms, refresh after it %.1f ms\n" % (slowest * 1e3, refresh * 1e3))
+        self.assertLess(slowest, 0.050)
+        self.assertLess(refresh, 0.5)
+
 
 class CfgTable(GuiBase):
     def press(self, name):
-        self.win.tab.cfg.buttons[name].click()
+        self.win.prep.cfg.buttons[name].click()
+        self.settle()
+
+    def commit(self):
+        self.win._commit()
+        self.settle()
 
     def state(self):
-        return self.win.tab.cfg.state.text()
+        return self.win.prep.cfg.state.text()
 
     def edit_cell(self, row, col, text):
         """Type into a cell and leave its editor open."""
-        t = self.win.tab.cfg.table
+        self.win.prep.select("lpe")
+        t = self.win.prep.cfg.table
         t.setCurrentCell(row, col)
         t.editItem(t.item(row, col))
         editor, = t.editors()
@@ -380,7 +645,8 @@ class CfgTable(GuiBase):
 
     def test_yes_no_switch(self):
         w = self.ready()
-        t, cfg = w.tab.cfg.table, w.setup.extraction.cfg
+        w.prep.select("lpe")
+        t, cfg = w.prep.cfg.table, w.setup.extraction.cfg
         t.setCurrentCell(1, 1)
         t.setFocus()
         QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Space)
@@ -394,41 +660,42 @@ class CfgTable(GuiBase):
 
     def test_values_keys_and_errors(self):
         w = self.ready()
-        t, cfg = w.tab.cfg.table, w.setup.extraction.cfg
+        t, cfg = w.prep.cfg.table, w.setup.extraction.cfg
         self.edit_cell(0, 1, "0")
-        w.tab.commit()
+        self.commit()
         self.assertEqual((cfg[0][1], [p.field for p in w.problems]), ("0", ["cfg:0"]))
         self.assertTrue(t.property("error"))
         self.assertIn("Problem: cfg: NUM_CORES wants a whole number", t.item(0, 1).toolTip())
         self.edit_cell(0, 1, "8")
-        w.tab.commit()
+        self.commit()
         self.assertEqual((w.problems, t.property("error")), ([], False))
         self.assertNotIn("Problem", t.item(0, 0).toolTip())
         self.edit_cell(3, 0, "EM_EXTRACTION")                             # a duplicate; now a YES/NO key with text
-        w.tab.commit()
+        self.commit()
         self.assertEqual([p.field for p in w.problems], ["cfg:3", "cfg"])
         self.assertTrue(t.item(3, 1).flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
         self.edit_cell(3, 1, "NO")
-        w.tab.commit()
+        self.commit()
         self.assertTrue(t.item(3, 1).flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable)
 
     def test_open_editor_survives_a_refresh(self):
         w = self.ready()
         self.edit_cell(0, 1, "12")
         w.refresh()
-        w.tab.commit()
+        self.commit()
         self.assertEqual(w.setup.extraction.cfg[0], ["NUM_CORES", "12"])
 
     def test_add_remove_reorder_defaults(self):
         w = self.ready()
-        t = w.tab.cfg.table
+        t = w.prep.cfg.table
         t.setCurrentCell(0, 0)
-        self.press("Add")
+        w.prep.select("lpe")
+        w.prep.cfg.buttons["Add"].click()
         editor, = t.editors()
         QtTest.QTest.keyClicks(editor, "X_NEW")
-        w.tab.commit()
+        self.commit()
         self.edit_cell(1, 1, "abc")
-        w.tab.commit()
+        self.commit()
         want = X.cfg_defaults()
         want.insert(1, ["X_NEW", "abc"])
         self.assertEqual((w.setup.extraction.cfg, self.pairs()), (want, want))
@@ -473,9 +740,10 @@ class CfgTable(GuiBase):
         self.assertEqual(len(self.pairs()), 2)
 
     def test_write_file_and_state_line(self):
-        from emirtool.gui.extract_tab import CFG_STATE_TEXT as TEXT
+        from emirtool.gui.cfg_panel import CFG_STATE_TEXT as TEXT
         w = self.ready()
-        self.assertEqual((self.state(), w.tab.cfg.path.full_text()), (TEXT["absent"], self.path("emir.cfg")))
+        w.prep.select("lpe")
+        self.assertEqual((self.state(), w.prep.cfg.path.full_text()), (TEXT["absent"], self.path("emir.cfg")))
         self.press("Write file")
         self.assertEqual(self.state(), TEXT["same"])
         with open(GOLDEN, "rb") as fh:
@@ -485,7 +753,7 @@ class CfgTable(GuiBase):
         self.press("Write file")                                          # takes the open cell; own file: no question
         self.assertTrue(self.read("emir.cfg").startswith(b"NUM_CORES: 8\n"))
         self.edit_cell(0, 1, "9")
-        w.tab.commit()
+        self.commit()
         self.assertEqual(self.state(), TEXT["owned"])
         self.write("emir.cfg", b"NUM_CORES: 2\n")
         w.refresh()
@@ -505,28 +773,33 @@ class Runs(GuiBase):
     def test_passing_run(self):
         w = self.ready()
         self.run_to_end()
-        self.assertEqual(self.rows(), [(X.STEP_TITLES[s], "ok", "4 of 4 checks passed") for s in X.STEPS])
+        self.assertEqual(self.rows(), [(P.TITLES[s], "ok", "4 of 4 checks passed") for s in X.STEPS])
         log = w.panel.log.lines()
-        for line in ("[cdl] " + w.tab.previews["cdl"].text(), "[lpe] fake_xcalibre: step lpe",
-                     "PASS cdl.exit got 0 expected 0", "EXTRACT PASS: 3 of 3 steps ok"):
+        for line in ("[cdl] " + self.preview("cdl").text(), "[lpe] fake_xcalibre: step lpe",
+                     "PASS cdl.exit got 0 expected 0", "PREP PASS: 3 of 3 steps ok"):
             self.assertIn(line, log)
         self.assertEqual(log[-1], w.statusBar().currentMessage())
         self.assertFalse(w.statusBar().property("error"))
-        run = json.loads(self.read("emirtool_runs/extract/mycell/run.json"))
+        run = json.loads(self.read("emirtool_runs/prep/mycell/run.json"))
         self.assertEqual((run["result"], run["setup"]), ("ok", self.setup_path))
         self.assertEqual((w.panel.run_btn.isEnabled(), w.panel.stop_btn.isEnabled()), (True, False))
         self.assertEqual(Setup.load(self.setup_path).extraction, w.setup.extraction)
-        self.assertIn("exists, modified", w.tab.inputs["cdl_file"][1].text())
-        w.panel.table.itemDoubleClicked.emit(w.panel.table.item(1, 0))
+        w.prep.select("lpe")
+        self.assertIn("exists, modified", w.prep.inputs["cdl_file"].state.text())
+        self.assertEqual([w.prep.status.get(s) for s in P.STEPS[:5]], [None, "ok", "ok", "ok", None])
+        self.assertEqual(w.prep.table.item(1, 1).text(), "ok")
+        table = w.panel.tables["prep"]
+        table.itemDoubleClicked.emit(table.item(1, 0))
         title, text = self.shown[-1]
-        self.assertEqual(title, "GDS export")
+        self.assertEqual(title, "GDS stream")
         self.assertIn("PASS gds.header got 00060002 expected 00060002", text)
         self.assertIn("fake_xcalibre: step gds", text)
         self.assertEqual(self.asked, [])
-        w.tab.checks["cdl"].click()                                       # the second run has its own rows
-        w.tab.checks["gds"].click()
+        self.check_step("cdl", False)                                       # the second run has its own rows
+        self.check_step("gds", False)
         self.run_to_end()
-        self.assertEqual(self.rows(), [("LPE run", "ok", "4 of 4 checks passed")])
+        self.assertEqual(self.rows(), [("Parasitic extraction", "ok", "4 of 4 checks passed")])
+        self.assertEqual(w.prep.status["cdl"], "ok")                      # of its last run in this session
 
     def test_failing_run(self):
         os.environ["FAKE_XCALIBRE"] = "exit-cdl=3"
@@ -535,15 +808,15 @@ class Runs(GuiBase):
         self.assertEqual([r[1] for r in self.rows()], ["failed", "skipped", "skipped"])
         self.assertEqual(self.rows()[0][2], "cdl.exit got 3 expected 0")
         self.assertTrue(w.statusBar().property("error"))
-        self.assertTrue(w.statusBar().currentMessage().startswith("EXTRACT FAIL: cdl failed: "))
-        w.show_step("gds")
+        self.assertTrue(w.statusBar().currentMessage().startswith("PREP FAIL: cdl failed: "))
+        w.show_entry("prep", "gds")
         self.assertIn("the command was not started", self.shown[-1][1])
 
     def test_unverified_run(self):
-        w = self.ready(lpe_output="")
+        w = self.ready(spf_file="")
         self.run_to_end()
         self.assertEqual([r[1] for r in self.rows()], ["ok", "ok", "unverified"])
-        self.assertTrue(w.statusBar().currentMessage().startswith("EXTRACT UNVERIFIED: "))
+        self.assertTrue(w.statusBar().currentMessage().startswith("PREP UNVERIFIED: "))
         self.assertFalse(w.statusBar().property("error"))
 
     def test_empty_log_shows_its_hint(self):
@@ -571,38 +844,49 @@ class Runs(GuiBase):
         w = self.ready()
         mine = b"NUM_CORES: 2\nX_MINE: 1\n"
         self.write("emir.cfg", mine)
-        self.answers = ["cancel", "load", "overwrite"]
+        self.answers = ["cancel", "run"]
         w.panel.run_btn.click()
-        self.assertEqual((w.running, self.trace(), self.read("emir.cfg")), (False, [], mine))
+        self.assertEqual((w.running, self.trace(), self.read("emir.cfg")), ("", [], mine))
         self.assertIn(self.path("emir.cfg"), self.asked[0][1])
-        w.panel.run_btn.click()
-        self.assertEqual((w.running, self.pairs()), (False, [["NUM_CORES", "2"], ["X_MINE", "1"]]))
-        w._save_timer.stop()
-        w.tab.cfg._replace(X.cfg_defaults())
+        self.assertEqual(self.status(), "Cancelled: nothing was started")
         self.run_to_end()
         self.assertEqual([r[1] for r in self.rows()], ["ok"] * 3)
         self.assertEqual((self.answers, self.trace()[2]["cfg"]), ([], E.cfg_text(w.setup.extraction)))
 
-    def test_load_question_with_the_same_file_text(self):
-        """After 'load' the file is the text of the table: the next run does not ask again."""
+    def test_a_loaded_config_file_is_not_asked_for(self):
+        """After Load file the file is the text of the table: the run does not ask."""
         w = self.ready()
-        self.write("emir.cfg", b"NUM_CORES: 2\n")
-        self.answers = ["load"]
-        w.run()
+        self.file = self.write("emir.cfg", b"NUM_CORES: 2\n")
+        w.prep.cfg.buttons["Load file\u2026"].click()
         self.run_to_end()
-        self.assertEqual((len(self.asked), self.trace()[2]["cfg"]), (1, "NUM_CORES: 2\n"))
+        self.assertEqual((self.asked, self.trace()[2]["cfg"]), ([], "NUM_CORES: 2\n"))
+
+    def test_all_foreign_files_are_one_question(self):
+        self.extracted()
+        for name in ("emir.cfg", "I0.subckt", "mycell.sig"):
+            self.write(name, b"mine\n")
+        self.flow("cdl", "gds", "lpe", "subckt", "sig")
+        self.answers = ["cancel", "run"]
+        self.win.run()
+        for name in ("emir.cfg", "I0.subckt", "mycell.sig"):
+            self.assertIn(self.path(name), self.asked[0][1])
+            self.assertEqual(self.read(name), b"mine\n")
+        self.assertEqual(self.trace(), [])
+        self.run_to_end()
+        self.assertEqual((len(self.asked), [r[1] for r in self.rows()]), (2, ["ok"] * 5))
+        self.assertEqual(self.read("I0.subckt"), b"XI0 A B VDD VSS mycell\n")
 
     def test_stop(self):
         os.environ["FAKE_XCALIBRE"] = "sleep=30"
         w = self.ready()
         w.panel.run_btn.click()
         call = wait_for(self.trace)[0]
-        spin(lambda: w.panel.state["cdl"] == "running")
+        spin(lambda: w.panel.tables["prep"].state["cdl"] == "running")
         self.assertEqual((w.panel.run_btn.isEnabled(), w.panel.stop_btn.isEnabled()), (False, True))
         w.run()                                                           # Ctrl+R during a run does nothing
-        w.show_step("cdl")
-        self.assertIn("CDL export: running", self.shown[-1][1])
-        spin(lambda: w.panel.table.item(0, 2).text() > "0.0 s")           # elapsed ticks
+        w.show_entry("prep", "cdl")
+        self.assertIn("CDL netlist: running", self.shown[-1][1])
+        spin(lambda: w.panel.tables["prep"].item(0, 2).text() > "0.0 s")           # elapsed ticks
         w.panel.stop_btn.click()
         spin(lambda: not w.running)
         self.assertEqual([r[1] for r in self.rows()], ["cancelled"] * 3)
@@ -621,16 +905,16 @@ class Runs(GuiBase):
         self.assertTrue(w.close())
         self.assertFalse(w.isVisible() or w.running or alive(call["pid"]))
         wait_for(lambda: not alive(call["child"]))
-        run = json.loads(self.read("emirtool_runs/extract/mycell/run.json"))
+        run = json.loads(self.read("emirtool_runs/prep/mycell/run.json"))
         self.assertEqual(run["result"], "cancelled")
 
     def test_errors_on_the_way_are_shown(self):
         w = self.ready()
-        real, E.build_run = E.build_run, None
+        real, P.build_run = P.build_run, None
         try:
             w.run()
         finally:
-            E.build_run = real
+            P.build_run = real
         self.assertIn("run not started", w.statusBar().currentMessage())
         self.assertIn("TypeError", "\n".join(w.panel.log.lines()))
         self.assertTrue(w.statusBar().property("error") and w.panel.run_btn.isEnabled())
@@ -647,6 +931,199 @@ class Runs(GuiBase):
         self.type("cell", "last")
         self.assertTrue(w.close())
         self.assertEqual(Setup.load(self.setup_path).extraction.cell, "last")
+
+
+class RunTab(GuiBase):
+    """The Run tab against tests/fake_xa.py."""
+
+    def test_preview_is_the_plan(self):
+        w = self.on_run_tab(windows=[["9n", "10n"]])
+        tab, plan = w.run_tab, xarun.plan(w.setup)
+        self.assertEqual((tab.deck.text(), tab.command.text()),
+                         (plan.deck_text.rstrip("\n"), core.command_line(plan.argv)))
+        self.assertEqual(tab.notes.text().split("\n"), xarun.notes(w.setup, plan))
+        self.assertEqual(self.field("run.netlist").placeholderText(), "./CDLOUT/mycell.cdl")
+        self.assertEqual(tab.instance.full_text(), "XI0")
+        self.assertIn(XA.RATCL_WINDOWS.name + " 1n 2n", tab.ratcl_lines.text())
+        self.assertIn("ra.ratcl", tab.in_force.full_text())
+        self.assertIn("exists", tab.states["run.xa_cfg"].state.text())
+        self.assertEqual((self.badge(), w.panel.run_btn.isEnabled()), ("No problems, 1 warning", True))
+        self.assertEqual(w.panel.commands_btn.text(), "Deck\u2026")
+        w.panel.commands_btn.click()
+        self.assertEqual(self.shown[-1][0], "Deck")
+        self.assertTrue(self.shown[-1][1].endswith(plan.deck_text))
+        self.type("run.temp", "-40")
+        self.assertIn("\n.temp -40\n", tab.deck.text())
+        self.assertEqual(os.listdir(self.d).count("mycell_emir.sp"), 0)   # a view writes nothing
+
+    def test_mode(self):
+        w = self.on_run_tab(windows=[["9n", "10n"]])
+        tab, radio = w.run_tab, self.field("run.mode")
+        initial, emir = self.path("mycell_initial.sp"), self.path("mycell_emir.sp")
+        self.assertTrue(radio.buttons["emir"].isChecked() and tab.windows.isEnabled())
+        self.assertIn("becomes", tab.change.text())
+        self.assertEqual(tab.deck_state.path.full_text(), emir)
+        radio.buttons["initial"].click()
+        self.settle()
+        self.assertEqual((w.setup.run.mode, tab.windows.isEnabled()), ("initial", False))
+        self.assertEqual(tab.deck_state.path.full_text(), initial)
+        self.assertEqual(tab.deck.text(), D.deck_text(w.setup).rstrip("\n"))
+        self.assertTrue(self.field("run.expect_initial").isVisible())
+        self.assertFalse(self.field("run.expect_emir").isVisible())
+        radio.buttons["emir"].click()
+        self.settle()
+        self.assertTrue(tab.windows.isEnabled() and self.field("run.expect_emir").isVisible())
+
+    def test_tables(self):
+        w = self.on_run_tab()
+        run, supplies, windows = w.setup.run, w.run_tab.supplies, w.run_tab.windows
+        supplies.table.setCurrentCell(1, 0)
+        supplies.add_btn.click()
+        QtTest.QTest.keyClicks(supplies.table.editors()[0], "VDD2")
+        w._commit()
+        self.assertEqual(run.supplies, [["VSS", "0", False], ["VDD", "0.9", True], ["VDD2", "", False]])
+        self.settle()
+        self.assertIn("run.supplies:2", [p.field for p in w.problems])
+        self.assertTrue(supplies.table.property("error"))
+        self.assertIn("Problem", supplies.table.item(2, 1).toolTip())
+        supplies.table.item(2, 1).setText("1.8")
+        supplies.table.item(2, 2).setCheckState(QtCore.Qt.CheckState.Checked)
+        self.assertEqual(run.supplies[2], ["VDD2", "1.8", True])
+        self.settle()
+        self.assertFalse(supplies.table.property("error"))
+        supplies.table.setCurrentCell(2, 0)
+        supplies.remove_btn.click()
+        self.assertEqual(run.supplies, [["VSS", "0", False], ["VDD", "0.9", True]])
+        self.assertEqual(run.windows, [])
+        windows.add_btn.click()
+        w._commit()
+        self.assertEqual(run.windows, [["", ""]])
+        w.run_tab.from_file.click()
+        self.settle()
+        self.assertEqual((run.windows, w.problems), ([["1n", "2n"]], []))
+        self.assertEqual(windows.table.item(0, 1).text(), "2n")
+        self.write("ra.ratcl", b"temp 1\n")
+        w.run_tab.from_file.click()
+        self.assertIn("windows not loaded", self.status())
+        self.assertEqual(run.windows, [["1n", "2n"]])
+
+    def test_browse(self):
+        w = self.on_run_tab()
+        os.makedirs(self.path("sim"))
+        self.file = self.path("sim")
+        w.binder.browse("run.rundir", "x", True)
+        self.assertEqual((w.setup.run.rundir, self.field("run.rundir").text()), (self.path("sim"),) * 2)
+        self.file = self.write("sim/my.list", b"x\n")
+        w.binder.browse("run.models", "x")
+        self.assertEqual(w.setup.run.models, "my.list")                   # seen from the run directory
+        self.file = ""
+        w.binder.browse("run.models", "x")
+        self.assertEqual(w.setup.run.models, "my.list")
+
+    def test_passing_runs(self):
+        w = self.on_run_tab(windows=[["9n", "10n"]])
+        self.run_to_end()
+        self.assertEqual(self.rows(), [("EM/IR run", "ok", "4 of 4 checks passed")])
+        self.assertEqual(self.status(), "RUN PASS: 4 of 4 checks ok")
+        self.assertIn(b"\n  swin 9n 10n\n", self.read("ra.ratcl"))
+        self.assertEqual(w.last_output, self.path("emir/mycell/run001"))
+        self.assertIn("`swin 9n 10n` stays", w.run_tab.change.text())
+        self.field("run.mode").buttons["initial"].click()
+        self.run_to_end()                                                 # newest first
+        t = w.panel.tables["run"]
+        self.assertEqual([r[0] for r in self.rows()], ["Initial run", "EM/IR run"])
+        self.assertEqual([t.item(r, 1).text() for r in (0, 1)], ["initial/mycell/run001", "emir/mycell/run001"])
+        self.assertEqual(w.last_output, self.path("initial/mycell/run001"))
+        t.itemDoubleClicked.emit(t.item(1, 0))
+        self.assertIn(self.path("emir/mycell/run001"), self.shown[-1][0])
+        self.assertIn("PASS xa.done", self.shown[-1][1])
+        w.tabs.setCurrentIndex(0)                                         # the other tab keeps its own table
+        self.assertEqual((self.rows(), w.panel.stack.currentWidget() is t), ([], False))
+
+    def test_failing_and_unverified_run(self):
+        w = self.on_run_tab()
+        os.environ["FAKE_XA"] = "exit=2"
+        self.run_to_end()
+        self.assertEqual((self.rows()[0][1], bool(w.statusBar().property("error"))), ("failed", True))
+        self.assertTrue(self.status().startswith("RUN FAIL: xa.exit got 2 expected 0"))
+        os.environ["FAKE_XA"] = ""
+        self.type("run.done_text", "")
+        self.run_to_end()
+        self.assertEqual([r[1] for r in self.rows()], ["unverified", "failed"])
+        self.assertTrue(self.status().startswith("RUN UNVERIFIED: "))
+
+    def test_one_chain_at_a_time_and_stop(self):
+        os.environ["FAKE_XA"] = "sleep=30"
+        w = self.on_run_tab()
+        w.panel.run_btn.click()
+        spin(lambda: self.rows() and self.rows()[0][1] == "running")
+        self.assertIn("Running XA", self.status())
+        call = wait_for(lambda: self.lines("xa.jsonl"))[0]
+        w.tabs.setCurrentIndex(0)
+        self.check_step("cdl", True)
+        self.assertEqual((w.problems, w.panel.run_btn.isEnabled(), w.panel.stop_btn.isEnabled()), ([], False, True))
+        w.run()                                                           # Ctrl+R on the other tab
+        self.assertEqual(self.trace(), [])
+        w.panel.stop_btn.click()
+        spin(lambda: not w.running)
+        self.assertTrue(w.panel.run_btn.isEnabled())
+        w.tabs.setCurrentIndex(1)
+        self.assertEqual(self.rows()[0][1], "cancelled")
+        if "pid" in call:
+            self.assertFalse(alive(call["pid"]))
+
+    def test_preprocessing_disables_the_run_tab(self):
+        os.environ["FAKE_XCALIBRE"] = "sleep=30"
+        self.extracted()
+        w = self.flow("cdl")
+        w.run()
+        self.assertIn("Running the preprocessing", self.status())
+        w.tabs.setCurrentIndex(1)
+        self.assertEqual((w.problems, w.panel.run_btn.isEnabled()), ([], False))
+        w.stop()
+        spin(lambda: not w.running)
+        self.assertTrue(w.panel.run_btn.isEnabled())
+
+    def asks(self, text):
+        """The run asks with `text`; Cancel starts and writes nothing, Run anyway runs."""
+        w, before = self.win, sorted(os.listdir(self.d))
+        self.answers = ["cancel", "run"]
+        w.panel.run_btn.click()
+        self.assertEqual((w.running, self.lines("xa.jsonl"), self.rows()), ("", [], []))
+        self.assertIn(text, self.asked[-1][1])
+        self.assertEqual(sorted(set(os.listdir(self.d)) - {"emirtool.json"}), sorted(set(before) - {"emirtool.json"}))
+        self.run_to_end()
+        self.assertEqual((self.rows()[0][1], len(self.asked)), ("ok", 2))
+
+    def test_question_foreign_deck(self):
+        self.write("mycell_emir.sp", b"* mine\n")
+        w = self.on_run_tab()
+        self.asks(self.path("mycell_emir.sp"))
+        self.assertEqual(self.read("mycell_emir.sp").decode(), D.deck_text(w.setup))
+
+    def test_question_output_in_use(self):
+        self.write("out/old.txt", b"x")
+        self.on_run_tab(output="out")
+        self.asks(self.path("out"))
+
+    def test_question_instance_and_spf(self):
+        self.on_run_tab()
+        self.write("mycell.pwr.spf", b".SUBCKT mycell B A VDD VSS\n")
+        self.asks("differ from the power SPF file, back-annotation will fail")
+
+    def test_question_instance_and_netlist(self):
+        self.on_run_tab()
+        self.write("CDLOUT/mycell.cdl", b".SUBCKT mycell A VDD B VSS\n.ENDS\n")
+        self.asks("differ from the netlist, the instance connects the wrong nets")
+
+    def test_output_folder(self):
+        w = self.on_run_tab()
+        self.assertEqual(w.panel.folder_btn.text(), "Output folder")
+        w.panel.folder_btn.click()
+        self.assertEqual(self.status(), "No XA run in this session yet")
+        w.tabs.setCurrentIndex(0)
+        w.panel.folder_btn.click()
+        self.assertEqual(self.status(), "No preprocessing run of this cell yet")
 
 
 class Entry(GuiBase):

@@ -1,7 +1,12 @@
 """
 widgets.py -- small Qt building blocks (no setup, command or cfg logic here).
 
-FieldEdit      line edit that turns red (property error=true) and explains why in the tooltip
+FieldEdit, TextBox, CheckField, ChoiceField, RadioField, RowsField
+               editors of one setup field, all with edited(value), set_value(value) and set_problem(text): the
+               property error=true turns them red, the tooltip explains why
+EditTable      table whose open cell editor can be taken over
+FileState      path of a file and its state on one line
+Section        titled block that can be folded away
 ElidedLabel    one-line label elided in the middle, full text in the tooltip
 Preview        read-only, wrapped, selectable monospace text with a Copy button
 LogView        read-only console, capped at LOG_MAX_LINES lines
@@ -15,7 +20,8 @@ LOG_MAX_LINES = 5000
 ROW_HEIGHT = 22
 
 __all__ = ["exec_", "flag", "shortcut", "hint", "button", "tool_button", "scroll_page", "make_table", "text_item",
-           "set_problem", "FieldEdit", "ElidedLabel", "Preview", "LogView", "TextDialog", "LOG_MAX_LINES",
+           "set_problem", "FieldEdit", "TextBox", "CheckField", "ChoiceField", "RadioField", "EditTable", "RowsField",
+           "FileState", "Section", "ElidedLabel", "Preview", "LogView", "TextDialog", "LOG_MAX_LINES",
            "ROW_HEIGHT"]
 
 
@@ -120,10 +126,12 @@ def text_item(text, editable=False, tip=""):
 
 # ======================================================================== widgets
 class FieldEdit(QtWidgets.QLineEdit):
-    """Line edit of one setup field; `textEdited` is the user's edit, setText is not."""
+    """Line edit of one setup field; `edited` is the user's edit, set_value is not."""
+    edited = QtCore.Signal(object)
 
     def __init__(self, tip="", placeholder="", parent=None):
         super(FieldEdit, self).__init__(parent)
+        self.textEdited.connect(self.edited.emit)
         self.tip = tip
         self.setPlaceholderText(placeholder)
         self.setMinimumWidth(56)
@@ -133,10 +141,225 @@ class FieldEdit(QtWidgets.QLineEdit):
         """Narrow, so that the stretch factors of the layout alone share the width out."""
         return QtCore.QSize(self.minimumWidth(), super(FieldEdit, self).sizeHint().height())
 
+    def set_value(self, text):
+        if text != self.text():
+            self.setText(text)
+            self.setCursorPosition(0)
+
     def set_problem(self, text):
         """Problem of the field; a text that is wider than the field is repeated in the tooltip."""
         wide = self.fontMetrics().boundingRect(self.text()).width() > self.width() - 14
         set_problem(self, text, "\n\n".join(t for t in (self.text() if wide else "", self.tip) if t))
+
+
+class TextBox(QtWidgets.QPlainTextEdit):
+    """Small multi-line edit of `lines` lines."""
+    edited = QtCore.Signal(object)
+
+    def __init__(self, tip="", placeholder="", lines=3, parent=None):
+        super(TextBox, self).__init__(parent)
+        self.tip = tip
+        self.setTabChangesFocus(True)
+        self.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        self.setPlaceholderText(placeholder)
+        self.setFixedHeight(int(lines * QtGui.QFontMetrics(self.font()).lineSpacing() + 14))
+        self.setMinimumWidth(56)
+        self.setObjectName("field")
+        self.textChanged.connect(lambda: self.edited.emit(self.toPlainText()))
+        set_problem(self, "", tip)
+
+    def set_value(self, text):
+        if text != self.toPlainText():
+            old = self.blockSignals(True)
+            self.setPlainText(text)
+            self.blockSignals(old)
+
+    def set_problem(self, text):
+        set_problem(self, text, self.tip)
+
+
+class CheckField(QtWidgets.QCheckBox):
+    edited = QtCore.Signal(object)
+
+    def __init__(self, text, tip="", parent=None):
+        super(CheckField, self).__init__(text, parent)
+        self.tip = tip
+        self.toggled.connect(self.edited.emit)
+        set_problem(self, "", tip)
+
+    def set_value(self, on):
+        old = self.blockSignals(True)
+        self.setChecked(bool(on))
+        self.blockSignals(old)
+
+    def set_problem(self, text):
+        set_problem(self, text, self.tip)
+
+
+class ChoiceField(QtWidgets.QComboBox):
+    """One of a few words. The mouse wheel scrolls the form, not the choice."""
+    edited = QtCore.Signal(object)
+
+    def __init__(self, choices, tip="", parent=None):
+        super(ChoiceField, self).__init__(parent)
+        self.tip = tip
+        self.addItems(choices)
+        self.activated.connect(lambda _=0: self.edited.emit(self.currentText()))
+        set_problem(self, "", tip)
+
+    def wheelEvent(self, ev):
+        ev.ignore()
+
+    def paintEvent(self, ev):
+        """The style sheet removes the arrow of the style: draw one, in the colour of the text."""
+        super(ChoiceField, self).paintEvent(ev)
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        p.setPen(QtGui.QPen(self.palette().color(QtGui.QPalette.ColorRole.Text), 1.4))
+        x, y = self.width() - 13, self.height() / 2.0
+        p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - 4, y - 2), QtCore.QPointF(x, y + 2),
+                                        QtCore.QPointF(x + 4, y - 2)]))
+        p.end()
+
+    def set_value(self, text):
+        if self.findText(text) < 0:                    # a hand-edited setup: shown, and reported as a problem
+            self.addItem(text)
+        self.setCurrentIndex(self.findText(text))
+
+    def set_problem(self, text):
+        set_problem(self, text, self.tip)
+
+
+class RadioField(QtWidgets.QWidget):
+    """One of [(value, title, explanation)] as radio buttons."""
+    edited = QtCore.Signal(object)
+
+    def __init__(self, choices, tip="", parent=None):
+        super(RadioField, self).__init__(parent)
+        self.tip = tip
+        grid = QtWidgets.QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(1, 1)
+        self.group = QtWidgets.QButtonGroup(self)
+        self.buttons = {}
+        for row, (value, title, text) in enumerate(choices):
+            b = self.buttons[value] = QtWidgets.QRadioButton(title)
+            b.setObjectName("mode")
+            self.group.addButton(b)
+            grid.addWidget(b, row, 0)
+            grid.addWidget(hint(text), row, 1)
+            b.clicked.connect(lambda _=False, v=value: self.edited.emit(v))
+        set_problem(self, "", tip)
+
+    def set_value(self, value):
+        if value in self.buttons:
+            self.buttons[value].setChecked(True)
+
+    def set_problem(self, text):
+        set_problem(self, text, self.tip)
+
+
+class EditTable(QtWidgets.QTableWidget):
+    def editors(self):
+        """Open cell editors (a closed one stays a hidden child until the event loop deletes it)."""
+        return [e for e in self.viewport().findChildren(QtWidgets.QLineEdit) if not e.isHidden()]
+
+    def commit(self):
+        """Close an open cell editor and keep its text."""
+        for editor in self.editors():
+            self.commitData(editor)
+            self.closeEditor(editor, QtWidgets.QAbstractItemDelegate.EndEditHint.NoHint)
+
+
+class RowsField(QtWidgets.QWidget):
+    """Table of a setup field that is a list of rows, with Add and Remove. columns: [(title, new value), ...]; a bool
+    as new value makes a check box column."""
+    edited = QtCore.Signal(object)
+
+    def __init__(self, columns, tip="", rows=3, error_color=lambda: "red", parent=None):
+        super(RowsField, self).__init__(parent)
+        self.columns, self.tip, self.error_color = columns, tip, error_color
+        self.values = []
+        self.setToolTip(tip)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.table = make_table([c[0] for c in columns], len(columns) - 1, rows, EditTable())
+        self.table.setMaximumHeight(self.table.minimumHeight())
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.setTabKeyNavigation(False)
+        self.table.itemChanged.connect(self._item_changed)
+        lay.addWidget(self.table, 1)
+        self.side = QtWidgets.QVBoxLayout()
+        self.side.setSpacing(4)
+        lay.addLayout(self.side)
+        self.add_btn = self.add_button("Add", self.add, "Add a row below the selected one")
+        self.remove_btn = self.add_button("Remove", self.remove, "Remove the selected row")
+        self.side.addStretch(1)
+
+    def add_button(self, text, slot, tip):
+        b = tool_button(text, slot, tip, True)
+        b.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        count = self.side.count()
+        self.side.insertWidget(count - 1 if count and self.side.itemAt(count - 1).spacerItem() else count, b)
+        return b
+
+    def set_value(self, rows):
+        self.values = [list(r) for r in rows]
+        old = self.table.blockSignals(True)
+        self.table.setRowCount(len(rows))
+        for r, row in enumerate(self.values):
+            for c, value in enumerate(row):
+                it = text_item("" if isinstance(value, bool) else value, not isinstance(value, bool))
+                if isinstance(value, bool):
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setCheckState(Qt.CheckState.Checked if value else Qt.CheckState.Unchecked)
+                self.table.setItem(r, c, it)
+        self.table.blockSignals(old)
+
+    def _item_changed(self, it):
+        old = self.values[it.row()][it.column()]
+        new = it.checkState() == Qt.CheckState.Checked if isinstance(old, bool) else it.text().strip()
+        if new != old:
+            self.values[it.row()][it.column()] = new
+            self.edited.emit([list(r) for r in self.values])
+
+    def commit(self):
+        self.table.commit()
+
+    def replace(self, rows, select=-1):
+        self.set_value(rows)
+        if 0 <= select < len(rows):
+            self.table.setCurrentCell(select, 0)
+        self.edited.emit([list(r) for r in self.values])
+
+    def add(self):
+        self.commit()
+        row = self.table.currentRow() + 1 if self.table.currentRow() >= 0 else len(self.values)
+        self.replace(self.values[:row] + [[c[1] for c in self.columns]] + self.values[row:], row)
+        self.table.editItem(self.table.item(row, 0))
+
+    def remove(self):
+        self.commit()
+        row = self.table.currentRow()
+        if row >= 0:
+            self.replace(self.values[:row] + self.values[row + 1:], min(row, len(self.values) - 2))
+
+    def set_problem(self, text, rows=None):
+        """text: problem of the whole field; rows: {row index: problem}."""
+        rows = rows or {}
+        set_problem(self.table, "\n".join([text] * bool(text) + [rows[k] for k in sorted(rows)]), self.tip)
+        old = self.table.blockSignals(True)
+        for r in range(self.table.rowCount()):
+            for c in range(self.table.columnCount()):
+                it = self.table.item(r, c)
+                why = "Problem: " + rows[r] if r in rows else ""
+                if it is not None and it.toolTip() != why:       # touching a cell would reset its open editor
+                    it.setToolTip(why)
+                    it.setData(Qt.ItemDataRole.ForegroundRole,
+                               QtGui.QBrush(QtGui.QColor(self.error_color())) if why else None)
+        self.table.blockSignals(old)
 
 
 class ElidedLabel(QtWidgets.QLabel):
@@ -166,6 +389,52 @@ class ElidedLabel(QtWidgets.QLabel):
                                                    max(20, self.width() - 2)))
 
 
+class FileState(QtWidgets.QWidget):
+    """Path of a file, elided in the middle, and its state."""
+
+    def __init__(self, parent=None):
+        super(FileState, self).__init__(parent)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 2)
+        lay.setSpacing(10)
+        self.path = ElidedLabel()
+        self.path.setObjectName("hint")
+        self.state = hint("", False)
+        lay.addWidget(self.path, 1)
+        lay.addWidget(self.state)
+
+    def show_file(self, path, state):
+        self.path.set_full_text(path)
+        self.state.setText(state)
+
+
+class Section(QtWidgets.QWidget):
+    """A widget under a title button that folds it away."""
+
+    def __init__(self, title, widget, is_open=False, parent=None):
+        super(Section, self).__init__(parent)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.head = tool_button(title)
+        self.head.setObjectName("fold")
+        self.head.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.head.setCheckable(True)
+        self.body = widget
+        lay.addWidget(self.head)
+        lay.addWidget(widget)
+        self.head.toggled.connect(self._show)
+        self.head.setChecked(is_open)
+        self._show(is_open)
+
+    def _show(self, on):
+        self.head.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.body.setVisible(on)
+
+    def open(self):
+        self.head.setChecked(True)
+
+
 class Preview(QtWidgets.QWidget):
     """Read-only text of the generator; `lines` fixes the height, None lets it grow."""
 
@@ -192,7 +461,10 @@ class Preview(QtWidgets.QWidget):
     def set_text(self, text, ok=True):
         """ok=False: the text is a message, there is nothing to copy."""
         if text != self.edit.toPlainText():             # keeps a selection the user made
+            bar = self.edit.verticalScrollBar()
+            at = bar.value()
             self.edit.setPlainText(text)
+            bar.setValue(at)
         self.copy_btn.setEnabled(ok)
 
     def text(self):

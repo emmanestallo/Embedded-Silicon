@@ -6,6 +6,10 @@
 __pycache__/
 *.pyc
 
+# Python environment of setup_emirpy.sh and downloaded packages
+emirpy/
+wheels/
+
 # run records and console logs written by the tool
 emirtool_runs/
 *.console.log
@@ -23,3 +27,16 @@ STREAMOUT/
 *.gds
 *.spf
 *.dspf
+
+# files of the signal and vector steps, and of the XA run (the golden test decks are kept)
+.config
+*.subckt
+*.sig
+*.vcd
+*.vcd.gz
+*.vec
+*.sp
+!tests/golden/*.sp
+*.log
+*.rasim*
+*.emirtool.bak

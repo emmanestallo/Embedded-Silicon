@@ -5,6 +5,7 @@ import unittest
 
 from common import WorkDir
 
+from emirtool import extract as E
 from emirtool.setup import Extraction, Setup, SetupError, atomic_write_text, default_setup_path
 
 
@@ -29,7 +30,7 @@ class SetupFile(WorkDir):
     def test_defaults(self):
         ex = Setup.new(self.path("emirtool.json")).extraction
         self.assertEqual(ex.workdir, self.d)
-        self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.lpe_output), ("xcalibre", "", "", ""))
+        self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file), ("xcalibre", "", "", "{cell}.pwr.spf"))
         self.assertEqual((ex.cdl_file, ex.gds_file, ex.cfg_file),
                          ("./CDLOUT/{cell}.cdl", "./STREAMOUT/{cell}.gds", "emir.cfg"))
         self.assertEqual((ex.res, ex.cap, ex.corner, ex.temp, ex.inc, ex.mode),
@@ -50,6 +51,54 @@ class SetupFile(WorkDir):
         self.assertEqual((d["pwra"], d["note"], d["extraction"]["later"]), ({"nets": ["VDD"]}, "x", [1]))
         self.assertEqual(d["extraction"]["cell"], "c2")
 
+    def test_file_of_version_0_1_0(self):
+        """Loads unchanged, gives the same commands; lpe_output becomes spf_file, new sections get their defaults."""
+        old = {"version": 1, "extraction": {
+            "workdir": ".", "xcalibre": "xcalibre", "lib": "mylib", "cell": "mycell", "schematic_view": "schematic",
+            "layout_view": "layout", "cdl_file": "./CDLOUT/{cell}.cdl", "gds_file": "./STREAMOUT/{cell}.gds",
+            "mode": "ronly", "res": "10", "cap": "10e-15", "corner": "rcbest", "temp": "125", "inc": "lvs_vconn",
+            "cfg_file": "emir.cfg", "lpe_output": "spf/{cell}*.spf", "extra_args": {"cdl": "-q", "gds": "", "lpe": ""},
+            "steps": {"cdl": True, "gds": True, "lpe": True}, "cfg": [["NUM_CORES", "8"]],
+            "cfg_written_sha256": "ab" * 32}}
+        self.write("emirtool.json", json.dumps(old).encode())
+        s = Setup.load(self.path("emirtool.json"))
+        self.assertEqual([E.command_line(E.step_command(s.extraction, x)) for x in ("cdl", "gds", "lpe")], [
+            "xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl -q",
+            "xcalibre -gds -lib mylib -cell mycell -view layout -l ./STREAMOUT/mycell.gds",
+            "xcalibre -lpe -cell mycell -mode ronly -s ./CDLOUT/mycell.cdl -l ./STREAMOUT/mycell.gds -res 10 "
+            "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn -cfg emir.cfg"])
+        self.assertEqual((s.extraction.spf_file, s.extraction.cfg), ("spf/{cell}*.spf", [["NUM_CORES", "8"]]))
+        new = Setup.new(self.path("x.json"))
+        self.assertEqual((s.config, s.subckt, s.sig, s.vec, s.run), (new.config, new.subckt, new.sig, new.vec, new.run))
+        s.save()
+        d = json.loads(self.read("emirtool.json"))["extraction"]
+        self.assertNotIn("lpe_output", d)
+        for key in set(old["extraction"]) - {"lpe_output"}:
+            self.assertEqual(d[key], old["extraction"][key])
+        old["extraction"]["lpe_output"] = ""                              # its default: the new default applies
+        self.write("emirtool.json", json.dumps(old).encode())
+        self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.spf_file, "{cell}.pwr.spf")
+
+    def test_sections(self):
+        s = Setup(self.ex, self.path("emirtool.json"))
+        s.config.selected, s.sig.scope, s.subckt.instance = True, "tb.u1", "XTOP"
+        s.run.windows, s.run.supplies = [["1n", "2n"]], [["VDD", "0.9", True]]
+        s.run.rundir, s.run.header = self.path("sim"), "a\nb"
+        s.save()
+        d = json.loads(self.read("emirtool.json"))
+        self.assertEqual((d["run"]["rundir"], d["run"]["windows"]), ("sim", [["1n", "2n"]]))
+        self.assertEqual(Setup.load(s.path).run, s.run)
+        d["run"]["later"], d["sig"]["vih"] = 5, 0.9
+        self.write("emirtool.json", json.dumps(d).encode())
+        back = Setup.load(s.path)
+        self.assertEqual((back.sig.vih, back.config, back.subckt), ("0.9", s.config, s.subckt))
+        back.save()
+        self.assertEqual(json.loads(self.read("emirtool.json"))["run"]["later"], 5)
+        back.apply({"cell": "c9", "run.mode": "emir"})
+        self.assertEqual((back.extraction.cell, back.run.mode), ("c9", "emir"))
+        with self.assertRaises(SetupError):
+            back.apply({"run.nope": "1"})
+
     def test_work_directory(self):
         for wd, stored in ((self.d, "."), (self.path("a", "b c"), "a/b c"),
                            (os.path.dirname(self.d), os.path.dirname(self.d)), (self.d + "x", self.d + "x")):
@@ -68,7 +117,9 @@ class SetupFile(WorkDir):
                      b'{"extraction": {"cell": ["a"]}}', b'{"extraction": {"res": true}}',
                      b'{"extraction": {"steps": {"cdl": "yes"}}}', b'{"extraction": {"steps": {"drc": true}}}',
                      b'{"extraction": {"extra_args": "x"}}', b'{"extraction": {"cfg": {"A": "1"}}}',
-                     b'{"extraction": {"cfg": [["A"]]}}'):
+                     b'{"extraction": {"cfg": [["A"]]}}', b'{"run": 1}',
+                     b'{"run": {"use_vec": "yes"}}', b'{"run": {"windows": [["1n"]]}}', b'{"run": {"windows": "x"}}',
+                     b'{"run": {"supplies": [["VDD", "1", "on"]]}}', b'{"sig": {"vih": []}}'):
             self.write("bad.json", text)
             with self.assertRaisesRegex(SetupError, "bad.json", msg=text):
                 Setup.load(path)

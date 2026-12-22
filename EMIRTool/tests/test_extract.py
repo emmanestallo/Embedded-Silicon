@@ -38,7 +38,7 @@ class Commands(WorkDir):
                 E.expand(bad, ex)
         self.assertEqual(E.resolve(ex, "./x/../{cell}.cdl"), self.path("c.cdl"))
         self.assertEqual(E.resolve(ex, "/abs/{cell}"), "/abs/c")
-        self.assertEqual(E.run_dir(ex), self.path("emirtool_runs", "extract", "c"))
+        self.assertEqual(E.run_dir(ex), self.path("emirtool_runs", "prep", "c"))
 
 
 class CfgText(WorkDir):
@@ -111,7 +111,7 @@ class Validation(WorkDir):
         self.write("CDLOUT/mycell.cdl", b"x")
         self.write("STREAMOUT/mycell.gds", b"x")
         self.assertEqual(self.check(["lpe"], lib="")[0], [])
-        self.bad("lib", "empty", ["lpe"], lib="", lpe_output="{lib}.spf")
+        self.bad("lib", "empty", ["lpe"], lib="", spf_file="{lib}.spf")
 
     def test_required_values(self):
         for f in ("mode", "corner", "temp", "cdl_file", "gds_file", "cfg_file"):
@@ -120,9 +120,9 @@ class Validation(WorkDir):
         self.good(res="", cap="", inc="")
 
     def test_control_characters_and_dash(self):
-        for f in ("mode", "corner", "inc", "cdl_file", "lpe_output"):
+        for f in ("mode", "corner", "inc", "cdl_file", "spf_file"):
             self.bad(f, "line break or control", **{f: "a\nb"})
-            if f != "lpe_output":                                          # not on the command line
+            if f != "spf_file":                                          # not on the command line
                 self.bad(f, "starts with '-'", **{f: "-ab"})
         self.bad("xcalibre", "line break or control", xcalibre="x\ny")
         self.bad("workdir", "line break or control", workdir=self.d + "\x07")
@@ -173,7 +173,7 @@ class Validation(WorkDir):
         self.bad("workdir", "does not exist", workdir=self.path("none"), xcalibre="no-such-xcalibre")
 
     def test_placeholders(self):
-        for f in ("cdl_file", "gds_file", "cfg_file", "lpe_output"):
+        for f in ("cdl_file", "gds_file", "cfg_file", "spf_file"):
             self.bad(f, "unknown placeholder '{nam}'", **{f: "{nam}.x"})
             self.bad(f, "stray brace", **{f: "x}.x"})
         self.good(cfg_file="{lib}_{cell}.cfg")
@@ -204,7 +204,7 @@ class Validation(WorkDir):
         self.warned("cdl_file", "white space", cdl_file="a b.cdl")
         self.warned("gds_file", "not expanded", gds_file="$OUT/x.gds")
         self.warned("xcalibre", "not expanded", xcalibre=FAKE_CMD + " ~/x")
-        self.warned("lpe_output", "Expected result file (lpe_output, --lpe-output PATTERN) is not set", lpe_output="")
+        self.warned("spf_file", "Power SPF file (spf_file, --spf PATTERN) is not set", spf_file="")
 
 
 class CfgOwnership(WorkDir):

@@ -1,0 +1,303 @@
+"""setup_emirpy.sh with a stub interpreter (tests/fake_python.py): no network, no real environment.
+
+Run:  cd EMIRTool && python3 -m unittest tests/test_setup_emirpy.py
+The script sees a PATH of its own that holds the system commands it needs and the stub, never a real Python.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import ROOT  # noqa: E402
+from fake_python import write_exe  # noqa: E402
+
+SCRIPT = os.path.join(ROOT, "setup_emirpy.sh")
+REQUIREMENTS = os.path.join(ROOT, "requirements.txt")
+TOOLS = ("bash", "sh", "basename", "cat", "dirname", "env", "grep", "ls", "mktemp", "rm", "sed", "tail")
+BASH, ZSH, TCSH = (shutil.which(s) for s in ("bash", "zsh", "tcsh"))
+SHELLS = {"bash": [BASH, "--noprofile", "--norc"], "zsh": [ZSH, "-f"]}
+# state of a shell: options, variables, functions; the variables a shell changes by itself are left out
+STATE = {
+    "bash": "{ set +o; shopt -p; compgen -v; declare -F; } | grep -vE '^(_|PIPESTATUS|BASH_.*|FUNCNAME|COLUMNS|LINES)$'",
+    "zsh": "{ setopt; print -l ${(ko)parameters}; print -l ${(ko)functions}; }",
+}
+
+
+@unittest.skipIf(BASH is None, "no bash")
+class SetupEmirpy(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory(prefix="emirpy test ")          # a blank in every path
+        self.addCleanup(td.cleanup)
+        self.d = os.path.realpath(td.name)
+        self.bin = os.path.join(self.d, "bin")
+        self.env_dir = os.path.join(self.d, "the env")
+        os.mkdir(self.bin)
+        for tool in TOOLS:
+            os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        write_exe(self.path("bin", "python3"))
+        self.conf = {}
+        self.env = {"PATH": self.bin, "HOME": self.d, "TMPDIR": self.d, "SHELL": "/bin/bash",
+                    "FAKE_PYTHON_TRACE": self.path("trace")}
+
+    def path(self, *parts):
+        return os.path.join(self.d, *parts)
+
+    def call(self, argv, **env):
+        """(exit code, stdout, stderr) of a command; self.calls: the calls of the stub it made."""
+        open(self.path("trace"), "w").close()
+        p = subprocess.run(argv, cwd=self.d, env=dict(self.env, FAKE_PYTHON=json.dumps(self.conf), **env),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=120)
+        with open(self.path("trace")) as fh:
+            self.calls = [json.loads(line) for line in fh]
+        self.assertEqual([n for n in os.listdir(self.d) if n.startswith("emirpy.")], [])       # temporary files
+        return p.returncode, p.stdout, p.stderr
+
+    def run_script(self, *args, **env):
+        return self.call([SCRIPT, "--dir", self.env_dir] + list(args), **env)
+
+    def ok(self, *args, **env):
+        rc, out, err = self.run_script(*args, **env)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn("SETUP PASS: emirpy ready in %s (Python 3.9.6, numpy 1.2.3, PyQt5 1.2.3, pyqtgraph 1.2.3)\n"
+                      % env.get("EMIRPY_DIR", self.env_dir), out)
+        self.assertNotIn("FAIL", out)
+        return out
+
+    def bad(self, check, *args, **env):
+        """A run that fails; the final line names the check. Returns the output."""
+        rc, out, err = self.run_script(*args, **env)
+        self.assertEqual((rc, err), (1, ""), out)
+        self.assertTrue(out.splitlines()[-1].startswith("SETUP FAIL: %s got " % check), out)
+        self.assertIn("\nFAIL %s got " % check, "\n" + out)
+        return out
+
+    def pip_calls(self):
+        return [c[4:] for c in self.calls if c[1:4] == ["-I", "-m", "pip"]]
+
+    # ---------------------------------------------------------------- install
+    def test_fresh_install(self):
+        out = self.ok()
+        py, env_py = self.path("bin", "python3"), os.path.join(self.env_dir, "bin", "python")
+        self.assertEqual(self.calls, [
+            [py, "-c", "CODE"],
+            [py, "-I", "-m", "venv", "--prompt", "emirpy", self.env_dir],
+            [env_py, "-c", "CODE"],
+            [env_py, "-I", "-m", "pip", "install", "--upgrade", "--retries", "1", "pip"],
+            [env_py, "-I", "-m", "pip", "install", "-r", REQUIREMENTS],
+            [env_py, "-I", "-m", "pip", "check"]]
+            + [[env_py, "-I", "-c", "CODE", "import", n, n] for n in ("numpy", "PyQt5", "pyqtgraph")]
+            + [[env_py, "-I", "-c", "CODE", "qt", "offscreen"]])
+        self.assertEqual([tuple(x.split()[:2]) for x in out.splitlines() if x.split()[0] in ("PASS", "FAIL", "SKIP")],
+                         [("PASS", n) for n in ("python.version", "venv.python", "venv.activate", "pip.install",
+                                                "pip.check", "import.numpy", "import.PyQt5", "import.pyqtgraph",
+                                                "qt.offscreen")] + [("SKIP", "qt.display")])
+        lines = [x.strip() for x in out.splitlines()]
+        first = lines.index("Enable it in your shell:") + 1
+        self.assertTrue(lines[first].startswith("source '%s/bin/activate' " % self.env_dir), lines[first])
+        self.assertTrue(lines[first + 1].startswith("source '%s/bin/activate.csh' " % self.env_dir))
+        self.assertIn(os.path.join(ROOT, "emir.py"), lines[-1])
+
+    def test_second_run_updates(self):
+        self.ok()
+        keep = os.path.join(self.env_dir, "keep")
+        open(keep, "w").close()
+        os.remove(self.path("bin", "python3"))                            # not needed any more
+        self.assertIn("exists, is updated", self.ok())
+        self.assertFalse([c for c in self.calls if "venv" in c])
+        self.assertEqual(self.pip_calls()[1], ["install", "-r", REQUIREMENTS])
+        self.assertTrue(os.path.exists(keep))
+        self.assertIn("exists, is updated", self.ok(PYTHON="/no/python"))
+
+    def test_other_python_for_an_existing_environment(self):
+        self.ok()
+        write_exe(self.path("bin", "python3.12"))
+        self.conf["version"] = {"python3.12": "3.12.1"}
+        self.assertIn("keeps its Python 3.9.6; --recreate builds it with python3.12 (3.12.1)",
+                      self.ok("--python", "python3.12"))
+
+    def test_recreate(self):
+        self.ok()
+        keep = os.path.join(self.env_dir, "keep")
+        open(keep, "w").close()
+        self.assertIn("removed and built again", self.ok("--recreate"))
+        self.assertTrue([c for c in self.calls if "venv" in c])
+        self.assertFalse(os.path.exists(keep))
+
+    def test_recreate_keeps_the_old_one_without_an_interpreter(self):
+        self.ok()
+        os.remove(self.path("bin", "python3"))
+        self.bad("python.version", "--recreate")
+        self.assertTrue(os.path.exists(os.path.join(self.env_dir, "pyvenv.cfg")))
+
+    def test_other_directories_are_never_touched(self):
+        os.mkdir(self.env_dir)
+        keep = os.path.join(self.env_dir, "keep")
+        open(keep, "w").close()
+        for args in ((), ("--recreate",)):
+            self.assertIn("no pyvenv.cfg", self.bad("venv.python", *args))
+            self.assertEqual((os.listdir(self.env_dir), self.calls), (["keep"], []))
+        os.remove(keep)
+        self.ok()                                                         # an empty directory is fine
+
+    def test_moved_environment(self):
+        self.ok()
+        os.rename(self.env_dir, self.path("moved"))
+        out = self.call([SCRIPT, "--dir", "moved"])[1]
+        self.assertIn("\nSETUP FAIL: venv.activate got ", out)
+        self.assertIn("--recreate", out)
+
+    def test_wheels(self):
+        os.mkdir(self.path("my wheels"))
+        source = ["--no-index", "--find-links", self.path("my wheels")]
+        self.ok("--wheels", "my wheels")
+        self.assertEqual(self.pip_calls(), [["install"] + source + ["-r", REQUIREMENTS], ["check"]])
+        open(self.path("my wheels", "pip-24.0-py3-none-any.whl"), "w").close()
+        self.ok("--wheels", "my wheels")
+        self.assertEqual(self.pip_calls()[0], ["install", "--upgrade", "--retries", "1"] + source + ["pip"])
+        self.assertEqual(self.run_script("--wheels", "none")[0], 2)
+
+    def test_directory_from_the_environment(self):
+        other = self.path("other dir")
+        rc, out, _ = self.call([SCRIPT], EMIRPY_DIR=other)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(other, "pyvenv.cfg")))
+        self.ok(EMIRPY_DIR=self.env_dir)                                  # the option wins (both are the same here)
+        self.assertEqual(self.call([SCRIPT, "--dir", self.env_dir], EMIRPY_DIR=self.path("third"))[0], 0)
+        self.assertFalse(os.path.exists(self.path("third")))
+
+    # ---------------------------------------------------------------- failures
+    def test_venv_failure_leaves_nothing(self):
+        self.conf["fail"] = {"venv": "ensurepip is not available"}
+        self.assertIn("    ensurepip is not available\n", self.bad("venv.python"))
+        self.assertFalse(os.path.exists(self.env_dir))
+
+    def test_pip_failure(self):
+        self.conf["fail"] = {"install": "ERROR: Could not connect"}
+        out = self.bad("pip.install")
+        self.assertIn("    ERROR: Could not connect\n", out)
+        self.assertIn("--wheels DIR", out)
+        self.assertEqual(self.pip_calls()[-1][0], "install")              # nothing is checked after it
+        self.conf["fail"] = {"upgrade": "no network"}                     # only a note
+        self.assertIn("pip was not upgraded: no network", self.ok())
+        self.conf["fail"] = {"check": "a requires b"}
+        self.assertIn("    a requires b\n", self.bad("pip.check"))
+
+    def test_import_failure(self):
+        self.conf["fail"] = {"import PyQt5": "ImportError: libGL.so.1", "qt offscreen": "no Qt"}
+        out = self.bad("import.PyQt5")
+        self.assertIn("FAIL import.PyQt5 got ImportError: libGL.so.1 expected importable, >=5.12\n", out)
+        self.assertIn("PASS import.pyqtgraph ", out)                      # the remaining checks still run
+        self.assertIn("FAIL qt.offscreen got no Qt ", out)
+
+    def test_display(self):
+        self.assertIn("PASS qt.display got stub_default on :7 ", self.ok(DISPLAY=":7"))
+        self.conf["fail"] = {"qt default": "could not connect to display"}
+        out = self.bad("qt.display", DISPLAY=":7")
+        self.assertIn("X11 libraries", out)
+        self.assertNotIn("LD_LIBRARY_PATH", out)
+        self.assertIn("LD_LIBRARY_PATH", self.bad("qt.display", DISPLAY=":7", QT_PLUGIN_PATH="/x"))
+
+    def test_unit_tests(self):
+        self.assertIn("PASS emirtool.tests got Ran 5 tests in 0.1s, OK expected OK\n", self.ok("--test"))
+        self.assertEqual(self.calls[-1][1:], ["-m", "unittest", "discover", "-s", "tests"])
+        self.conf["fail"] = {"unittest": "FAIL: test_x (a.B)\nFAILED (failures=1)"}
+        out = self.bad("emirtool.tests", "--test")
+        self.assertIn("got Ran 5 tests in 0.1s, FAILED (failures=1) expected OK\n    FAIL: test_x (a.B)\n", out)
+
+    # ---------------------------------------------------------------- interpreter
+    def test_interpreter_choice(self):
+        self.conf["version"] = {"python3": "3.6.8", "python3.11": "3.11.2"}
+        self.assertIn("got python3 is 3.6.8 expected >= 3.8", self.bad("python.version"))
+        self.assertFalse(os.path.exists(self.env_dir))
+        for name in ("python3.9", "python3.11"):
+            write_exe(self.path("bin", name))
+        rc, out, _ = self.run_script()
+        self.assertIn("interpreter: %s (Python 3.11.2)" % self.path("bin", "python3.11"), out)
+        self.assertEqual(rc, 0)
+        out = self.bad("python.version", "--recreate", PYTHON="python3")   # a named one is not replaced silently
+        self.assertIn("--python EXE", out)
+        self.ok("--recreate", "--python", "python3.9", PYTHON="python3")
+        os.remove(self.path("bin", "python3.9"))
+        self.assertIn("got python3.9 not found", self.bad("python.version", "--recreate", "--python", "python3.9"))
+
+    def test_no_interpreter(self):
+        self.conf["fail"] = {"run": "broken"}
+        self.assertIn("got python3 does not run expected", self.bad("python.version"))
+        os.remove(self.path("bin", "python3"))
+        self.assertIn("got no python3 and no python3.8 ... python3.13 on PATH", self.bad("python.version"))
+
+    # ---------------------------------------------------------------- options
+    def test_usage(self):
+        for args in (("--nonsense",), ("extra",), ("--dir",), ("--dir", ""), ("--python", "--test")):
+            rc, out, err = self.call([SCRIPT] + list(args))
+            self.assertEqual((rc, out, self.calls), (2, "", []), args)
+            self.assertIn("--help", err)
+        rc, out, err = self.call([SCRIPT, "--help"])
+        self.assertEqual((rc, err, self.calls), (0, "", []))
+        for word in ("--dir", "--python", "--wheels", "--recreate", "--test", "EMIRPY_DIR", "source setup_emirpy.sh"):
+            self.assertIn(word, out)
+
+    # ---------------------------------------------------------------- sourced and other shells
+    def source(self, shell, args, before="", after=""):
+        """Source the script in a shell; (exit code, output, lines of the shell state added, lines removed)."""
+        lines = [before, "s1=; s2=; rc=", "s1=$(%s)" % STATE[shell],
+                 'source "%s" %s' % (SCRIPT, args), "rc=$?", "s2=$(%s)" % STATE[shell],
+                 'printf "%s\\n" "$s1" >s1; printf "%s\\n" "$s2" >s2', 'echo "alive rc=$rc env=${VIRTUAL_ENV:-none}"',
+                 'echo "python=$(command -v python)"', after]
+        rc, out, err = self.call(SHELLS[shell] + ["-c", "\n".join(lines)])
+        self.assertEqual((rc, err), (0, ""), out)
+        states = []
+        for name in ("s1", "s2"):
+            with open(self.path(name)) as fh:
+                states.append(set(fh.read().splitlines()))
+        return out, states[1] - states[0], states[0] - states[1]
+
+    def check_sourced(self, shell):
+        by_activate = {"VIRTUAL_ENV", "_OLD_VIRTUAL_PATH", "deactivate", "declare -f deactivate"}
+        env_py = os.path.join(self.env_dir, "bin", "python")
+        out, new, gone = self.source(shell, "--dir 'the env'")
+        self.assertIn("emirpy is active: %s\nalive rc=0 env=%s\npython=%s\n" % (env_py, self.env_dir, env_py), out)
+        self.assertNotIn("Enable it in your shell", out)
+        self.assertEqual((new - by_activate, gone), (set(), set()))
+        self.assertIn("VIRTUAL_ENV", new)
+        self.source(shell, "--dir 'the env'", before="set -eu", after="false || true")
+        out, new, gone = self.source(shell, "--dir 'the env'", before="alias python=other\n"
+                                     + ("shopt -s expand_aliases" if shell == "bash" else ""))
+        self.assertIn("alias or function of this shell: use " + env_py, out)
+        for args, rc in (("--dir 'the env'", 1), ("--nonsense 2>/dev/null", 2), ("--help", 0)):
+            self.conf["fail"] = {"install": "no network"}
+            out, new, gone = self.source(shell, args)
+            self.assertIn("alive rc=%d env=none\npython=\n" % rc if shell == "zsh" else "alive rc=%d env=none\n" % rc,
+                          out)
+            self.assertEqual((new, gone), (set(), set()), args)
+
+    def test_sourced_in_bash(self):
+        self.check_sourced("bash")
+
+    @unittest.skipIf(ZSH is None, "no zsh")
+    def test_sourced_in_zsh(self):
+        self.check_sourced("zsh")
+
+    @unittest.skipIf(TCSH is None, "no tcsh")
+    def test_executed_from_tcsh(self):
+        rc, out, err = self.call([TCSH, "-f", "-c", "'%s' --dir 'the env'" % SCRIPT], SHELL="/bin/tcsh")
+        self.assertEqual((rc, err), (0, ""))
+        lines = out.splitlines()
+        first = lines.index("Enable it in your shell:") + 1
+        self.assertTrue(lines[first].startswith("  source '%s/bin/activate.csh' " % self.env_dir))
+        self.assertTrue(lines[first + 1].startswith("  source '%s/bin/activate' " % self.env_dir))
+
+    def test_started_with_another_shell(self):
+        for shell in filter(None, (shutil.which(s) for s in ("sh", "dash", "zsh"))):
+            rc, out, err = self.call([shell, SCRIPT, "--help"])
+            self.assertEqual((rc, err), (0, ""), shell)
+            self.assertTrue(out.startswith("Create or update"), shell)
+
+
+if __name__ == "__main__":
+    unittest.main()

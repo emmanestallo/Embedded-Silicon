@@ -1,25 +1,31 @@
 # EMIRTool
 
-EMIRTool is the tool around the PrimeSim XA EM/IR flow. Its first stage, described here, is the parasitic extraction of one cell with the in-house wrapper `xcalibre`: CDL export, GDS export and LPE run. The engineer fills in a form instead of editing three command lines and the file `emir.cfg` by hand. EMIRTool writes the config file, runs the three commands one after another in the work directory, and judges each step from the files it leaves.
+EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has two parts:
 
-**Workflow**
+- **Preprocessing:** technology config, CDL netlist, GDS stream, parasitic extraction, instance file, signal file and vector file, up to seven steps in one chain.
+- **XA run:** the simulation deck, the time windows in the RA Tcl file, the start of `xa` and the check of what it leaves.
 
-1. Start `python3 emir.py` in the work directory.
-2. Enter library and cell, and the name of the file the LPE step writes.
-3. Check the three commands and the config text in the window.
-4. Press **Run**. A step starts only when the previous one ended `ok`.
-5. Read the verdict: `EXTRACT PASS`, `EXTRACT FAIL` or `EXTRACT UNVERIFIED`.
+The window has one tab for each part. The command line runs the same steps from the same setup file. Every step is judged from the files it leaves.
 
-![Extraction tab, form filled](docs/screenshots/extraction.png)
+**Workflow in the window**
 
-**Status:** tested on synthetic data with a stub in place of `xcalibre`. It has not run on the server yet. Every switch and every config key comes from the engineer's description of the flow (2026-12-22) and is unchecked; `python3 emir.py --unchecked` lists them. See [First run on the server](#first-run-on-the-server).
+1. Start `python3 emir.py` in the work directory and enter library and cell.
+2. On the tab **Preprocessing**, check the steps to run, fill in their forms and press **Run steps**. The verdict is `PREP PASS`, `PREP FAIL` or `PREP UNVERIFIED`.
+3. On the tab **Run**, fill in the form and start the **Initial run**. Find the time windows of the peak supply current in its result.
+4. Enter the time windows, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
+
+![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
+
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. It has not run on the server yet. Every switch and key of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked; `python3 emir.py --unchecked` lists them. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
 - [Requirements and installation](#requirements-and-installation)
 - [Quick start](#quick-start)
 - [The window](#the-window)
+- [The preprocessing steps](#the-preprocessing-steps)
 - [The config file](#the-config-file)
+- [The XA run](#the-xa-run)
 - [Checks and step statuses](#checks-and-step-statuses)
 - [Command line](#command-line)
 - [Files written by the tool](#files-written-by-the-tool)
@@ -32,13 +38,59 @@ EMIRTool is the tool around the PrimeSim XA EM/IR flow. Its first stage, describ
 
 | Component | Requirement |
 |---|---|
-| System | Linux |
-| Python | 3.8 or newer |
+| System | Linux, with `bash` for the setup script |
+| Python | 3.8 or newer, with its `venv` module |
 | Packages for the window | `numpy`, `PyQt5>=5.12`, `pyqtgraph>=0.12.4` (`requirements.txt`) |
 | Packages for the command line | none |
-| Extraction | the in-house wrapper `xcalibre`, as an executable file or script |
+| Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
-**Python packages** (no root needed):
+**Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs the packages of `requirements.txt` into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
+
+```bash
+source setup_emirpy.sh        # bash or zsh: install, check, enable the environment in this shell
+./setup_emirpy.sh             # any shell, also csh and tcsh: install, check, print how to enable it
+```
+
+In a new shell, enable the environment again before starting EMIRTool:
+
+```bash
+source <path>/EMIRTool/emirpy/bin/activate          # bash, zsh
+source <path>/EMIRTool/emirpy/bin/activate.csh      # csh, tcsh
+```
+
+| Option | Meaning |
+|---|---|
+| `--dir DIR` | environment directory; default `$EMIRPY_DIR`, otherwise `emirpy` beside the script |
+| `--python EXE` | interpreter for a new environment; default `$PYTHON`, otherwise `python3` when it is 3.8 or newer, otherwise the newest of `python3.13` to `python3.8` on `PATH` |
+| `--wheels DIR` | install from the wheel files in `DIR`, without network access |
+| `--recreate` | remove the environment and build it again; only a directory with a `pyvenv.cfg` is removed |
+| `--test` | run the unit tests with the environment as the last check |
+| `-h`, `--help` | usage text |
+
+Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. The last line is `SETUP PASS` or `SETUP FAIL` with the first failed check. The exit code is 0 for pass, 1 for fail and 2 for a usage error.
+
+| Check | Passes when |
+|---|---|
+| `python.version` | the interpreter is 3.8 or newer |
+| `venv.python` | the interpreter of the environment runs |
+| `venv.activate` | enabling the environment selects its own `python` (fails after the directory was moved) |
+| `pip.install` | all packages of `requirements.txt` are installed |
+| `pip.check` | `pip check` reports no broken requirement |
+| `import.numpy`, `import.PyQt5`, `import.pyqtgraph` | the package can be imported; the line shows its version |
+| `qt.offscreen` | a Qt application starts without a display |
+| `qt.display` | a Qt application starts on the display of the shell; `SKIP` when `DISPLAY` is not set |
+| `emirtool.tests` | the unit tests pass (only with `--test`) |
+
+**After a change of `requirements.txt`,** run the script again. It updates the existing environment in place.
+
+**Offline installation.** Download the wheel files on a machine with network access that has the same platform and the same Python version, then copy the directory to the server:
+
+```bash
+python3 -m pip download pip -r requirements.txt -d wheels     # with network access; pip itself is included
+./setup_emirpy.sh --wheels wheels                         # on the server
+```
+
+**Installation without the script,** into the user's own Python packages:
 
 ```bash
 python3 -m pip install --user -r requirements.txt
@@ -50,91 +102,166 @@ python3 -m pip install --user -r requirements.txt
 sudo dnf install libxkbcommon-x11 xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil
 ```
 
-**Environment.** The commands inherit the environment of the shell that starts EMIRTool. Load the tool setup that `xcalibre` needs before starting it.
+**Environment.** The commands inherit the environment of the shell that starts EMIRTool. Load the tool setup that `xcalibre`, `vcd2vec` and `xa` need before starting it. Variables for `xa` alone can be set on the tab **Run**.
 
 ## Quick start
 
 1. **Start:** in the directory where the commands are typed today, run `python3 <path>/EMIRTool/emir.py`. This directory becomes the work directory.
-2. **Design:** enter **Library** and **Cell**. The command previews follow every edit.
-3. **Expected result file:** enter the path or pattern of the file the LPE step writes, for example `{cell}*.spf`. Without it the LPE step ends `unverified`.
-4. **Config file:** compare the table with the `emir.cfg` in use. **Load file…** takes over an existing file.
-5. **Run** (Ctrl+R). The run table shows one row per step; double-click a row for its checks and the end of its console log.
-
-**Run** is enabled when the badge in the top right corner shows no problems. Click the badge for the list; double-click a line to go to its field.
+2. **Design:** enter **Library** and **Cell** in the row above the tabs.
+3. **Power SPF file:** in the step **Parasitic extraction**, check the path or pattern of the file the step writes; the default is `{cell}.pwr.spf`. Without it the step ends `unverified`.
+4. **Config file:** compare the table in the same form with the `emir.cfg` in use. **Load file…** takes over an existing file.
+5. **Run steps** (Ctrl+R) runs the checked steps; the three extraction steps are checked at first. The table shows one row per step; double-click a row for its checks and the end of its console log.
+6. **Further steps:** check **Instance file**, **Signal file** and **Vector file** when their inputs are there, then go to the tab **Run** (Ctrl+2).
 
 **Setup file.** All entries are stored in `emirtool.json` in the start directory, 500 ms after each edit. The file is loaded at the next start. A new file is written with the first edit, not before. `python3 emir.py <file>` opens another setup file.
 
 ## The window
 
-### Design
+**Design row.** The row above the tabs belongs to both.
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
-| Work directory | none | directory of the setup file | the commands are started here; relative paths are seen from here |
+| Work directory | none | directory of the setup file | the preprocessing commands are started here; relative paths are seen from here |
 | Library | `-lib` | empty | library name |
 | Cell | `-cell` | empty | cell name |
-| xcalibre command | none | `xcalibre` | name, full path, or wrapper with arguments |
 
-### 1. CDL export
+**Tab Preprocessing.** The list on the left holds the seven steps in the order they run. The check box selects a step, the column **Last run** shows its state in this session, and a click shows its form on the right. A form ends with the command of the step, or with the text of the file it writes.
+
+**Tab Run.** The form is on the left. The right side shows the deck, the command and the notes of the run as it would start now.
+
+**Problems.** The badge in the top right corner counts the problems and warnings of the current tab, and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
+
+| Control | Tab Preprocessing | Tab Run |
+|---|---|---|
+| **Run steps**, **Run XA** (Ctrl+R) | write the config file, save the setup, run the checked steps in order | write the deck, set the time windows, start `xa` |
+| **Stop** (Ctrl+.) | stop the running step and drop the waiting ones | stop the run |
+| **Commands…**, **Deck…** | commands of the checked steps and texts of the files | command, notes and deck |
+| **Run folder**, **Output folder** | directory with `run.json` and the console logs of the cell | output directory of the last run |
+| Table | steps of the last chain | runs of this session, newest first |
+
+- **One chain at a time:** while one runs, both tabs are blocked for a new run. The status bar names the one that is running.
+- **Stop** sends SIGTERM to the process group, and SIGKILL after 5 s. Closing the window during a run asks first, then stops in the same way.
+- **Log:** commands, console output with the step as prefix, check lines and verdicts of both tabs; the last 5000 lines.
+- **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. **Cancel** starts nothing.
+- **File states:** the lines under the file fields are updated 150 ms after an edit, when a tab is shown, when the window is activated and after a run.
+- **Further keys:** Ctrl+1 and Ctrl+2 select the tab, Ctrl+S saves now, Ctrl+Q closes. The theme button switches between dark and light.
+
+### Confirmations
+
+| Tab | Case |
+|---|---|
+| Preprocessing | the config file, the instance file or the signal file exists and was not written by EMIRTool |
+| Run | the deck file exists and was not written by EMIRTool |
+| Run | the output directory already holds files |
+| Run | the pins of the instance file differ from the first `.SUBCKT` line of the power SPF file: back-annotation will fail |
+| Run | the pins of the instance file differ from the definition of the cell in the netlist: the instance connects the wrong nets, because the simulator binds pins by position |
+
+On the command line, `--force` confirms all of them; without it the run is not started and every item is listed.
+
+## The preprocessing steps
+
+The names in brackets are those of the option `--steps`. The settings are keys of `emirtool.json`; the tool tip of each field names its key.
+
+**Rules of the forms**
+
+- **xcalibre command:** the first four steps share one setting, the name, full path, or wrapper with arguments. The default is `xcalibre`.
+- **Step selection:** a step without the step before it uses the existing file. The extraction then shows its modification time as a warning. A missing file is a problem.
+- **Placeholders:** the file fields replace `{cell}` and `{lib}`. Any other brace is a problem.
+- **One path per file:** a path is entered in the step that writes the file and is shown in the step that reads it.
+- **Values as typed:** numbers go to the command line unchanged (`10e-15` stays `10e-15`). In the extraction, a unit or suffix such as `10k` is a problem.
+- **Empty optional fields:** `-res`, `-cap` and `-inc` are left out of the command when their field is empty.
+- **No shell:** `~`, `$VAR` and aliases are not expanded. Quotes in the commands and the extra arguments work as in a shell.
+
+### Technology config (`config`)
+
+Runs `xcalibre -config`, once per workspace.
+
+| Field | Switch | Default | Meaning |
+|---|---|---|---|
+| Tech node | `-tech` | empty | technology node; `xcalibre -config -help` lists the valid names |
+| Library definitions | `-cdslib` | `../cds.lib` | `cds.lib` of the Virtuoso workspace; must exist |
+| Technology config file | none | `.config` | file this step writes; name to be confirmed, empty gives `unverified` |
+| Extra arguments | none | empty | added at the end of the command |
+
+### CDL netlist (`cdl`)
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
 | Schematic view | `-view` | `schematic` | view to netlist |
-| CDL file | `-s` | `./CDLOUT/{cell}.cdl` | written by this step, read by the LPE run |
+| CDL file | `-s` | `./CDLOUT/{cell}.cdl` | written by this step, read by the extraction |
 | Extra arguments | none | empty | added at the end of the command |
 
-### 2. GDS export
+### GDS stream (`gds`)
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
 | Layout view | `-view` | `layout` | view to stream out |
-| GDS file | `-l` | `./STREAMOUT/{cell}.gds` | written by this step, read by the LPE run |
+| GDS file | `-l` | `./STREAMOUT/{cell}.gds` | written by this step, read by the extraction |
 | Extra arguments | none | empty | added at the end of the command |
 
-### 3. LPE run
+### Parasitic extraction (`lpe`)
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
-| Config file | `-cfg` | `emir.cfg` | file generated by EMIRTool |
 | Mode | `-mode` | `ronly` | extraction mode; allowed values not known |
+| Corner | `-corner` | `rcbest` | parasitic corner; allowed values not known |
 | Resistance | `-res` | `10` | meaning and unit not known; may be empty |
 | Capacitance | `-cap` | `10e-15` | meaning and unit not known; may be empty |
-| Corner | `-corner` | `rcbest` | parasitic corner; allowed values not known |
 | Temperature | `-temp` | `125` | unit not known |
 | Include | `-inc` | `lvs_vconn` | meaning not known; may be empty |
-| CDL file, GDS file | `-s`, `-l` | from the groups above | shown as full paths with their state |
-| Expected result file | none | empty | path or pattern (`*`, `?`) of the file the LPE step writes |
+| Config file | `-cfg` | `emir.cfg` | file generated by EMIRTool, see [The config file](#the-config-file) |
+| Power SPF file | none | `{cell}.pwr.spf` | path or pattern (`*`, `?`) of the file this step writes |
+| CDL file, GDS file | `-s`, `-l` | from the two steps above | shown as full paths with their state |
 | Extra arguments | none | empty | added at the end of the command |
 
-**Rules of the form**
+### Instance file (`subckt`)
 
-- **Step selection:** each group has the check box **Run this step**. An LPE run without an export step uses the existing file and shows its modification time as a warning. A missing file is a problem.
-- **Placeholders:** the file fields replace `{cell}` and `{lib}`. Any other brace is a problem.
-- **One path per file:** the CDL and GDS paths are entered once and feed both the export and the LPE run.
-- **Values as typed:** numbers go to the command line unchanged (`10e-15` stays `10e-15`). A unit or suffix such as `10k` is a problem.
-- **Empty optional fields:** `-res`, `-cap` and `-inc` are left out of the command when their field is empty.
-- **No shell:** `~`, `$VAR` and aliases are not expanded. Quotes in the command and the extra arguments work as in a shell.
+Writes the line that places the cell at the top level, for example `XI0 A B VDD VSS mycell`.
 
-### Run bar, run table and log
+| Field | Default | Meaning |
+|---|---|---|
+| Instance name | `XI0` | name of the cell instance; starts with X |
+| Instance file | `I0.subckt` | file this step writes; the deck includes it |
+| CDL definition, SPF definition | none | number of pins, or the reason they cannot be read |
+| Comparison | none | the first position where the two pin lists differ |
 
-![Extraction tab after a passing run with the stub](docs/screenshots/extraction_run.png)
+- **Pin order:** the line follows the `.SUBCKT` line of the CDL file, because the simulator binds pins by position. The step then compares name, pins and order with the first `.SUBCKT` line of the power SPF file.
+- **Difference:** the step fails, names the first differing position and the missing pins, and writes no file. A difference in case only is named as such.
 
-| Control | Action |
-|---|---|
-| **Run** (Ctrl+R) | write the config file, save the setup, run the selected steps in order |
-| **Stop** (Ctrl+.) | stop the running step (SIGTERM to its process group, SIGKILL after 5 s) and drop the waiting ones |
-| **Commands…** | show the commands of the selected steps and the config text, with **Copy** |
-| **Run folder** | open the directory with `run.json` and the console logs of the cell |
-| Run table | step, status, elapsed time, and the first error or the number of passed checks |
-| Log | commands, console output with the step as prefix, check lines and the verdict; the last 5000 lines |
-| Theme button | switch between the dark and the light theme (remembered per user) |
-| Ctrl+S, Ctrl+Q | save now, close |
+### Signal file (`sig`)
 
-Closing the window during a run asks first. **Stop and close** stops the step in the same way and waits for its end.
+Turns the raw pin list from Virtuoso into the signal file for the vector conversion.
+
+![Preprocessing tab, step Signal file](docs/screenshots/prep_signals.png)
+
+1. Type the two lines under **Type in the CIW** in the command window of Virtuoso. EMIRTool does not start Virtuoso.
+2. Enter the levels and the scope. **Pick…** lists the scopes of the VCD file.
+3. Run the step. It writes the parameter lines, removes the supply pins (the supplies of the tab **Run**) and rewrites `<3:0>` as `[[3:0]]`. All other lines stay as they are.
+
+| Field | Default | Meaning |
+|---|---|---|
+| SKILL file | `get_pins.il` | SKILL script of the engineer |
+| Raw pin file, Signal file | `{cell}.pins.sig`, `{cell}.sig` | file from Virtuoso, finished file |
+| Input high, Output high | empty, required | high levels in V |
+| Input low, Output low | `0` | low levels in V |
+| Rise time, Fall time, Slope | `1e-11` | edge times in s |
+| Scope | empty, required | instance path of the cell in the VCD file |
+
+A single index such as `<2>` is left as it is and counted in a note.
+
+### Vector file (`vec`)
+
+| Field | Switch | Default | Meaning |
+|---|---|---|---|
+| vcd2vec command | none | `vcd2vec` | name, full path, or wrapper with arguments |
+| VCD file | `-nvcd` | empty | must exist |
+| Signal file | `-nsig` | `{cell}.sig` | set in the step above |
+| Vector file | `-nvec` | `{cell}.vec` | file this step writes |
+| Extra arguments | none | empty | added at the end of the command |
 
 ## The config file
 
-The table **LPE config file** holds the keys in file order; **Text…** shows the file as it will be written. The file holds one `KEY: VALUE` line per key and no comment line, because it is not known whether comments are accepted.
+The table **Config file** in the form **Parasitic extraction** holds the keys in file order; **Text…** shows the file as it will be written. The file holds one `KEY: VALUE` line per key and no comment line, because it is not known whether comments are accepted.
 
 | Key | Type | Default |
 |---|---|---|
@@ -158,7 +285,7 @@ The table **LPE config file** holds the keys in file order; **Text…** shows th
 - **Editing:** a YES or NO key is switched with its check box or the space bar. Other cells open with a double-click.
 - **Further keys:** **Add** creates a row for a key that is not in the list. It is accepted with a warning, since nothing is known about it.
 - **Load file…** reads an existing file. A file with a line that is not `KEY: VALUE` is not loaded, and the lines are listed.
-- **Write file** writes the file at once. A run that includes the LPE step writes it as well.
+- **Write file** writes the file at once. A run that includes the extraction writes it as well.
 - **Text…** shows the text of the file and its full path in a dialog with **Copy**.
 
 **Ownership.** EMIRTool does not overwrite a hand-made config file without asking. It stores the SHA-256 of the last text it wrote in the setup file and compares it with the file on disk.
@@ -168,9 +295,61 @@ The table **LPE config file** holds the keys in file order; **Text…** shows th
 | not there yet | no file | written |
 | up to date | the file holds the text of the table | left as it is |
 | written by EMIRTool and differs | the setup was changed since | replaced |
-| not written by EMIRTool and differs | hand-made, or edited outside the tool | question: overwrite, load the file into the setup, or cancel |
+| not written by EMIRTool and differs | hand-made, or edited outside the tool | question: run anyway (the file is replaced) or cancel; **Load file…** takes the file over instead |
 
-The LPE step is not started when the config file changes between the start of the run and the start of the step.
+The extraction is not started when the config file changes between the start of the run and the start of the step.
+
+## The XA run
+
+The deck is written by EMIRTool; the XA command file and the RA Tcl file are the engineer's. Relative paths are seen from the run directory.
+
+![Run tab in EM/IR mode, before a run](docs/screenshots/run_setup.png)
+
+| Mode | Key value | Purpose | Deck |
+|---|---|---|---|
+| Initial run | `initial` | transient for finding the time windows of the peak supply current | the four commands of the power-net analysis are commented out |
+| EM/IR run | `emir` | EM/IR analysis in the time windows | complete |
+
+| Group and field | Key in section `run` | Default | Meaning |
+|---|---|---|---|
+| Mode | `mode` | `initial` | see above |
+| **Run:** Run directory | `rundir` | empty | directory `xa` starts in; empty means the work directory |
+| xa command, Format switch, Extra arguments | `xa`, `format`, `extra_args` | `xa`, `-nspectre`, empty | command, netlist format switch, further arguments |
+| Environment | `env` | empty | lines `NAME=VALUE`; `$NAME` and `${NAME}` are expanded |
+| Deck file | `deck_file` | `{cell}_{mode}.sp` | generated deck |
+| Output directory | `output` | `{mode}/{cell}/{run}` | `{run}` becomes the first unused `run001`, `run002`, ... |
+| **Simulation:** Transient step, Transient stop | `tran_step`, `tran_stop` | empty, required | times as in SPICE, for example `10n` and `2.5u` |
+| Temperature | `temp` | `125` | simulation temperature in °C |
+| Models file, Models syntax | `models`, `model_syntax` | empty (required), `spectre` | model include file; `spice` writes a plain `.include` |
+| Netlist | `netlist` | empty | netlist of the cell; empty means the CDL file of the extraction |
+| Vector stimulus, Vector mode | `use_vec`, `vec_mode` | off, `hsim` | load the vector file of the preprocessing |
+| **Supplies** | `supplies` | `VDD` analysed, `VSS` at `0` | net, voltage, analysed or not |
+| **Control files:** XA command file, RA Tcl file | `xa_cfg`, `ratcl` | `xa.cfg`, `ra.ratcl` | files of the engineer; what they have in force is shown |
+| **Time windows** | `windows` | empty | start and stop of each window; **From file** loads the line of the RA Tcl file |
+| **Result check:** Completion text | `done_text` | empty | text near the end of the log that marks a complete run |
+| Result files | `expect_initial`, `expect_emir` | empty, `*.rasim*` | patterns of result files in the output directory, one per line |
+| **Deck text:** Header lines, Probes, Additional lines | `header`, `probes`, `extra_lines` | lines of the engineer's deck | copied into the deck unchanged |
+
+![Run tab after a passing run with the stub](docs/screenshots/run_result.png)
+
+**Files of the engineer**
+
+- **`ra.ratcl`:** in EM/IR mode with time windows, only the one active `swin` line is replaced. All other bytes and the file mode stay. The first change keeps a copy, `ra.ratcl.emirtool.bak`. Without windows the file is not touched.
+- **Pin order:** the pins of the instance file are compared with the power SPF file and with the netlist before every run. The search for the `.SUBCKT` line of the SPF file ends after 4 MiB; a line further down gives a warning, and the pins are then not compared. The step **Instance file** reads without this limit.
+- **`xa.cfg`:** read, never written. In EM/IR mode one of `-pwra`, `-sigra` and `-static_pwra` must be on.
+
+**Ownership.** The deck, the instance file and the signal file follow the rule of the config file: a file that EMIRTool did not write is replaced only after a [confirmation](#confirmations). The hashes are kept in `emirtool_runs/written.json`.
+
+**Checks of the run**
+
+| Check | Passes when |
+|---|---|
+| `xa.exit` | the exit code is 0 |
+| `xa.log` | `<output directory>/xa.log` has content and was written by this run |
+| `xa.done` | `done_text` is in the last 64 kB of the log; skipped without `done_text`, and the run ends `unverified` |
+| `xa.result` | per pattern: at least one matching file was written by this run |
+
+The last line is `RUN PASS`, `RUN FAIL` with the first failed check, or `RUN UNVERIFIED`. `RUN PASS` states that the run ended and left its files. It does not state that the results are correct or cover all nets.
 
 ## Checks and step statuses
 
@@ -184,8 +363,15 @@ A step is judged from its files and its exit code. Console messages are saved an
 | `cdl.subckt` | the CDL file holds a `.SUBCKT` line with the cell name (case ignored) |
 | `gds.header` | the file starts with a GDSII HEADER record; skipped for a gzip file |
 | `lpe.cfg` | the config file held the generated text when the step started |
-| `lpe.output` | the expected result file or pattern matches, and no matching file is empty |
+| `lpe.output` | the power SPF file or pattern matches, and no matching file is empty |
 | `lpe.fresh` | every matching file was written or rewritten by the step |
+| `config.exit`, `config.file`, `config.fresh` | as for the steps `cdl` and `gds`, for the technology config file |
+| `subckt.cdl` | the CDL file defines the cell exactly once |
+| `subckt.spf` | the first `.SUBCKT` line of the power SPF file names the cell |
+| `subckt.pins` | both have the same pins in the same order |
+| `subckt.file`, `sig.file` | the file was written |
+| `sig.raw`, `sig.pins` | the raw file has pin lines; at least one is left without the supplies |
+| `vec.exit`, `vec.file`, `vec.fresh` | as for the steps `cdl` and `gds`, for the vector file |
 
 **Fresh** compares modification time, size, inode and change time of the file before and after the step. The clock of the machine is not used.
 
@@ -193,44 +379,49 @@ A step is judged from its files and its exit code. Console messages are saved an
 |---|---|
 | `ok` | every check passed |
 | `failed` | at least one check failed; the first one is shown |
-| `unverified` | no check failed, but the expected result file is not set |
-| `not started` | the command could not be started, or the config file was changed during the run |
+| `unverified` | no check failed, but the name of a result file or the completion text is not set |
+| `not started` | the command could not be started, or the config file or the deck was changed during the run |
 | `cancelled` | stopped by the engineer |
 | `skipped` | an earlier step did not end `ok` |
 
 | Verdict | Condition |
 |---|---|
-| `EXTRACT PASS` | every selected step is `ok` |
-| `EXTRACT UNVERIFIED` | the first step that is not `ok` is `unverified` |
-| `EXTRACT FAIL` | any other result; the line names the step, the reason and the file to look at |
+| `PREP PASS` | every selected step is `ok` |
+| `PREP UNVERIFIED` | the first step that is not `ok` is `unverified` |
+| `PREP FAIL` | any other result; the line names the step, the reason and the file to look at |
 
-`EXTRACT PASS` states that the expected files were written by this run. It does not state that the parasitics are correct or complete.
+`PREP PASS` states that the expected files were written by this run. It does not state that the parasitics are correct or complete.
 
 ## Command line
 
 ```text
 python3 emir.py [SETUP]                        open the window
-python3 emir.py [SETUP] --print                print the commands and the config text; write nothing
+python3 emir.py [SETUP] --print                print the preprocessing commands and file texts; write nothing
 python3 emir.py [SETUP] --write-cfg [--force]  write only the config file
-python3 emir.py [SETUP] --extract [--force]    run without the window
-python3 emir.py --unchecked                    list every switch and key that is not confirmed
+python3 emir.py [SETUP] --prep [--force]       run the preprocessing
+python3 emir.py [SETUP] --print-run            print the deck, the xa command and the values read; write nothing
+python3 emir.py [SETUP] --run [--force]        start the XA run
+python3 emir.py --scopes VCD                   list the scope paths of a VCD file
+python3 emir.py --unchecked                    list every switch, command and key that is not confirmed
+python3 emir.py make-subckt --help             the steps subckt and sig (make-sig) by hand
 ```
 
 | Option | Meaning |
 |---|---|
 | `SETUP` | setup file; default `emirtool.json` in the current directory |
-| `--steps LIST` | steps for `--print` and `--extract`, for example `cdl,gds`; default: the selection in the setup |
-| `--force` | replace a config file that EMIRTool did not write |
+| `--steps LIST` | steps for `--print` and `--prep`, for example `cdl,gds`; default: the selection in the setup |
+| `--force` | confirm every item of [Confirmations](#confirmations) |
 | `--workdir DIR`, `--lib NAME`, `--cell NAME` | override the setup |
-| `--xcalibre "COMMAND"`, `--lpe-output PATTERN` | override the setup |
+| `--xcalibre "COMMAND"`, `--spf PATTERN` | override the setup |
+| `--rundir DIR`, `--mode initial\|emir` | override the setup of the XA run |
 | `--theme dark\|light` | colour theme of the window |
 | `--version` | version of EMIRTool |
 
-Overrides are not written to the setup file by the command-line modes. In the window they fill the form and are saved with the next edit or run.
+The former names `--extract` for `--prep` and `--lpe-output` for `--spf` still work. Overrides are not written to the setup file by the command-line modes. In the window they fill the form and are saved with the next edit or run.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | success; with `--extract`: every selected step is `ok` |
+| 0 | success; with `--prep` and `--run`: every selected step is `ok` |
 | 1 | problems in the setup, or a step that is not `ok` (also `unverified`) |
 | 2 | usage error; for the window: Qt packages missing or setup file not readable |
 
@@ -238,42 +429,55 @@ Overrides are not written to the setup file by the command-line modes. In the wi
 # show what would run, without a setup file
 python3 emir.py --print --lib mylib --cell mycell
 
-# run all three steps and check the result file
-python3 emir.py --extract --lib mylib --cell mycell --lpe-output '{cell}*.spf'
+# run the three extraction steps and check the result file
+python3 emir.py --prep --lib mylib --cell mycell --spf '{cell}*.spf'
 
-# repeat only the LPE run of a saved setup
-python3 emir.py emirtool.json --extract --steps lpe
+# repeat only the parasitic extraction of a saved setup
+python3 emir.py emirtool.json --prep --steps lpe
+
+# deck and command of the EM/IR run, then the run
+python3 emir.py --print-run --mode emir
+python3 emir.py --run --mode emir
 ```
 
-Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--extract` with `cancelled`.
+Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` with `cancelled`.
 
 ## Files written by the tool
 
 | File | Content |
 |---|---|
 | `emirtool.json` | the setup, in the start directory or at the path given |
-| `<work directory>/emir.cfg` | the config file (path from the form) |
-| `<work directory>/emirtool_runs/extract/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, SHA-256 of the config |
-| `<work directory>/emirtool_runs/extract/<cell>/<step>.console.log` | console output of each step of the last run |
+| `<work directory>/emir.cfg` | the config file (path from the form **Parasitic extraction**) |
+| `<work directory>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, SHA-256 of the config |
+| `<work directory>/emirtool_runs/prep/<cell>/<step>.console.log` | console output of each step of the last run |
+| `<run directory>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
+| `emirtool_runs/written.json` in both directories | hashes of the files EMIRTool wrote there |
+| instance file, signal file, deck, output directory | paths from the setup |
 
-The directories of the CDL and GDS files are created when they are missing. The record holds no environment variables. All other files come from `xcalibre`.
+Missing directories of these files are created. The records hold no values of environment variables except `XA_SSL2`. All other files come from the tools.
 
 ## Verification status and limitations
 
-**Verified on synthetic data.** Unit tests cover the commands, the config file, every validation rule, the checks, stop and close, the command line and the window. `tests/fake_xcalibre.py` takes the place of the wrapper. The default commands and the default `emir.cfg` are compared with the engineer's description character by character, except for the GDS export path (first question below).
+**Verified on synthetic data.** Unit tests cover the commands, the config file, every validation rule, the checks, stop and close, the command line and the window. Stubs in `tests/` take the place of `xcalibre`, `vcd2vec` and `xa`. The default commands and the default `emir.cfg` are compared with the engineer's description character by character, except for the path of the GDS file (first question below).
 
-**Not verified.** No run with the real `xcalibre` has been made. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
+**Not verified.** No run with the real tools has been made. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
 
 **Open questions for the engineer**
 
 1. **GDS path:** the description writes the GDS file to `./CDLOUT` and reads it from `./STREAMOUT`. EMIRTool uses `./STREAMOUT/{cell}.gds` for both. Which path is right?
-2. **Result file:** what is the name of the file the LPE step writes, and where is it?
+2. **Result files:** is `{cell}.pwr.spf` the exact name of the power SPF file, and `.config` that of the file `xcalibre -config` writes?
 3. **Command:** is `xcalibre` an executable file, or an alias or function of the shell?
 4. **End of the command:** does the wrapper wait until the job has ended, or submit it and return? In the second case the files are checked too early.
 5. **Helper processes:** does the wrapper leave processes running after it has ended?
 6. **Thresholds:** what do `-res` and `-cap` mean, and in which units?
 7. **Allowed values:** which values do `-mode` and `-corner` accept?
 8. **Comments:** does the config file accept comment lines?
+9. **Complete run:** which text ends the log of a complete `xa` run (`run.done_text`)?
+10. **Several supplies:** do several `set_powernet_option -supply_node` lines add up, or does the last one win?
+11. **Single pins:** does the signal file need `<2>` rewritten in the way bus ranges are?
+12. **Initial run:** does `xa.cfg` keep `set_ra_option -pwra 1` during the initial run? EMIRTool leaves the file as it is and shows a warning.
+13. **Signal file layout:** EMIRTool writes the parameter lines before the pin lines. Does `vcd2vec` accept that order?
+14. **Run directory:** is `xa` started in the directory of the extraction or in another one? The field **Run directory** covers both.
 
 **Limitations**
 
@@ -286,14 +490,18 @@ The directories of the CDL and GDS files are created when they are missing. The 
 
 | Step | Command | Passes when |
 |---|---|---|
-| 1. Tests | `python3 -m unittest discover -s tests` in `EMIRTool/` | the last line is `OK`, or `OK (skipped=1)` when the Qt packages are missing |
-| 2. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` in the work directory | exit code 0, and the commands equal the ones typed by hand (GDS export path: question 1) |
-| 3. Run | the same with `--extract --lpe-output '<pattern>'` in place of `--print` | the last line is `EXTRACT PASS: 3 of 3 steps ok` |
-| 4. Window | `python3 <path>/EMIRTool/emir.py` in the work directory | the window opens, and a run of the same cell ends with `EXTRACT PASS` |
+| 1. Setup and tests | `./setup_emirpy.sh --test` in `EMIRTool/`, then enable the environment | the last check is `PASS emirtool.tests` and `SETUP PASS` follows; `qt.display` is `PASS` in a shell with a display |
+| 2. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` in the work directory | exit code 0, and the commands equal the ones typed by hand (path of the GDS file: question 1) |
+| 3. Run | the same with `--prep` in place of `--print` | the last line is `PREP PASS: 3 of 3 steps ok` |
+| 4. Window | `python3 <path>/EMIRTool/emir.py` in the work directory | the window opens without a cut label on both tabs, and a run of the same cell ends with `PREP PASS` |
+| 5. Instance and vector files | `python3 <path>/EMIRTool/emir.py --prep --steps subckt,sig,vec` | the last line is `PREP PASS: 3 of 3 steps ok`, and the files equal the ones made by hand |
+| 6. Deck | `python3 <path>/EMIRTool/emir.py --print-run --mode emir` | exit code 0, and the deck matches the one written by hand |
+| 7. XA run | `python3 <path>/EMIRTool/emir.py --run --mode initial`, then `--mode emir` | the last line is `RUN PASS`, or `RUN UNVERIFIED` as long as `run.done_text` is not set |
+| 8. Run tab | tab **Run** in the window, **Run XA** in both modes | the deck shown equals the one of step 6, and the verdict equals that of step 7 |
 
-- **Environment for step 1:** without a display, set `QT_QPA_PLATFORM=offscreen` (the tests do this themselves when the variable is not set).
-- **Layout tests in step 1:** `test_form_fits_the_default_size` and `test_room_for_names_commands_and_keys` measure the form with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the form allows at 1200 x 820; the tool works, and steps 2 to 4 can go on. Report the two names.
-- **Existing `emir.cfg`:** step 3 refuses to replace a hand-made file with different content. Compare it first, then add `--force` or load it in the window.
+- **Tests alone:** `python3 -m unittest discover -s tests` in `EMIRTool/`. The last line is `OK`, or `OK` with a number of skipped tests when the Qt packages or a shell are missing.
+- **Layout tests in step 1:** `test_forms_fit_the_default_size` and `test_room_for_names_commands_and_keys` measure the forms with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the forms allow at 1200 x 820; the environment and the tool work in spite of `SETUP FAIL: emirtool.tests`, and steps 2 to 4 can go on. Report the two names.
+- **Existing `emir.cfg`:** step 3 refuses to replace a hand-made file with different content. Compare it first, then add `--force` or load it with **Load file…** in the window.
 
 **What to report back,** in own words and without files or logs: the final line of each step without project names, the names of failed checks, and the answers to the open questions. For step 1, the names of failed tests.
 
@@ -304,12 +512,17 @@ The directories of the CDL and GDS files are created when they are missing. The 
 | Problem "`xcalibre` is not found on PATH" | the command is an alias, a function, or not set up in this shell. `which xcalibre` or `alias xcalibre` shows what it is; enter the path of the script behind it |
 | A step is `not started` with "Exec format error" | the script has no interpreter line (`#!`). Enter the interpreter before the path, for example `/bin/sh /path/xcalibre` |
 | `cdl.fresh` or `lpe.fresh` fails | the step left an old file untouched. The console log of the step shows why |
-| `lpe.output` fails with "no file matching" | the pattern in **Expected result file** does not fit the name of the result file; it is seen from the work directory |
+| `lpe.output` fails with "no file matching" | the pattern in **Power SPF file** does not fit the name of the result file; it is seen from the work directory |
 | `lpe.fresh` names a file of an earlier run | the pattern is too wide. Use a pattern that matches only files this run writes |
+| "the pins of … differ from the power SPF file" | the instance file is older than the extraction or was made by hand. Run the step **Instance file** again |
+| "the pins of … are not compared" | the file named in the message is missing, defines another cell, or has its first `.SUBCKT` line behind the first 4 MiB. Run the step **Instance file**, which reads the whole file |
 | A step ends at once and its file is missing | the wrapper may submit a job and return (question 4) |
 | `could not load the Qt platform plugin "xcb"` | install the X11 libraries of [Requirements and installation](#requirements-and-installation); `QT_DEBUG_PLUGINS=1` names the missing library |
 | Blank window over `ssh -X` | `export QT_X11_NO_MITSHM=1` before starting |
-| "the GUI cannot start" | install the packages of `requirements.txt` with the Python that runs EMIRTool |
+| "the GUI cannot start" | the environment `emirpy` is not enabled in this shell, or its packages are missing. Enable it, or run `setup_emirpy.sh` |
+| `SETUP FAIL: python.version` | no Python 3.8 or newer was found. Name one with `--python EXE` |
+| `SETUP FAIL: pip.install` | the lines above it are the end of the output of pip. Without network access, use `--wheels DIR` |
+| `import.PyQt5` passes, `qt.offscreen` or `qt.display` fails | a system library is missing (named in the output), or `LD_LIBRARY_PATH` of another tool selects a different Qt. Try a shell without that tool setup |
 | "setup … is not valid JSON" | the file is left as it is. Correct it, or move it away to start with the defaults |
 
 ## Files and development
@@ -317,16 +530,22 @@ The directories of the CDL and GDS files are created when they are missing. The 
 | Path | Content |
 |---|---|
 | `emir.py` | launcher |
-| `emirtool/xcalibre.py` | registry of every switch and config key; the only place where they are spelled |
+| `setup_emirpy.sh` | creates, updates and checks the Python environment `emirpy` |
+| `requirements.txt` | packages of the environment |
+| `emirtool/xcalibre.py`, `vcd2vec.py`, `xa.py` | one registry per tool: every switch, command and key; the only places where they are spelled |
 | `emirtool/setup.py` | setup data model and JSON file |
-| `emirtool/extract.py` | commands, config file, validation, checks, run record |
+| `emirtool/core.py` | shared parts: checks, paths, value rules, ownership of files, run record |
+| `emirtool/extract.py` | the steps `cdl`, `gds` and `lpe`: commands, config file, validation, checks |
+| `emirtool/subckt.py`, `signals.py`, `internal.py` | instance file, signal file and VCD scopes, both steps as commands |
+| `emirtool/prep.py` | the preprocessing chain |
+| `emirtool/deck.py`, `xarun.py` | deck; checks, start and judge of the XA run |
 | `emirtool/runner.py` | processes: chain, console log, stop |
 | `emirtool/cli.py` | command line |
-| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, `extract_tab.py`, `runpanel.py`, `widgets.py`, `theme.py` |
-| `tests/` | unit tests, the stub `fake_xcalibre.py`, `golden/emir.cfg` |
+| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py` and `run_tab.py`, `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py` |
+| `tests/` | unit tests, the stubs `fake_*.py`, `golden/` with the expected config file and decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (about 20 s):
+**Tests** (about 60 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests
@@ -338,6 +557,6 @@ PYTHONDONTWRITEBYTECODE=1 PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen pytho
 PYQTGRAPH_QT_LIB=PyQt5 QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py
 ```
 
-**Confirming a switch or key.** Set `verified=True`, the source and the note of its entry in `emirtool/xcalibre.py`. The form, the validation and `--unchecked` follow; the tables above are kept by hand and checked by `tests/test_registry.py`.
+**Confirming a switch or key.** Set `verified=True`, the source and the note of its entry in the registry of the tool. The form, the validation and `--unchecked` follow; the tables above are kept by hand and checked by `tests/test_registry.py`.
 
 **Version control policy.** Netlists, layouts, extraction results, setup files, config files and logs are design data or tool output and are never committed; `.gitignore` excludes them. The screenshots show synthetic data only.

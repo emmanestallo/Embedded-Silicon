@@ -140,6 +140,14 @@ QToolButton[secondary="true"] {{ background: {secondaryButtonBG}; color: {second
     border: 1px solid {widgetBorder}; padding: 2px 7px; }}
 QToolButton[secondary="true"]:hover {{ background: {listHover}; }}
 QToolButton[secondary="true"]:disabled {{ color: {dimFG}; }}
+QPlainTextEdit#field {{ background: {inputBG}; border: 1px solid {inputBorder}; }}
+QPlainTextEdit#field:focus {{ border: 1px solid {focusBorder}; }}
+QPlainTextEdit#field[error="true"], QComboBox[error="true"] {{ border: 1px solid {error}; }}
+QRadioButton#mode {{ font-weight: bold; }}
+QToolButton#fold {{ font-weight: bold; padding: 3px 4px; }}
+QToolButton#fold:checked {{ background: transparent; }}
+QLabel#state[good="true"] {{ color: {success}; }}
+QLabel#state[error="true"] {{ color: {error}; }}
 QTableWidget[error="true"] {{ border: 1px solid {error}; }}
 QLabel#name {{ color: {titleFG}; font-weight: bold; }}
 QToolButton#badge {{ border: 1px solid {widgetBorder}; padding: 2px 8px; }}

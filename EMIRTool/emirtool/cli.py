@@ -2,74 +2,96 @@
 cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it is opened.
 
   emir.py [SETUP]                        open the GUI
-  emir.py [SETUP] --print                print the command of every selected step and the cfg text; write nothing
+  emir.py [SETUP] --print [--steps LIST] print the commands and file texts of the preprocessing; write nothing
   emir.py [SETUP] --write-cfg [--force]  write only the cfg file
-  emir.py [SETUP] --extract [--steps cdl,gds,lpe] [--force]
-                                         run without the GUI: each command when it starts, the check lines of each
-                                         step, then one final line (EXTRACT PASS | FAIL | UNVERIFIED)
-  emir.py --unchecked                    list every switch and cfg key that is not confirmed
+  emir.py [SETUP] --prep [--steps LIST] [--force]
+                                         run the preprocessing without the GUI: each command when it starts, the
+                                         check lines of each step, then one final line (PREP PASS | FAIL | UNVERIFIED);
+                                         --extract is the former name
+  emir.py [SETUP] --print-run            print the deck, the xa command, the window line and the values read from the
+                                         XA command file; write nothing
+  emir.py [SETUP] --run [--force]        the XA run, ends with RUN PASS | FAIL | UNVERIFIED
+  emir.py --scopes VCD                   print the scope paths of a VCD file and their types
+  emir.py --unchecked                    list every switch, command and key that is not confirmed
+  emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
-Overrides for all modes: --workdir --lib --cell --xcalibre --lpe-output (saved only by an edit in the GUI).
+Overrides for all modes: --workdir --lib --cell --xcalibre --spf --rundir --mode (saved only by an edit in the GUI).
 SETUP is by default emirtool.json in the current directory; without that file the registry defaults are used.
 
---write-cfg and --extract store the hash of the cfg file they wrote in the setup file (nothing else changes in it),
+--write-cfg and --prep store the hash of the cfg file they wrote in the setup file (nothing else changes in it),
 so that the tool recognizes its own file the next time.
-Exit codes: 0 success (--extract: every step 'ok'), 1 problems or a step that is not 'ok', 2 usage error or no GUI.
-Tool assumed: the in-house wrapper `xcalibre` (version unknown, every switch unchecked).
+Exit codes: 0 success (--prep, --run: every step 'ok'), 1 problems or a step that is not 'ok', 2 usage error or no
+GUI. Tools assumed: see the registries xcalibre.py, vcd2vec.py and xa.py.
 """
 import argparse
 import os
 import signal
 import sys
 
-from . import __version__
+from . import __version__, internal
+from . import prep as P
+from . import vcd2vec as V
+from . import xa as XA
 from . import xcalibre as X
 
 __all__ = ["main", "build_parser"]
 
-_OVERRIDES = ("workdir", "lib", "cell", "xcalibre", "lpe_output")      # option dest = Extraction field
+_OVERRIDES = {"workdir": "workdir", "lib": "lib", "cell": "cell", "xcalibre": "xcalibre", "spf": "spf_file",
+              "rundir": "run.rundir", "mode": "run.mode"}               # option dest -> setup field
 
 
 def _steps(text):
     names = [t.strip() for t in text.split(",") if t.strip()]
-    bad = [n for n in names if n not in X.STEPS]
+    bad = [n for n in names if n not in P.STEPS]
     if bad or not names:
-        raise argparse.ArgumentTypeError("%r: give a comma-separated list of %s" % (text, ", ".join(X.STEPS)))
+        raise argparse.ArgumentTypeError("%r: give a comma-separated list of %s" % (text, ", ".join(P.STEPS)))
     return names
 
 
 def build_parser():
     p = argparse.ArgumentParser(
         prog="emir.py", allow_abbrev=False,
-        description="EMIRTool: parasitic extraction with xcalibre for the PrimeSim XA EM/IR flow.",
+        description="EMIRTool: preprocessing (extraction, instance, signal and vector files) and run of the "
+                    "PrimeSim XA EM/IR flow.",
         epilog="Without a mode the GUI opens. Exit codes: 0 success, 1 problems or a step that is not ok, "
                "2 usage error.")
     p.add_argument("setup", nargs="?", metavar="SETUP", help="setup file (default: emirtool.json here)")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--print", action="store_true", dest="show",
-                      help="print the command of every selected step and the cfg text; write nothing")
+                      help="print the commands and file texts of the preprocessing steps; write nothing")
+    mode.add_argument("--print-run", action="store_true",
+                      help="print the deck, the xa command and what is read from the control files; write nothing")
     mode.add_argument("--write-cfg", action="store_true", help="write only the cfg file")
-    mode.add_argument("--extract", action="store_true", help="run the selected steps without the GUI")
-    mode.add_argument("--unchecked", action="store_true", help="list the switches and cfg keys not confirmed")
+    mode.add_argument("--prep", "--extract", action="store_true", dest="prep",
+                      help="run the selected preprocessing steps without the GUI")
+    mode.add_argument("--run", action="store_true", help="start the XA run without the GUI")
+    mode.add_argument("--scopes", metavar="VCD", help="print the scope paths of a VCD file")
+    mode.add_argument("--unchecked", action="store_true", help="list what is not confirmed about the tools")
     p.add_argument("--steps", type=_steps, metavar="LIST",
-                   help="steps for --extract and --print, e.g. cdl,gds (default: the ones selected in the setup)")
+                   help="steps for --prep and --print, of %s (default: the ones selected in the setup)"
+                        % ",".join(P.STEPS))
     p.add_argument("--force", action="store_true",
-                   help="--extract, --write-cfg: replace a cfg file that this tool did not write")
+                   help="--prep, --write-cfg, --run: replace a file that this tool did not write, use an output "
+                        "directory that holds files")
     p.add_argument("--theme", choices=("dark", "light"), help="colour theme of the GUI (default: the last one used)")
     o = p.add_argument_group("overrides of the setup (saved only by an edit in the GUI)")
     o.add_argument("--workdir", metavar="DIR", help="directory the commands are started in")
     o.add_argument("--lib", metavar="NAME", help="library")
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
-    o.add_argument("--lpe-output", metavar="PATTERN", help="file the LPE step is expected to write (path or glob)")
+    o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
+                   help="power SPF file the extraction writes (path or glob)")
+    o.add_argument("--rundir", metavar="DIR", help="directory xa is started in")
+    o.add_argument("--mode", choices=XA.MODES, help="deck of the XA run")
     p.add_argument("--version", action="version", version="EMIRTool %s" % __version__)
     return p
 
 
 def _overrides(args):
-    out = dict((k, getattr(args, k)) for k in _OVERRIDES if getattr(args, k) is not None)
-    if "workdir" in out:
-        out["workdir"] = os.path.abspath(os.path.expanduser(out["workdir"]))
+    out = dict((k, getattr(args, o)) for o, k in _OVERRIDES.items() if getattr(args, o) is not None)
+    for key in ("workdir", "run.rundir"):
+        if out.get(key):
+            out[key] = os.path.abspath(os.path.expanduser(out[key]))
     return out
 
 
@@ -88,8 +110,7 @@ def _load(args):
     else:
         print("note: no setup file %s: using the defaults" % path)
         setup = Setup.new(path)
-    for k, v in _overrides(args).items():
-        setattr(setup.extraction, k, v)
+    setup.apply(_overrides(args))
     return setup, own
 
 
@@ -118,23 +139,49 @@ def _write_cfg(setup, own, force):
 
 
 def _cmd_print(args, setup):
-    from .extract import ExtractError, cfg_path, cfg_state, cfg_text, command_line, selected_steps, step_command, \
-        validate
-    ex = setup.extraction
-    problems, warnings = validate(ex, args.steps)
+    from .core import FlowError, command_line
+    problems, warnings = P.validate(setup, args.steps)
     _report(problems, warnings)
-    print("work directory: %s" % ex.workdir)
-    for step in selected_steps(ex, args.steps):
+    print("work directory: %s" % setup.extraction.workdir)
+    for step in P.selected_steps(setup, args.steps):
         try:
-            print("%s: %s" % (step, command_line(step_command(ex, step))))
-        except ExtractError as e:
+            if step == "sig":
+                for line in P.ciw_lines(setup):
+                    print("sig: type in the Virtuoso CIW: %s" % line)
+            print("%s: %s" % (step, command_line(P.step_command(setup, step))))
+        except FlowError as e:
             print("%s: no command (%s)" % (step, e))
-    try:
-        print("cfg file: %s (%s)" % (cfg_path(ex), cfg_state(ex)))
-    except ExtractError as e:
-        print("cfg file: %s" % e)
-    sys.stdout.write(cfg_text(ex))
+    for item in P.file_texts(setup, args.steps):
+        what = "cfg file" if item.step == "lpe" else P.TITLES[item.step].lower()
+        print("%s: %s" % (what, "%s (%s)" % (item.path, item.state) if item.path else item.state))
+        sys.stdout.write(item.text or "")
     return 1 if problems else 0
+
+
+def _cmd_print_run(args, setup):
+    from . import xarun
+    from .core import command_line
+    problems, warnings = xarun.validate(setup)
+    _report(problems, warnings)
+    p = xarun.plan(setup)
+    for e in p.errors:
+        if e not in "\n".join(str(x) for x in problems):
+            print("problem: %s" % e)
+    for i in xarun.confirmations(setup):
+        print("needs --force: %s" % i)
+    print("run directory: %s" % p.rundir)
+    for name, value in p.env.items():
+        print("environment: %s=%s" % (name, value))
+    print("deck: %s (%s)" % (p.deck_path, p.deck_state))
+    sys.stdout.write(p.deck_text)
+    print("command: %s" % (command_line(p.argv) if p.argv else "none"))
+    if p.windows:
+        print("old line: %s" % p.windows[0].strip())
+        print("new line: %s" % p.windows[1].strip())
+    elif p.ratcl is not None:
+        print("window line in force: %s" % ("; ".join(p.ratcl.windows) or "none"))
+    print("%s: %s" % (setup.run.xa_cfg, xarun.in_force(p.xa_cfg)))
+    return 1 if problems or p.errors else 0
 
 
 def _cmd_write_cfg(args, setup, own):
@@ -160,31 +207,65 @@ def _interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def _cmd_extract(args, setup, own):
-    from .extract import CfgForeignError, ExtractError, build_run, selected_steps, summary, validate
-    from .runner import JobRunner
-    ex = setup.extraction
-    steps = selected_steps(ex, args.steps)
-    problems, warnings = validate(ex, steps)
-    _report(problems, warnings)
-    if problems:
-        print("EXTRACT FAIL: not started, %d problem(s)" % len(problems))
-        return 1
+def _cmd_prep(args, setup, own):
+    from .core import FlowError
     try:
+        steps = P.selected_steps(setup, args.steps)
+        problems, warnings = P.validate(setup, steps)
+        _report(problems, warnings)
+        if problems:
+            print("PREP FAIL: not started, %d problem(s)" % len(problems))
+            return 1
+        asked = P.confirmations(setup, steps)
+        if asked and not args.force:
+            for i in asked:
+                print("needs --force: %s" % i)
+            print("PREP FAIL: not started, %s (--force replaces it)" % asked[0])
+            return 1
         if "lpe" in steps:
             _write_cfg(setup, own, args.force)
-        jobs = build_run(ex, steps, setup.path if os.path.exists(setup.path) else "")
-    except CfgForeignError as e:
-        print("EXTRACT FAIL: not started, %s (--force replaces it)" % e)
+        jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force)
+    except (FlowError, OSError) as e:
+        print("PREP FAIL: not started, %s" % e)
         return 1
-    except (ExtractError, OSError) as e:
-        print("EXTRACT FAIL: not started, %s" % e)
+    state, text = P.summary(jobs, _run_jobs(jobs))
+    print(text)
+    return 0 if state == "PASS" else 1
+
+
+def _cmd_run(args, setup):
+    from . import xarun
+    from .core import FlowError
+    try:
+        problems, warnings = xarun.validate(setup)
+        _report(problems, warnings)
+        if problems:
+            print("RUN FAIL: not started, %d problem(s)" % len(problems))
+            return 1
+        asked = xarun.confirmations(setup)
+        if asked and not args.force:
+            for i in asked:
+                print("needs --force: %s" % i)
+            print("RUN FAIL: not started, %s (--force does it)" % asked[0])
+            return 1
+        start = xarun.prepare(setup, args.force)
+        for line in start.notes:
+            print(line)
+        job = xarun.build_job(setup, start, setup.path if os.path.exists(setup.path) else "")
+    except (FlowError, OSError) as e:
+        print("RUN FAIL: not started, %s" % e)
         return 1
+    state, text = xarun.summary(job, _run_jobs([job])[0])
+    print(text)
+    return 0 if state == "PASS" else 1
+
+
+def _run_jobs(jobs):
+    """Results of the jobs, run one after another; commands and check lines go to the console."""
+    from .runner import JobRunner
 
     def on_event(ev):
-        if ev.kind == "started":
-            print("[%s] %s" % (ev.label, ev.text))
-        elif ev.kind == "output":                     # only notes of the tool: console output goes to the log
+        if ev.kind in ("started", "output"):          # output: only notes of the tool, the console goes to the log
             print("[%s] %s" % (ev.label, ev.text))
         elif ev.kind == "finished":
             for c in ev.result.checks:
@@ -197,10 +278,20 @@ def _cmd_extract(args, setup, own):
     for name in ("SIGTERM", "SIGHUP"):
         if signal.getsignal(getattr(signal, name)) == signal.SIG_DFL:
             signal.signal(getattr(signal, name), _interrupt)
-    results = JobRunner(output_events=False).run_all(jobs, on_event, chain=True)
-    state, text = summary(jobs, results)
-    print(text)
-    return 0 if state == "PASS" else 1
+    return JobRunner(output_events=False).run_all(jobs, on_event, chain=True)
+
+
+def _cmd_scopes(path):
+    from .core import FlowError
+    from .signals import vcd_scopes
+    try:
+        scopes = vcd_scopes(path)
+    except FlowError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    for name, kind in scopes:
+        print("%s\t%s" % (name, kind))
+    return 0
 
 
 def _cmd_gui(args):
@@ -263,17 +354,22 @@ def main(argv=None):
 
 
 def _main(argv):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in internal.COMMANDS:
+        return internal.main(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.force and not (args.extract or args.write_cfg):
-        parser.error("--force applies to --extract and --write-cfg")
-    if args.steps and not (args.extract or args.show):
-        parser.error("--steps applies to --extract and --print")
+    if args.force and not (args.prep or args.write_cfg or args.run):
+        parser.error("--force applies to --prep, --write-cfg and --run")
+    if args.steps and not (args.prep or args.show):
+        parser.error("--steps applies to --prep and --print")
     if args.unchecked:
-        for line in X.unchecked_report():
+        for line in X.unchecked_report() + [""] + V.unchecked_report() + [""] + XA.unchecked_report():
             print(line)
         return 0
-    if not (args.show or args.write_cfg or args.extract):
+    if args.scopes is not None:
+        return _cmd_scopes(args.scopes)
+    if not (args.show or args.write_cfg or args.prep or args.print_run or args.run):
         return _cmd_gui(args)
     if args.setup and not os.path.isfile(args.setup):
         parser.error("setup file not found: %s" % os.path.abspath(args.setup))
@@ -287,4 +383,8 @@ def _main(argv):
         return _cmd_print(args, setup)
     if args.write_cfg:
         return _cmd_write_cfg(args, setup, own)
-    return _cmd_extract(args, setup, own)
+    if args.print_run:
+        return _cmd_print_run(args, setup)
+    if args.run:
+        return _cmd_run(args, setup)
+    return _cmd_prep(args, setup, own)

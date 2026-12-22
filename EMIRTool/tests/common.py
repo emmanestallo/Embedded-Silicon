@@ -14,10 +14,13 @@ ROOT = os.path.dirname(HERE)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from emirtool.setup import Extraction  # noqa: E402
+from emirtool.setup import Extraction, Setup  # noqa: E402
 
 FAKE = os.path.join(HERE, "fake_xcalibre.py")
 FAKE_CMD = "%s %s" % (shlex.quote(sys.executable), shlex.quote(FAKE))
+PY = shlex.quote(sys.executable) + " "
+FAKE_VCD2VEC = PY + shlex.quote(os.path.join(HERE, "fake_vcd2vec.py"))
+FAKE_XA = PY + shlex.quote(os.path.join(HERE, "fake_xa.py"))
 GOLDEN = os.path.join(HERE, "golden", "emir.cfg")
 
 
@@ -60,7 +63,7 @@ class WorkDir(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.ex = Extraction(workdir=self.d, xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
-                             lpe_output="{cell}.spf")
+                             spf_file="{cell}.spf")
 
     def install(self, name="xcalibre"):
         """The stub as an executable of that name, first on PATH."""
@@ -89,3 +92,48 @@ class WorkDir(unittest.TestCase):
             return []
         with open(self.trace_file) as fh:
             return [json.loads(x) for x in fh.read().split("\n")[:-1]]
+
+
+VCD = (b"$date\n  a day\n$end\n$timescale 1ps $end\n$scope module tb $end\n$var wire 1 ! CK $end\n"
+       b"$scope\n  module dut\n$end\n$scope begin u1 $end\n$upscope $end\n$scope module u2 $end $upscope $end\n"
+       b"$upscope $end\n$upscope $end\n$enddefinitions $end\n#0\n1!\n")
+
+
+class FlowDir(WorkDir):
+    """A valid setup (self.s) of the whole flow with the stubs and all hand-made files in the work directory."""
+
+    def setUp(self):
+        super(FlowDir, self).setUp()
+        env = mock.patch.dict(os.environ, {
+            "FAKE_XCALIBRE_LPE_OUT": "mycell.pwr.spf", "FAKE_VCD2VEC": "", "FAKE_XA": "",
+            "FAKE_VCD2VEC_TRACE": self.path("vec.jsonl"), "FAKE_XA_TRACE": self.path("xa.jsonl")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.ex.spf_file = "{cell}.pwr.spf"
+        self.s = s = Setup(self.ex, self.path("emirtool.json"))
+        s.config.tech, s.config.cdslib = "mynode", "cds.lib"
+        s.sig.vih = s.sig.voh = "0.9"
+        s.sig.scope = "tb.dut.u1"
+        s.vec.vcd2vec, s.vec.vcd_file = FAKE_VCD2VEC, "{cell}.vcd"
+        r = s.run
+        r.xa, r.tran_step, r.tran_stop, r.models, r.done_text = FAKE_XA, "10n", "2.5u", "models.list", "run complete"
+        r.supplies = [["VSS", "0", False], ["VDD", "0.9", True]]
+        for name, data in (("cds.lib", b"x\n"), ("mycell.vcd", VCD), ("models.list", b"x\n"), ("rules.tcl", b"x\n"),
+                           ("mycell.pins.sig", b"#in A\n#in VDD\n#in VSS\n#out B<3:0>\n"),
+                           ("xa.cfg", b"set_ra_option -pwra 1 -ratcl ra.ratcl\n"
+                                      b"#set_ra_option -static_pwra 1 -ratcl ra.ratcl\n"),
+                           ("ra.ratcl", b"# setup\ntemp 125\nsource rules.tcl\n  swin 1n 2n\nlast 1\n")):
+            self.write(name, data)
+
+    def extracted(self):
+        """The files the preprocessing leaves, for a run without it."""
+        for name, data in (("CDLOUT/mycell.cdl", b".SUBCKT mycell A B VDD VSS\n.ENDS\n"),
+                           ("mycell.pwr.spf", b"*|DSPF 1.0\n.SUBCKT mycell A B VDD VSS\n"),
+                           ("I0.subckt", b"XI0 A B VDD VSS mycell\n"), ("mycell.vec", b"x\n")):
+            self.write(name, data)
+
+    def lines(self, name):
+        """Records of a stub trace."""
+        if not os.path.exists(self.path(name)):
+            return []
+        return [json.loads(x) for x in self.read(name).decode().split("\n")[:-1]]

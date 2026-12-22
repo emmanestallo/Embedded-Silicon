@@ -2,9 +2,9 @@
 """
 make_screenshots.py -- regenerate the screenshots of README.md.
 
-Synthetic data only: library `mylib`, cell `mycell`, tests/fake_xcalibre.py as the wrapper (started through a script
-named `xcalibre` on a temporary PATH) and a temporary work directory. No extraction tool and no design data is used.
-Qt settings go to the temporary directory (XDG_CONFIG_HOME), so the user's settings are not touched.
+Synthetic data only: library `mylib`, cell `mycell`, the stubs in tests/ as the external commands (started through
+scripts named as the default commands on a temporary PATH) and a temporary workspace. No external tool and no design
+data is used. Qt settings go to the temporary directory (XDG_CONFIG_HOME), so the user's settings are not touched.
 
 Usage (from the EMIRTool directory):
 
@@ -12,12 +12,17 @@ Usage (from the EMIRTool directory):
 
     --out DIR      output directory (default docs/screenshots beside this script)
 
-Output, light theme, window 1200 x 820: extraction.png (form filled, before the run), extraction_run.png (after a run
-in which every step ended 'ok'). Prints one line per image and the final line
-    PASS: 2/2 screenshots written, <total> MB in <dir>
+Output, light theme, window 1200 x 820:
+    prep_extraction.png   Preprocessing tab, step Parasitic extraction, after a chain in which every step ended 'ok'
+    prep_signals.png      Preprocessing tab, step Signal file
+    run_setup.png         Run tab in EM/IR mode, before a run
+    run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
+Prints one line per image and the final line
+    PASS: 4/4 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
+import json
 import os
 import shlex
 import shutil
@@ -29,28 +34,57 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-NAMES = ("extraction", "extraction_run")
+NAMES = ("prep_extraction", "prep_signals", "run_setup", "run_result")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
+# the files a real flow brings along, all invented
+FILES = {
+    "cds.lib": "DEFINE mylib ./mylib\n",
+    "work/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
+    "work/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
+                       "$upscope $end\n$enddefinitions $end\n#0\n",
+    "work/models.list": "// synthetic\n",
+    "work/rules.tcl": "# synthetic\n",
+    "work/ra.ratcl": "# synthetic\ntemp 125\nsource rules.tcl\nswin 1n 2n\n",
+    "work/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
+}
+SETUP = {
+    "version": 1,
+    "extraction": {"lib": "mylib", "cell": "mycell"},
+    "config": {"tech": "mynode"},
+    "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
+    "vec": {"vcd_file": "{cell}.vcd"},
+    "run": {"mode": "emir", "tran_step": "10n", "tran_stop": "2.5u", "models": "models.list", "use_vec": True,
+            "supplies": [["VSS", "0", False], ["VDD", "0.9", True]], "windows": [["1.2u", "1.3u"], ["1.8u", "1.9u"]],
+            "done_text": "run complete"},
+}
+STEPS = ("cdl", "gds", "lpe", "subckt", "sig", "vec")
 
 
 def make_demo_dir():
-    """(temporary directory, work directory): the stub as `xcalibre` on PATH, Qt settings kept inside."""
+    """(temporary directory, setup file): the stubs on PATH, Qt settings kept inside."""
     top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_"))
-    work = os.path.join(top, "extraction")
-    os.makedirs(os.path.join(top, "bin"))
-    os.makedirs(os.path.join(work, "spf"))
-    script = os.path.join(top, "bin", "xcalibre")
-    with open(script, "w", encoding="utf-8") as fh:
-        fh.write('#!/bin/sh\nexec %s %s "$@"\n' % (shlex.quote(sys.executable),
-                                                   shlex.quote(os.path.join(ROOT, "tests", "fake_xcalibre.py"))))
-    os.chmod(script, 0o755)
-    os.environ["PATH"] = os.path.dirname(script) + os.pathsep + os.environ.get("PATH", "")
+    for name in ("bin", "work"):
+        os.makedirs(os.path.join(top, name))
+    for command, stub in (("xcalibre", "fake_xcalibre.py"), ("vcd2vec", "fake_vcd2vec.py"), ("xa", "fake_xa.py")):
+        script = os.path.join(top, "bin", command)
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\nexec %s %s "$@"\n' % (shlex.quote(sys.executable),
+                                                       shlex.quote(os.path.join(ROOT, "tests", stub))))
+        os.chmod(script, 0o755)
+    for name, text in FILES.items():
+        with open(os.path.join(top, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    path = os.path.join(top, "work", "emirtool.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(dict(SETUP, extraction=dict(SETUP["extraction"], steps=dict((s, True) for s in STEPS[:3]))), fh)
+    os.environ["PATH"] = os.path.join(top, "bin") + os.pathsep + os.environ.get("PATH", "")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(top, "config")
-    os.environ["FAKE_XCALIBRE"] = "sleep=0.4"
-    os.environ["FAKE_XCALIBRE_LPE_OUT"] = "spf/mycell.spf"
-    os.environ.pop("FAKE_XCALIBRE_TRACE", None)
-    return top, work
+    os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_OUT": "mycell.pwr.spf", "FAKE_VCD2VEC": "",
+                       "FAKE_XA": "sleep=0.4"})
+    for name in ("FAKE_XCALIBRE_TRACE", "FAKE_VCD2VEC_TRACE", "FAKE_XA_TRACE"):
+        os.environ.pop(name, None)
+    return top, path
 
 
 def spin(app, cond, timeout):
@@ -65,7 +99,7 @@ def spin(app, cond, timeout):
 
 def shoot(out):
     """Write the images into out; returns the names written."""
-    top, work = make_demo_dir()              # before Qt: the environment is set here
+    top, setup_path = make_demo_dir()        # before Qt: the environment is set here
     written = []
     try:
         from pyqtgraph.Qt import QtCore, QtWidgets
@@ -75,29 +109,48 @@ def shoot(out):
             if not any(m in message for m in QT_NOISE):
                 sys.stderr.write("Qt: %s\n" % message)
         QtCore.qInstallMessageHandler(handler)
+        from emirtool import prep
         from emirtool.gui import theme
         from emirtool.gui.app import open_setup
         from emirtool.gui.mainwindow import MainWindow
         theme.apply(app, "light", persist=False)
-        win = MainWindow(open_setup(os.path.join(work, "emirtool.json"), {
-            "lib": "mylib", "cell": "mycell", "lpe_output": "spf/{cell}.spf"}))
+        setup = open_setup(setup_path)
+        for step in prep.STEPS:
+            prep.set_step(setup, step, step in STEPS)
+        win = MainWindow(setup)
         win.resize(*SIZE)
         win.show()
 
         def save(name):
-            spin(app, lambda: False, 0.3)
+            spin(app, lambda: False, 0.4)
             path = os.path.join(out, name + ".png")
             if win.grab().save(path, "PNG"):
                 written.append(name)
                 print("%-20s %4d x %-4d %7.1f kB" % (name + ".png", win.width(), win.height(),
                                                      os.path.getsize(path) / 1024.0))
-        save(NAMES[0])
-        win.run()
-        done = spin(app, lambda: not win.running, 60)
-        if done and all(r.status == "ok" for r in win.results.values()) and len(win.results) == 3:
-            save(NAMES[1])
-        else:
-            print("error: the demo run did not pass: %s" % win.statusBar().currentMessage())
+
+        def passes(word):
+            """Run the current tab; False (and why) when its verdict is not PASS."""
+            win.run()
+            done = spin(app, lambda: not win.running, 60)
+            text = win.statusBar().currentMessage()
+            if done and text.startswith(word):
+                return True
+            print("error: the demo run did not pass: %s" % text)
+            return False
+        good = passes("PREP PASS")
+        win.prep.select("lpe")
+        if good:
+            save(NAMES[0])
+        win.prep.select("sig")
+        save(NAMES[1])
+        win.tabs.setCurrentIndex(1)
+        save(NAMES[2])
+        good = passes("RUN PASS")
+        bar = win.run_tab.page.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        if good:
+            save(NAMES[3])
         win.close()
         QtCore.qInstallMessageHandler(None)
     finally:

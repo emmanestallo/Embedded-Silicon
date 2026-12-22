@@ -12,7 +12,9 @@ from common import WorkDir, alive, wait_for
 
 from emirtool import __version__
 from emirtool import extract as E
+from emirtool import prep as P
 from emirtool import runner as R
+from emirtool.setup import Setup
 
 
 def _result(verdict):
@@ -30,14 +32,14 @@ class RunBase(WorkDir):
         """{step: JobResult} of a run as the CLI does it."""
         if "lpe" in E.selected_steps(self.ex, steps):
             E.write_cfg(self.ex)
-        jobs = E.build_run(self.ex, steps, self.path("emirtool.json"))
+        jobs = P.build_run(Setup(self.ex), steps, self.path("emirtool.json"))
         return dict(zip([j.label for j in jobs], R.JobRunner().run_all(jobs, on_event, chain=True)))
 
     def states(self, result):
         return dict((c.name.split(".")[1], c.state) for c in result.checks)
 
     def record(self):
-        return json.loads(self.read("emirtool_runs/extract/mycell/run.json"))
+        return json.loads(self.read("emirtool_runs/prep/mycell/run.json"))
 
 
 class Judge(RunBase):
@@ -58,7 +60,7 @@ class Judge(RunBase):
         self.assertEqual(calls[2]["argv"], E.step_command(self.ex, "lpe")[2:])
         self.assertTrue(all(ev.label in res for ev in seen))
         self.assertTrue(any(ev.kind == "output" and "stderr" in ev.text for ev in seen))
-        self.assertIn(b"fake_xcalibre: step cdl", self.read("emirtool_runs/extract/mycell/cdl.console.log"))
+        self.assertIn(b"fake_xcalibre: step cdl", self.read("emirtool_runs/prep/mycell/cdl.console.log"))
 
     def test_run_record(self):
         self.run_steps()
@@ -80,12 +82,12 @@ class Judge(RunBase):
         self.assertEqual(d["result"], "failed")
         self.assertEqual([s["status"] for s in d["steps"]], ["failed", "skipped", "skipped"])
         self.assertEqual(d["steps"][1]["console_log"], "")
-        self.assertEqual(sorted(os.listdir(self.path("emirtool_runs/extract/mycell"))),
+        self.assertEqual(sorted(os.listdir(self.path("emirtool_runs/prep/mycell"))),
                          ["cdl.console.log", "run.json"])
 
     def test_record_while_running(self):
         self.scenario("sleep=0.5")
-        jobs = E.build_run(self.ex, ["cdl"])
+        jobs = P.build_run(Setup(self.ex), ["cdl"])
         self.assertFalse(os.path.exists(self.path("emirtool_runs")))               # building writes nothing
         r = R.JobRunner()
         r.submit_chain(jobs)
@@ -134,7 +136,7 @@ class Judge(RunBase):
     def test_signature_sees_a_copy_with_the_old_time(self):
         path = self.write("mycell.spf", b"old")
         os.utime(path, ns=(10 ** 18, 10 ** 18))
-        judge = E._Judge(self.ex, "lpe")
+        judge = E.Judge(self.ex, "lpe")
         E.write_cfg(self.ex)
         judge.before()
         self.assertEqual(self.states(_result(judge.judge(0)))["fresh"], "FAIL")
@@ -148,15 +150,15 @@ class Judge(RunBase):
     def test_summary(self):
         jobs = [R.Job([], self.d, s, self.path(s + ".console.log")) for s in ("cdl", "gds")]
         ok = R.JobResult("ok")
-        self.assertEqual(E.summary(jobs, [ok, ok]), ("PASS", "EXTRACT PASS: 2 of 2 steps ok"))
-        self.assertEqual(E.summary(jobs, [ok, R.JobResult("failed", first_error="why")]),
-                         ("FAIL", "EXTRACT FAIL: gds failed: why"))
+        self.assertEqual(P.summary(jobs, [ok, ok]), ("PASS", "PREP PASS: 2 of 2 steps ok"))
+        self.assertEqual(P.summary(jobs, [ok, R.JobResult("failed", first_error="why")]),
+                         ("FAIL", "PREP FAIL: gds failed: why"))
         log = self.write("gds.console.log", b"")
-        self.assertEqual(E.summary(jobs, [ok, R.JobResult("unverified", first_error="why", log_path=log)]),
-                         ("UNVERIFIED", "EXTRACT UNVERIFIED: gds unverified: why -- look at: " + log))
+        self.assertEqual(P.summary(jobs, [ok, R.JobResult("unverified", first_error="why", log_path=log)]),
+                         ("UNVERIFIED", "PREP UNVERIFIED: gds unverified: why -- look at: " + log))
         self.write("run.json", b"{}")
-        self.assertEqual(E.summary(jobs, [R.JobResult("cancelled", first_error="why"), ok])[1],
-                         "EXTRACT FAIL: cdl cancelled: why -- look at: " + self.path("run.json"))
+        self.assertEqual(P.summary(jobs, [R.JobResult("cancelled", first_error="why"), ok])[1],
+                         "PREP FAIL: cdl cancelled: why -- look at: " + self.path("run.json"))
 
     def test_compressed_gds(self):
         self.scenario("compressed-gds")
@@ -166,10 +168,10 @@ class Judge(RunBase):
         self.assertIn("compressed, header not checked", res["gds"].checks[-1].line())
 
     def test_unverified(self):
-        self.ex.lpe_output = ""
+        self.ex.spf_file = ""
         res = self.run_steps()
         self.assertEqual(res["lpe"].status, "unverified")
-        self.assertIn("Expected result file (lpe_output, --lpe-output PATTERN) is not set", res["lpe"].first_error)
+        self.assertIn("Power SPF file (spf_file, --spf PATTERN) is not set", res["lpe"].first_error)
         self.assertEqual(self.states(res["lpe"]), {"exit": "PASS", "cfg": "PASS", "output": "SKIP", "fresh": "SKIP"})
         self.scenario("exit-lpe=1")
         self.assertEqual(self.run_steps()["lpe"].status, "failed")
@@ -177,7 +179,7 @@ class Judge(RunBase):
     def test_lpe_glob(self):
         """Stale matches are named; glob characters of the cell name are not wildcards."""
         self.ex.cell = "my[c]ell"
-        self.ex.lpe_output = "out/{cell}*.spf*"
+        self.ex.spf_file = "out/{cell}*.spf*"
         self.write("out/my[c]ell.old.spf", b"old")
         self.write("out/mycell.spf", b"another cell")
         self.scenario("", "out/my[c]ell.spf")
@@ -187,7 +189,7 @@ class Judge(RunBase):
         os.unlink(self.path("out/my[c]ell.old.spf"))
         res = self.run_steps()
         self.assertEqual(res["lpe"].status, "ok")
-        self.assertIn("1 file(s), 25 bytes: out/my[c]ell.spf", res["lpe"].checks[2].got)
+        self.assertIn("1 file(s), 60 bytes: out/my[c]ell.spf", res["lpe"].checks[2].got)
 
     def test_subckt_scan(self):
         cases = ((b"* .SUBCKT mycell\n.subcktx mycell\n", (0, "", False)),
@@ -219,14 +221,14 @@ class Chain(RunBase):
 
     def test_build_run_refusals(self):
         with self.assertRaisesRegex(E.ExtractError, "write it first"):
-            E.build_run(self.ex)
+            P.build_run(Setup(self.ex))
         self.ex.cell = ""
         with self.assertRaisesRegex(E.ExtractError, "cell is empty"):
-            E.build_run(self.ex, ["cdl"])
+            P.build_run(Setup(self.ex), ["cdl"])
 
     def test_run_uses_a_copy_of_the_setup(self):
         E.write_cfg(self.ex)
-        jobs = E.build_run(self.ex)
+        jobs = P.build_run(Setup(self.ex))
         self.ex.cell = "changed"
         self.ex.cfg[0][1] = "1"
         res = R.JobRunner().run_all(jobs, chain=True)
@@ -245,12 +247,12 @@ class Processes(RunBase):
         os.chmod(self.write("my xcalibre", b"#!/bin/sh\n"), 0o755)
         self.ex.xcalibre = "'./my xcalibre'"
         E.write_cfg(self.ex)
-        jobs = E.build_run(self.ex)
+        jobs = P.build_run(Setup(self.ex))
         os.unlink(self.path("my xcalibre"))
         res = dict(zip(("cdl", "gds", "lpe"), R.JobRunner().run_all(jobs, chain=True)))
         self.assertEqual([res[s].status for s in ("cdl", "gds", "lpe")], ["not_started", "skipped", "skipped"])
         self.assertIn("./my xcalibre", res["cdl"].first_error)
-        self.assertIn(b"./my xcalibre", self.read("emirtool_runs/extract/mycell/cdl.console.log"))
+        self.assertIn(b"./my xcalibre", self.read("emirtool_runs/prep/mycell/cdl.console.log"))
         self.assertIn("setup field xcalibre", res["cdl"].first_error)
         self.assertEqual(self.record()["result"], "not_started")
 
@@ -262,7 +264,7 @@ class Processes(RunBase):
     def test_work_directory_gone(self):
         self.ex.workdir = self.path("wd")
         os.mkdir(self.ex.workdir)
-        jobs = E.build_run(self.ex, ["cdl"])
+        jobs = P.build_run(Setup(self.ex), ["cdl"])
         os.rmdir(self.ex.workdir)
         res, = R.JobRunner().run_all(jobs, chain=True)
         self.assertEqual(res.status, "not_started")
@@ -313,7 +315,7 @@ class Processes(RunBase):
     def start(self, scenario, term_timeout):
         self.scenario(scenario)
         E.write_cfg(self.ex)
-        jobs = E.build_run(self.ex)
+        jobs = P.build_run(Setup(self.ex))
         r = R.JobRunner(term_timeout=term_timeout)
         r.submit_chain(jobs)
         call, = wait_for(self.trace)
