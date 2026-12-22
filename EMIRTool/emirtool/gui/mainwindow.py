@@ -22,7 +22,7 @@ from .. import runner as runner_mod
 from .. import xa as XA
 from .. import xarun
 from ..setup import SetupError
-from . import theme
+from . import qtenv, theme
 from .forms import Binder, texts
 from .prep_tab import PrepTab
 from .qt import QtCore, QtGui, QtWidgets
@@ -293,8 +293,20 @@ class MainWindow(QtWidgets.QMainWindow):
             none = "No preprocessing run of this cell yet"
         if not path or not os.path.isdir(path):
             self.message(none)
-        elif not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path)):
+        elif not self._open_folder(path):
             self.message("Folder: %s" % path)
+
+    @staticmethod
+    def _open_folder(path):
+        """In the file manager; False when none was started. On Linux not by Qt, which passes the window's own
+        environment on: the file manager may use another Qt."""
+        if not qtenv.on_linux():
+            return QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path))
+        try:
+            runner_mod.start_detached(["xdg-open", path])
+        except OSError:
+            return False
+        return True
 
     # ================================================================ setup
     def changed(self):

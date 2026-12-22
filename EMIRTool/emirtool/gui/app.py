@@ -10,6 +10,7 @@ import traceback
 import weakref
 
 from ..setup import Setup, SetupError
+from . import qtenv
 
 __all__ = ["main", "open_setup"]
 
@@ -23,6 +24,7 @@ def open_setup(setup_path, overrides=None):
 
 
 def main(setup_path, overrides=None, theme_name=None):
+    qtenv.apply()                             # may start this program again; before the first import of Qt
     try:
         setup = open_setup(setup_path, overrides)
     except SetupError as e:
@@ -46,6 +48,8 @@ def main(setup_path, overrides=None, theme_name=None):
         app.setOrganizationName("EmbeddedSilicon")
     theme.apply(app, theme_name, persist=bool(theme_name))
     win = MainWindow(setup)
+    if qtenv.note():
+        win.log(qtenv.note())
     win.show()
     ref = weakref.ref(win)
     old_hook = sys.excepthook

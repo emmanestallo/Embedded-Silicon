@@ -390,9 +390,11 @@ else
 fi
 
 # ---------------------------------------------------------------- checks of the installed packages
-# probe import MODULE PACKAGE | probe qt offscreen|default: prints the version or the Qt platform. Qt runs in a
-# further process with a time limit: it aborts without a display and can wait for one that does not answer.
-PROBE='import os, subprocess, sys
+# probe import MODULE PACKAGE: prints the version. probe qt offscreen|default DIR: prints what was corrected in the
+# environment (the plan of the tool in DIR, so Qt starts as the window does), then the Qt platform or the reason why it
+# does not start. Qt runs in a further process with a time limit: it aborts without a display and can wait for one that
+# does not answer.
+PROBE='import os, re, subprocess, sys
 kind, name = sys.argv[1:3]
 if kind == "import":
     import importlib
@@ -400,20 +402,48 @@ if kind == "import":
     importlib.import_module(name)
     print(version(sys.argv[3]))
     sys.exit(0)
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[3])
+from emirtool.gui import qtenv
 if name == "offscreen":
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
 else:
     os.environ.pop("QT_QPA_PLATFORM", None)
+env = qtenv.plan(os.environ)
+print("" if env is None else ", library path corrected")
+env = dict(env or os.environ)
 code = "from PyQt5.QtWidgets import QApplication; a = QApplication([str()]); print(a.platformName())"
-try:
-    p = subprocess.run([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       universal_newlines=True, timeout=60)
-except subprocess.TimeoutExpired:
-    sys.exit("no answer within 60 s")
+def start():
+    try:
+        return subprocess.run([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env, universal_newlines=True, errors="replace", timeout=60)
+    except subprocess.TimeoutExpired:
+        sys.exit("no answer within 60 s")
+def reasons(text):
+    found = {}                                                     # file that was refused -> why; Qt says it twice
+    for line in text.splitlines():
+        m = re.search(r"Cannot load library (.*?): \((.*)", line) or re.match(r"()ImportError: (.*)", line)
+        if m:
+            why = re.sub(r"\)\"?\s*$", "", m.group(2)) if m.group(1) else m.group(2)
+            found[m.group(1)] = max(why, found.get(m.group(1), ""), key=len)
+    platform = [why for path, why in found.items() if "/platforms/" in path or not path]
+    return (platform or list(found.values()))[:3]
+p = start()
 sys.stderr.write(p.stderr)
-if p.returncode:
-    sys.exit("QApplication ended with exit code %d" % p.returncode)
-print(p.stdout.strip())'
+if not p.returncode:
+    print(p.stdout.strip())
+    sys.exit(0)
+env["QT_DEBUG_PLUGINS"] = "1"
+for reason in reasons(start().stderr) or [""]:
+    print("Reason: " + (reason or "Qt names no library that it could not load; see its own message above."))
+    lib = reason.split(": ")[0]
+    if "cannot open shared object file" in reason:
+        print("%s is missing: see X11 libraries in the README." % lib)
+    elif lib.startswith("/"):
+        print("The library that does not fit is the file %s" % lib)
+if os.environ.get(qtenv.KEEP):
+    print("%s is set: the library path is not corrected." % qtenv.KEEP)
+sys.exit("QApplication ended with exit code %d" % p.returncode)'
 
 probe() { "$venv_python" -I -c "$PROBE" "$@" >"$tmp/out" 2>"$tmp/log" </dev/null; }
 
@@ -440,31 +470,35 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
 done <"$requirements"
 
-qt_failed() {                                                 # name expected
-    check FAIL "$1" "$(last_line "$tmp/log")" "$2"
-    tail -n 8 "$tmp/log" | detail
-    note "Missing system libraries: see 'X11 libraries' in the README."
-    [ -z "${LD_LIBRARY_PATH:-}${QT_PLUGIN_PATH:-}" ] ||
-        note "LD_LIBRARY_PATH or QT_PLUGIN_PATH is set: a Qt of another tool may be loaded. Try a shell without them."
+qt_check() {                                                  # name offscreen|default [text behind the platform]
+    if probe qt "$2" "$here"; then
+        check PASS "$1" "$(last_line "$tmp/out")${3:-}$(sed -n 1p "$tmp/out")" "QApplication starts"
+    else
+        check FAIL "$1" "$(last_line "$tmp/log")$(sed -n 1p "$tmp/out")" "QApplication starts"
+        tail -n 8 "$tmp/log" | detail
+        sed 1d "$tmp/out"
+    fi
 }
 
-if probe qt offscreen; then
-    check PASS qt.offscreen "$(last_line "$tmp/out")" "QApplication starts"
-else
-    qt_failed qt.offscreen "QApplication starts"
-fi
+qt_check qt.offscreen offscreen
 if [ -z "${DISPLAY:-}" ]; then
     check SKIP qt.display "DISPLAY not set" "QApplication starts"
-elif probe qt default; then
-    check PASS qt.display "$(last_line "$tmp/out") on $DISPLAY" "QApplication starts"
 else
-    qt_failed qt.display "QApplication starts"
+    qt_check qt.display default " on $DISPLAY"
 fi
+
+# The tests start Qt in their own process, so they get the corrected environment as well. For them it is the original.
+TESTS='import os, sys
+sys.path.insert(0, os.getcwd())
+from emirtool.gui import qtenv
+env = dict(qtenv.plan(os.environ) or os.environ)
+env.pop(qtenv.SAVED, None)
+os.execve(sys.executable, [sys.executable, "-m", "unittest", "discover", "-s", "tests"], env)'
 
 if [ -n "$with_tests" ]; then
     note "running the unit tests ..."
     if (cd -- "$here" && PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen \
-            "$venv_python" -m unittest discover -s tests) >"$tmp/log" 2>&1 </dev/null; then
+            "$venv_python" -c "$TESTS" unittest) >"$tmp/log" 2>&1 </dev/null; then
         state=PASS
     else
         state=FAIL

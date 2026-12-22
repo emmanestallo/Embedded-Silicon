@@ -29,8 +29,8 @@ Environment FAKE_XCALIBRE, comma-separated directives (<step> is config, cdl, gd
   spawn-child         start a child process (sleep 60) in the same process group; its pid goes to the trace
   linger              start a child (sleep 30) in a session of its own that keeps the inherited output open and
                       outlives the stub; its pid goes to the trace
-Environment FAKE_XCALIBRE_TRACE=<file>: one JSON line per call with step, argv, cwd, pid, child and, for -lpe, cfg
-(the text of the -cfg file as latin-1, null when it cannot be read).
+Environment FAKE_XCALIBRE_TRACE=<file>: one JSON line per call with step, argv, cwd, pid, child, env (the whole
+environment) and, for -lpe, cfg (the text of the -cfg file as latin-1, null when it cannot be read).
 """
 import gzip
 import json
@@ -62,7 +62,8 @@ def main(argv):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]).pid
     if "linger" in do:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True).pid
-    rec = {"step": step, "argv": argv, "cwd": os.getcwd(), "pid": os.getpid(), "child": child}
+    rec = {"step": step, "argv": argv, "cwd": os.getcwd(), "pid": os.getpid(), "child": child,
+           "env": dict(os.environ)}
     if step == "lpe":
         try:
             with open(value("-cfg"), "rb") as fh:

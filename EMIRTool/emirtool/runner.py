@@ -4,8 +4,8 @@ runner.py -- job queue around external commands: threads + subprocess.Popen, no 
 JobRunner(max_parallel) runs at most max_parallel jobs at a time. Events (JobEvent) go to a thread-safe
 queue.Queue (`runner.events`) that the GUI polls; run_all() blocks for the CLI. Adapted from HSPICETool.
 
-A Job is an argument list + working directory, started without a shell, stdin closed, environment inherited. Hooks,
-all called without a lock held:
+A Job is an argument list + working directory, started without a shell, stdin closed, with the environment of
+qtenv.tool_env (that of the shell EMIRTool was started from). Hooks, all called without a lock held:
   before()            in the job's thread, right before the process starts; an exception gives 'not_started'
   judge(returncode)   after the process ended: (status, first_error, checks); without it: 'ok' for exit code 0
   after(result)       once for every job, also a skipped or cancelled one, before its 'finished' event
@@ -34,7 +34,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-__all__ = ["Job", "JobEvent", "JobResult", "JobRunner", "stop_runners"]
+from .gui.qtenv import tool_env
+
+__all__ = ["Job", "JobEvent", "JobResult", "JobRunner", "start_detached", "stop_runners"]
 
 _ids = itertools.count(1)
 POLL_S = 0.1                          # how often a running job looks at its process and its console log
@@ -47,7 +49,7 @@ class Job:
     cwd: str
     label: str = ""                   # the step name; repeated in every event
     log_path: str = ""                # console output is written here ('' = discarded, no output events)
-    env: dict = None                  # None = inherit
+    env: dict = None                  # None = that of this process; tool_env() is applied to both
     setting_hint: str = ""            # which setting to change when the executable is missing
     before: object = None             # see the module text
     judge: object = None
@@ -108,6 +110,14 @@ class _LogTail(object):
 
     def close(self):
         self._fh.close()
+
+
+def start_detached(argv):
+    """Start a program that is not waited for and may outlive this one, for example a file manager; OSError when it
+    cannot be started."""
+    proc = subprocess.Popen(list(argv), env=tool_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    threading.Thread(target=proc.wait, daemon=True).start()       # takes its exit code, so that no zombie stays
 
 
 # ======================================================================== runner
@@ -324,8 +334,9 @@ class JobRunner(object):
         """Popen with the output into the log file, or None with the reason: (proc, reason)."""
         with open(job.log_path or os.devnull, "wb") as log:       # the process keeps its own copy of the descriptor
             try:
-                return subprocess.Popen(list(job.argv), cwd=job.cwd, env=job.env, stdin=subprocess.DEVNULL,
-                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True), ""
+                return subprocess.Popen(list(job.argv), cwd=job.cwd, env=tool_env(job.env),
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True), ""
             except (OSError, ValueError, IndexError) as e:        # missing, not executable, no #! line, ...
                 msg = self._start_error(job, e)
                 log.write((msg + "\n").encode("utf-8", "replace"))

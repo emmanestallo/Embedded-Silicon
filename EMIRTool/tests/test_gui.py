@@ -16,6 +16,7 @@ import time
 import traceback
 import unittest
 from contextlib import redirect_stderr
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import FAKE_CMD, GOLDEN, ROOT, FlowDir, alive, wait_for  # noqa: E402
@@ -1168,6 +1169,23 @@ class RunTab(GuiBase):
         w.tabs.setCurrentIndex(0)
         w.panel.folder_btn.click()
         self.assertEqual(self.status(), "No preprocessing run of this cell yet")
+
+    def test_folder_on_linux(self):
+        """xdg-open with the original environment, not Qt; without it the status bar names the folder."""
+        w = self.on_run_tab()
+        w.last_output = self.path("CDLOUT")
+        saved = {"_EMIRTOOL_PLATFORM": "linux", "LD_LIBRARY_PATH": "/own:/a", "PATH": self.path("bin"),
+                 "EMIRTOOL_SAVED_ENV": json.dumps({"LD_LIBRARY_PATH": "/a", "QT_PLUGIN_PATH": "/p"})}
+        with mock.patch.dict(os.environ, saved):
+            w.panel.folder_btn.click()
+            self.assertEqual(self.status(), "Folder: %s" % self.path("CDLOUT"))
+            w.message("")
+            os.chmod(self.write("bin/xdg-open", b'#!/bin/sh\necho "$1|$LD_LIBRARY_PATH|$QT_PLUGIN_PATH|'
+                                                b'$EMIRTOOL_SAVED_ENV|" > "$FAKE_XA_TRACE"\n'), 0o755)
+            w.panel.folder_btn.click()
+            spin(lambda: os.path.exists(self.path("xa.jsonl")) and self.read("xa.jsonl").endswith(b"\n"))
+        self.assertEqual(self.read("xa.jsonl").decode(), "%s|/a|/p||\n" % self.path("CDLOUT"))
+        self.assertEqual(self.status(), "")
 
 
 class Entry(GuiBase):

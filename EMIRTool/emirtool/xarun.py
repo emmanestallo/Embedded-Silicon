@@ -25,6 +25,7 @@ from . import extract as E
 from . import subckt
 from . import xa as XA
 from .core import FlowError, ForeignFileError, Issue, check
+from .gui.qtenv import tool_env
 from .runner import Job
 from .setup import atomic_write_bytes
 
@@ -176,8 +177,8 @@ def analyses_on(options):
 # ======================================================================== environment, output, command
 def environment(text, inherited=None):
     """OrderedDict of the NAME=VALUE lines. $NAME and ${NAME} come from earlier lines, then from the inherited
-    environment; no shell is involved. Blank lines and lines starting with # are skipped."""
-    inherited = os.environ if inherited is None else inherited
+    environment (default: qtenv.tool_env); no shell is involved. Blank lines and lines starting with # are skipped."""
+    inherited = tool_env() if inherited is None else inherited
     out = OrderedDict()
     for n, line in enumerate(text.split("\n"), 1):
         line = line.strip()
@@ -734,7 +735,7 @@ class _Judge(object):
 def build_job(setup, start, setup_path=""):
     """The runner job of a prepared run; label 'xa'. The setup is copied."""
     setup, base, directory = copy.deepcopy(setup), D.rundir(setup), run_dir(setup)
-    env = dict(os.environ, **start.env)
+    env = dict(tool_env(), **start.env)
     job = Job(list(start.argv), base, "xa", os.path.join(directory, "xa.console.log"), env=env,
               setting_hint="the xa command (setup field run.xa)")
     record = core.Record(directory, setup.extraction.workdir, [job], setup_path, [

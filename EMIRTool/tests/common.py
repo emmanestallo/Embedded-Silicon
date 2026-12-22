@@ -14,7 +14,11 @@ ROOT = os.path.dirname(HERE)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from emirtool.gui import qtenv  # noqa: E402
 from emirtool.setup import Extraction, Setup  # noqa: E402
+
+for _name in (qtenv.SAVED, qtenv.KEEP):              # of the shell the tests are started from
+    os.environ.pop(_name, None)
 
 FAKE = os.path.join(HERE, "fake_xcalibre.py")
 FAKE_CMD = "%s %s" % (shlex.quote(sys.executable), shlex.quote(FAKE))

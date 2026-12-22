@@ -4,7 +4,7 @@ fake_vcd2vec.py -- stub of the vector conversion for the EMIRTool tests (never a
 
 fake_vcd2vec.py -nvcd FILE -nsig FILE -nvec FILE: both inputs must exist; writes a small text file at -nvec.
 Environment FAKE_VCD2VEC, comma-separated: exit=<n>, no-output, empty. FAKE_VCD2VEC_TRACE=<file>: one JSON line per
-call with argv, cwd and the text of the signal file.
+call with argv, cwd, env (the whole environment) and the text of the signal file.
 """
 import json
 import os
@@ -25,7 +25,7 @@ def main(argv):
     trace = os.environ.get("FAKE_VCD2VEC_TRACE")
     if trace:
         with open(trace, "a") as fh:
-            fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "sig": sig}) + "\n")
+            fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "env": dict(os.environ), "sig": sig}) + "\n")
     print("fake_vcd2vec: converted")
     if "no-output" not in do:
         with open(value("-nvec"), "w") as fh:
