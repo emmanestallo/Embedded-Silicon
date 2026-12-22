@@ -106,7 +106,7 @@ class Registry(unittest.TestCase):
         self.assertEqual([f for f in sorted(found) if f[0] in ("pyqtgraph", "numpy", "ctypes")], [])
         self.assertEqual([f for name, f in found if name == "PyQt5"], [os.path.join("emirtool", "gui", "qt.py")])
         with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), "PyQt5>=5.12\n")
+            self.assertEqual([x for x in fh.read().splitlines() if x and not x.startswith("#")], ["PyQt5==5.15.11"])
 
     def test_names_are_spelled_only_in_the_registry(self):
         exact = set(e.name for e in X.CONFIG_SWITCHES + X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES

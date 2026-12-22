@@ -73,7 +73,7 @@ EMIRTool works with three folders. The assumptions below are the [open questions
 |---|---|
 | System | Linux, with `bash` for the setup script |
 | Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation) |
-| Package for the window | `PyQt5>=5.12` (`requirements.txt`) |
+| Package for the window | `PyQt5==5.15.11` (`requirements.txt`). PyQt5 5.15.12 does not find its own Qt plugins and must not be installed |
 | Packages for the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 

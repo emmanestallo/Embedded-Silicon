@@ -1,1 +1,4 @@
-PyQt5>=5.12
+# One exact version: the environment on the server is then the one that was tested.
+# PyQt5 5.15.12 is not usable: Qt loses the location of its own plugins ("Could not find the Qt platform plugin")
+# and can end with a segmentation fault. Raise the version only after setup_emirpy.sh --test passed on the server.
+PyQt5==5.15.11

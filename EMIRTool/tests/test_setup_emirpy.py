@@ -192,7 +192,7 @@ class SetupEmirpy(unittest.TestCase):
     def test_import_failure(self):
         self.conf["fail"] = {"import PyQt5": "ImportError: libGL.so.1", "qt offscreen": "no Qt"}
         out = self.bad("import.PyQt5")
-        self.assertIn("FAIL import.PyQt5 got ImportError: libGL.so.1 expected importable, >=5.12\n", out)
+        self.assertIn("FAIL import.PyQt5 got ImportError: libGL.so.1 expected importable, ==5.15.11\n", out)
         self.assertIn("\nFAIL qt.offscreen got ", out)                   # the remaining checks still run
 
     def test_display(self):
