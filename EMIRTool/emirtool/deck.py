@@ -48,6 +48,8 @@ def check_rundir(setup, problems, warnings, needed=False):
         problems.append(Issue("run.rundir", "run.rundir: %s is not a folder" % path))
     elif needed:
         problems.append(Issue("run.rundir", "run.rundir: the EMIR folder %s does not exist" % path))
+    elif E.no_new_folder(setup.extraction, path):
+        problems.append(Issue("run.rundir", "run.rundir: " + E.no_new_folder(setup.extraction, path)))
     return True
 
 

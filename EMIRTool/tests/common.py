@@ -25,6 +25,7 @@ FAKE_CMD = "%s %s" % (shlex.quote(sys.executable), shlex.quote(FAKE))
 PY = shlex.quote(sys.executable) + " "
 FAKE_VCD2VEC = PY + shlex.quote(os.path.join(HERE, "fake_vcd2vec.py"))
 FAKE_XA = PY + shlex.quote(os.path.join(HERE, "fake_xa.py"))
+OUT_FOLDERS = ("CDLOUT", "STREAMOUT")                # neither the tool nor the stub makes them
 GOLDEN = os.path.join(HERE, "golden", "emir.cfg")
 
 
@@ -55,13 +56,16 @@ def wait_for(condition, timeout=20.0):
 
 
 class WorkDir(unittest.TestCase):
-    """self.d: work area (with a blank); self.ex: a valid setup that uses the stub; self.trace(): its calls. All
-    folders are the work area, as with a setup file of version 1; test_layout.py covers the three folders."""
+    """self.d: work area (with a blank) and the folders of the CDL and GDS files; self.ex: a valid setup that uses the
+    stub; self.trace(): its calls. All folders are the work area, as with a setup file of version 1; test_layout.py
+    covers the three folders."""
 
     def setUp(self):
         td = tempfile.TemporaryDirectory(prefix="emir tool ")
         self.addCleanup(td.cleanup)
         self.d = os.path.realpath(td.name)
+        for name in OUT_FOLDERS:
+            os.mkdir(os.path.join(self.d, name))
         self.trace_file = os.path.join(self.d, "trace.jsonl")
         env = mock.patch.dict(os.environ, {"FAKE_XCALIBRE_TRACE": self.trace_file, "FAKE_XCALIBRE": "",
                                            "FAKE_XCALIBRE_LPE_OUT": "mycell.spf", "PYTHONDONTWRITEBYTECODE": "1"})
@@ -116,7 +120,6 @@ class FlowDir(WorkDir):
         self.addCleanup(env.stop)
         self.ex.spf_file = "{cell}.pwr.spf"
         self.s = s = Setup(self.ex, self.path("emirtool.json"))
-        s.config.tech, s.config.cdslib, s.config.config_output = "mynode", "cds.lib", ".config"
         s.run.rundir = "."
         s.sig.vih = s.sig.voh = "0.9"
         s.sig.scope = "tb.dut.u1"
@@ -124,7 +127,7 @@ class FlowDir(WorkDir):
         r = s.run
         r.xa, r.tran_step, r.tran_stop, r.models, r.done_text = FAKE_XA, "10n", "2.5u", "models.list", "run complete"
         r.supplies = [["VSS", "0", False], ["VDD", "0.9", True]]
-        for name, data in (("cds.lib", b"x\n"), ("mycell.vcd", VCD), ("models.list", b"x\n"), ("rules.tcl", b"x\n"),
+        for name, data in (("mycell.vcd", VCD), ("models.list", b"x\n"), ("rules.tcl", b"x\n"),
                            ("mycell.pins.sig", b"#in A\n#in VDD\n#in VSS\n#out B<3:0>\n"),
                            ("xa.cfg", b"set_ra_option -pwra 1 -ratcl ra.ratcl\n"
                                       b"#set_ra_option -static_pwra 1 -ratcl ra.ratcl\n"),

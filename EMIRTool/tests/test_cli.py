@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from common import FAKE_CMD, GOLDEN, ROOT, FlowDir, WorkDir, alive, wait_for
+from common import FAKE_CMD, GOLDEN, OUT_FOLDERS, ROOT, FlowDir, WorkDir, alive, wait_for
 
 from emirtool import __version__
 from emirtool import vcd2vec as V
@@ -41,7 +41,7 @@ class Cli(WorkDir):
         self.assertEqual([x[:4] for x in out if ": xcalibre " in x], ["cdl:", "gds:", "lpe:"])
         with open(GOLDEN) as fh:
             self.assertEqual(out[-16:], fh.read().splitlines())
-        self.assertEqual(os.listdir(self.d), ["bin"])
+        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS + ("bin",)))
         rc, out, _ = self.emir("--print", "--steps", "gds")
         self.assertEqual(rc, 1)
         self.assertIn("problem: cell is empty", out)
@@ -57,7 +57,7 @@ class Cli(WorkDir):
         for args in (["--print", "--extract"], ["--extract", "--steps", "drc"], ["--extract", "--steps", ""],
                      ["--print", "--force"], ["--write-cfg", "--steps", "cdl"], ["none.json", "--print"], ["--nope"]):
             self.assertEqual(self.emir(*args)[0], 2, args)
-        self.assertEqual(os.listdir(self.d), [])
+        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS))
 
     def test_corrupt_setup(self):
         self.write("emirtool.json", b"{")
@@ -197,9 +197,9 @@ class FlowCli(FlowDir):
         return p.returncode, p.stdout.splitlines(), p.stderr
 
     def test_whole_flow(self):
-        rc, out, _ = self.emir("--prep", "--steps", "config,cdl,gds,lpe,subckt,sig,vec")
-        self.assertEqual((rc, out[-1]), (0, "PREP PASS: 7 of 7 steps ok"))
-        self.assertEqual(sum(x.startswith("PASS ") for x in out), 26)
+        rc, out, _ = self.emir("--prep", "--steps", "cdl,gds,lpe,subckt,sig,vec")
+        self.assertEqual((rc, out[-1]), (0, "PREP PASS: 6 of 6 steps ok"))
+        self.assertEqual(sum(x.startswith("PASS ") for x in out), 22)
         rc, out, _ = self.emir("--run", "--mode", "initial")
         self.assertEqual((rc, out[-1]), (0, "RUN PASS: 3 of 3 checks ok"))
         self.s.run.windows = [["9n", "10n"]]
@@ -220,7 +220,7 @@ class FlowCli(FlowDir):
         self.assertEqual(rc, 1)
         self.assertTrue(any("mycell.cdl does not exist" in x for x in out))
         self.extracted()
-        before += ["CDLOUT", "I0.subckt", "mycell.pwr.spf", "mycell.vec"]
+        before += ["I0.subckt", "mycell.pwr.spf", "mycell.vec"]
         self.write("mycell_emir.sp", b"mine")
         self.s.run.windows = [["9n", "10n"]]
         self.s.save()

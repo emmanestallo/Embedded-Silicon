@@ -2,9 +2,10 @@
 setup.py -- the setup data model and its JSON file (no Qt).
 
 One JSON file, by default `emirtool.json` in the current directory. The top-level key `extraction` holds the design,
-the folders and the CDL, GDS and LPE steps; `config`, `subckt`, `sig` and `vec` the other preprocessing steps; `run`
-the XA run. A missing section or key gets its default. Keys this version does not know, at the top level and inside a
-section, are kept and written back. Saving is atomic (temporary file + rename).
+the folders and the CDL, GDS and LPE steps; `subckt`, `sig` and `vec` the other preprocessing steps; `run` the XA run.
+A missing section or key gets its default. Keys this version does not know, at the top level and inside a section, are
+kept and written back. The section of a removed step (REMOVED_STEP) is dropped, with a line in Setup.notes when the step
+was selected. Saving is atomic (temporary file + rename).
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
 lies under its directory. extraction.verif_dir (the extraction commands) and run.rundir (the EMIR folder) are kept as
@@ -22,12 +23,14 @@ from . import vcd2vec as V
 from . import xa as XA
 from . import xcalibre as X
 
-__all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "Extraction", "Config", "Subckt", "Sig", "Vec", "Run",
-           "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
+__all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "REMOVED_STEP", "REMOVED_TEXT", "Extraction", "Subckt", "Sig",
+           "Vec", "Run", "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
 
 SCHEMA_VERSION = 2
 SETUP_NAME = "emirtool.json"
 OLD_SPF_KEY = "lpe_output"                                    # name of extraction.spf_file in version 0.1.0
+REMOVED_STEP = "config"                                       # step and section of the versions 0.2.0 to 0.3.4
+REMOVED_TEXT = "the step %s was removed in version 0.4.0: the verification folder is expected to exist" % REMOVED_STEP
 _tmp_ids = itertools.count(1)
 
 
@@ -36,19 +39,21 @@ class SetupError(Exception):
 
 
 # ======================================================================== helpers
-def atomic_write_text(path, text):
+def atomic_write_text(path, text, make_dir=True):
     """Write text (UTF-8, LF) to path: see atomic_write_bytes."""
-    return atomic_write_bytes(path, text.encode("utf-8"))
+    return atomic_write_bytes(path, text.encode("utf-8"), make_dir)
 
 
-def atomic_write_bytes(path, data):
-    """Write data to path via a temporary file in the same directory and an atomic rename.
+def atomic_write_bytes(path, data, make_dir=True):
+    """Write data to path via a temporary file in the same directory and an atomic rename. A missing directory is made,
+    unless make_dir is off: then it is an OSError.
 
     An existing file keeps its permission bits; a new one gets the usual ones (umask), so that a file
     written for a flow stays readable for the group as a hand-made one is."""
     path = os.path.abspath(str(path))
     d = os.path.dirname(path)
-    os.makedirs(d, exist_ok=True)
+    if make_dir:
+        os.makedirs(d, exist_ok=True)
     tmp = os.path.join(d, ".%s.%d.%d.tmp" % (os.path.basename(path), os.getpid(), next(_tmp_ids)))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
@@ -186,16 +191,6 @@ def _parameter(name):
 
 
 @dataclass
-class Config:
-    """Technology config, once per workspace."""
-    selected: bool = False
-    tech: str = _default(X.CONFIG_SWITCHES, "tech")
-    cdslib: str = _default(X.CONFIG_SWITCHES, "cdslib")
-    config_output: str = ""                               # file the step writes, if the engineer names one
-    extra_args: str = ""
-
-
-@dataclass
 class Subckt:
     """Instance file: the cell at the top level of the simulation."""
     selected: bool = False
@@ -262,7 +257,7 @@ class Run:
     expect_emir: str = "*.rasim*"
 
 
-SECTIONS = OrderedDict((("config", Config), ("subckt", Subckt), ("sig", Sig), ("vec", Vec), ("run", Run)))
+SECTIONS = OrderedDict((("subckt", Subckt), ("sig", Sig), ("vec", Vec), ("run", Run)))
 
 
 def _section_to_json(obj):
@@ -298,13 +293,13 @@ def _section_from_json(name, d):
 class Setup:
     extraction: Extraction = field(default_factory=Extraction)
     path: str = ""                                                # the setup file; '' = not saved yet
-    config: Config = field(default_factory=Config)
     subckt: Subckt = field(default_factory=Subckt)
     sig: Sig = field(default_factory=Sig)
     vec: Vec = field(default_factory=Vec)
     run: Run = field(default_factory=Run)
     extra: dict = field(default_factory=OrderedDict)              # unknown top-level keys, written back
     section_extra: dict = field(default_factory=OrderedDict)      # section -> its unknown keys, written back
+    notes: list = field(default_factory=list)                     # lines for the user from load(); not saved
 
     @classmethod
     def new(cls, path=None):
@@ -338,8 +333,6 @@ class Setup:
         files are used as before: both folders become the work directory unless the file says otherwise."""
         if (d.get("extraction") or {}).get("verif_dir") is None:
             self.extraction.verif_dir = "."
-        if (d.get("config") or {}).get("config_output") is None:
-            self.config.config_output = ".config"
         work = self.extraction.workdir
         run = os.path.normpath(os.path.join(base, os.path.expanduser(self.run.rundir))) if self.run.rundir else work
         self.run.rundir = _rel(run, work)
@@ -368,6 +361,10 @@ class Setup:
         if not path:
             raise SetupError("no setup file name given")
         path = os.path.abspath(str(path))
+        from .extract import no_new_folder                        # here: extract imports this module
+        why = no_new_folder(self.extraction, os.path.dirname(path))
+        if why:
+            raise SetupError("cannot write setup %s: %s" % (path, why))
         try:
             atomic_write_text(path, self.dumps(os.path.dirname(path)))
         except OSError as e:
@@ -391,12 +388,15 @@ class Setup:
             ver = d.get("version", 1)
             if isinstance(ver, bool) or not isinstance(ver, int) or not 1 <= ver <= SCHEMA_VERSION:
                 raise SetupError("version %r is not supported (this tool reads up to %d)" % (ver, SCHEMA_VERSION))
+            removed = d.pop(REMOVED_STEP, None)
             base = os.path.dirname(path)
             s = cls(Extraction.from_json(d.get("extraction"), base), path)
             for name in SECTIONS:
                 setattr(s, name, _section_from_json(name, d.get(name)))
         except SetupError as e:
             raise SetupError("setup %s: %s" % (path, e))
+        if isinstance(removed, dict) and removed.get("selected") is True:
+            s.notes.append("setup %s: %s" % (path, REMOVED_TEXT))
         if ver == 1:
             s._upgrade(d, base)
         s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction") + tuple(SECTIONS))

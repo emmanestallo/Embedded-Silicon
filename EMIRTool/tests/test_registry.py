@@ -41,7 +41,7 @@ class Registry(unittest.TestCase):
 
     def test_everything_is_unchecked_and_listed(self):
         report = X.unchecked_report()
-        known = X.CONFIG_SWITCHES + X.SWITCHES + X.CFG_KEYS
+        known = X.SWITCHES + X.CFG_KEYS
         for e in known:
             self.assertFalse(e.verified)
             self.assertEqual(e.source, "engineer's flow description, 2026-12-22")
@@ -52,7 +52,7 @@ class Registry(unittest.TestCase):
         """The tables of the README name every switch with its field label and default, and every key."""
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             rows = [line for line in fh if line.startswith("|")]
-        for s in X.CONFIG_SWITCHES + X.SWITCHES + V.SWITCHES:
+        for s in X.SWITCHES + V.SWITCHES:
             if s.field and s.role != "input":
                 head = "| %s | `%s` | " % (s.label, s.name)
                 default = "| %s | " % ("`%s`" % s.default if s.default else "empty")
@@ -66,7 +66,7 @@ class Registry(unittest.TestCase):
 
     def test_flow_registries(self):
         """The fields of every switch and directive exist in their section; verified entries cite a page."""
-        for s in X.CONFIG_SWITCHES + V.SWITCHES:
+        for s in V.SWITCHES:
             if s.field:
                 self.assertIn(s.field, [f.name for f in fields(SECTIONS[s.section])], s)
         self.assertEqual([d.field for d in V.parameters()],
@@ -110,8 +110,23 @@ class Registry(unittest.TestCase):
             self.assertEqual([x for x in fh.read().splitlines() if x and not x.startswith("#")], [
                 "PyQt5==5.15.11", "PyQt5-Qt5==5.15.19"])
 
+    def test_removed_step_is_not_named(self):
+        """The technology config was removed in 0.4.0. Two places may name it: the loader, which drops the old section,
+        and the problem text that says what makes the verification folder."""
+        found = []
+        for d, _, names in os.walk(os.path.join(ROOT, "emirtool")):
+            for path in (os.path.join(d, n) for n in names if n.endswith(".py")):
+                with open(path, encoding="utf-8") as fh:
+                    found += [(os.path.basename(path), line.strip()) for line in fh if re.search(
+                        r"CONFIG_SWITCHES|CONFIG_STEP|cdslib|cds\.lib|config_output|(?<![\w-])-(config|tech)\b|"
+                        r"""\.config\b|[Tt]echnology config|["']config["']""", line)]
+        self.assertEqual([name for name, _ in sorted(found)], ["setup.py", "xcalibre.py"], found)
+        self.assertEqual([line for _, line in sorted(found)][0].split("  ")[0], 'REMOVED_STEP = "config"')
+        self.assertIn("`xcalibre -config` makes it and is run outside EMIRTool", X.NO_VERIF)
+        self.assertEqual([t for t in X.unchecked_report() if "echnology" in t or "-config" in t], [])
+
     def test_names_are_spelled_only_in_the_registry(self):
-        exact = set(e.name for e in X.CONFIG_SWITCHES + X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES
+        exact = set(e.name for e in X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES
                     + tuple(V.parameters()))
         inside = set(t for e in XA.COMMANDS + XA.RA_OPTIONS for t in (e.command, e.option)) | {
             XA.RATCL_WINDOWS.name, XA.SSL2_VARIABLE, "xa_cmd=", "simulator lang"}

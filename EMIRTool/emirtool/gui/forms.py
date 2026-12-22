@@ -31,18 +31,13 @@ _WINDOWS = "`%s`" % XA.RATCL_WINDOWS.name
 
 # field -> (label, tooltip, placeholder); the fields that belong to no switch
 OWN = {
-    "workdir": ("Work area", "Directory of the user: holds cds.lib, the verification folder and the EMIR folder. The "
-                "step %s starts here." % P.TITLES[X.CONFIG_STEP], ""),
-    "verif_dir": ("Verification folder", "Folder the step %s makes; relative to the work area. The steps %s, %s and %s "
-                  "start here and their files are seen from here." % tuple(
-                      P.TITLES[s] for s in (X.CONFIG_STEP,) + X.STEPS), ""),
-    "xcalibre": ("xcalibre command", _COMMAND + " One setting for the four steps that use it.", ""),
+    "workdir": ("Work area", "Directory of the user: holds the verification folder and the EMIR folder.", ""),
+    "verif_dir": ("Verification folder", "Must exist with the folders in it: EMIRTool makes none of them. Relative to "
+                  "the work area. The steps %s, %s and %s start here and their files are seen from here." % tuple(
+                      P.TITLES[s] for s in X.STEPS), ""),
+    "xcalibre": ("xcalibre command", _COMMAND + " One setting for the three steps that use it.", ""),
     "spf_file": (E.SPF_LABEL, "Path or pattern (* and ?) of the power SPF file this step writes. " + _NAMES +
                  " Without it the step ends 'unverified'.", "path or pattern of the file this step writes"),
-    "config.config_output": ("Technology config file", "File this step writes. " + _NAMES + " Its name is not "
-                             "known; empty: only the exit code and the verification folder are checked.",
-                             "optional: file this step writes"),
-    "config.extra_args": ("Extra arguments", _EXTRA, ""),
     "subckt.instance": ("Instance name", "Name of the cell instance at the top level; starts with X.", ""),
     "subckt.subckt_file": ("Instance file", "File this step writes; the deck includes it. " + _EMIR_NAMES, ""),
     "sig.get_pins": ("SKILL file", "SKILL script that lists the pins of the cell, as Virtuoso finds it.", ""),
@@ -95,7 +90,7 @@ _OPTIONS = {"workdir": "--workarea", "verif_dir": "--verif-dir", "lib": "--lib",
 def _registry(key):
     """Switches and directives whose value is the field."""
     section, _, name = key.rpartition(".")
-    return ([s for s in X.CONFIG_SWITCHES + X.SWITCHES + V.SWITCHES if s.field == name
+    return ([s for s in X.SWITCHES + V.SWITCHES if s.field == name
              and s.section == (section or "extraction")]
             + [d for d in V.parameters() if section == "sig" and d.field == name])
 
@@ -111,8 +106,7 @@ def texts(key):
         lines = ["%s%s: %s" % (e.name, " (%s)" % P.TITLES[e.step] if hasattr(e, "step") else "", e.note)
                  for e in entries]
         if getattr(entries[0], "kind", "") == "file":
-            lines.append(_NAMES if entries[0].section == "extraction" else _EMIR_NAMES if entries[0].section != "config"
-                         else "{cell} and {lib} are replaced.")
+            lines.append(_NAMES if entries[0].section == "extraction" else _EMIR_NAMES)
         if not getattr(entries[0], "required", True):
             lines.append("Empty: the switch is left out.")
         lines.append("Source: %s; %s." % (entries[0].source, "checked" if entries[0].verified else "unchecked"))

@@ -88,6 +88,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 w._theme_changed()
         self._theme_cb = theme.on_change(on_theme)
         self.refresh()
+        self.log(*("note: " + line for line in setup.notes))
         self.message("Setup: %s" % setup.path if os.path.exists(setup.path) else
                      "New setup: %s is written with the first edit" % setup.path)
 
@@ -406,7 +407,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _prep_jobs(self, force):
         """Config file, setup file, jobs and rows of the checked steps."""
         if "lpe" in P.selected_steps(self.setup):
-            self.log("config file: %s" % P.write_cfg(self.setup, force=force))
+            self.log("config file: %s" % E.write_cfg(self.setup.extraction, force))
         if not self._saved():
             return []
         jobs = P.build_run(self.setup, setup_path=self.setup.path, force=force)

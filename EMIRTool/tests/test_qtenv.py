@@ -276,11 +276,11 @@ class Tools(FlowDir):
         return p.returncode, p.stdout, events
 
     def assert_tools(self, xa_libs=None):
-        """All six starts of the stubs saw the environment of the shell."""
+        """All five starts of the stubs saw the environment of the shell."""
         tools = [r["env"] for r in self.trace() + self.lines("vec.jsonl")]
         xa = [r["env"] for r in self.lines("xa.jsonl")]
-        self.assertEqual((len(tools), len(xa)), (5, 1))
-        self.assertEqual([e.get(LIBS) for e in tools + xa], [self.libs] * 5 + [xa_libs or self.libs])
+        self.assertEqual((len(tools), len(xa)), (4, 1))
+        self.assertEqual([e.get(LIBS) for e in tools + xa], [self.libs] * 4 + [xa_libs or self.libs])
         for env in tools + xa:
             self.assertEqual(env.get(PLUGINS), "/elsewhere")
             self.assertNotIn(qtenv.SAVED, env)
@@ -303,7 +303,7 @@ class Tools(FlowDir):
         self.assertEqual(events["window"][0]["log"].splitlines(),
                          ["environment of this window: PyQt5's own Qt directory is first in LD_LIBRARY_PATH. "
                           "The tools get the original environment."])
-        self.assertIn("PREP PASS: 7 of 7 steps ok", events["end"][0]["log"])
+        self.assertIn("PREP PASS: 6 of 6 steps ok", events["end"][0]["log"])
         self.assertIn("RUN PASS", events["end"][0]["log"])
         self.assert_tools("/mine:" + self.libs)
 

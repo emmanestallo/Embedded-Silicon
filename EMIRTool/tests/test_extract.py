@@ -2,7 +2,7 @@
 import os
 import unittest
 
-from common import FAKE_CMD, GOLDEN, WorkDir
+from common import FAKE_CMD, GOLDEN, OUT_FOLDERS, WorkDir
 
 from emirtool import extract as E
 from emirtool.setup import Extraction
@@ -202,7 +202,7 @@ class Validation(WorkDir):
 
     def test_other_warnings(self):
         self.warned("cdl_file", "white space", cdl_file="a b.cdl")
-        self.warned("gds_file", "not expanded", gds_file="$OUT/x.gds")
+        self.warned("gds_file", "not expanded", gds_file="$OUT.gds")
         self.warned("xcalibre", "not expanded", xcalibre=FAKE_CMD + " ~/x")
         self.warned("spf_file", "Power SPF file (spf_file, --spf PATTERN) is not set", spf_file="")
 
@@ -248,7 +248,7 @@ class CfgOwnership(WorkDir):
         self.ex.cfg, self.ex.workdir = [["A", "1"]], self.path("gone")
         with self.assertRaises(E.ExtractError):
             E.write_cfg(self.ex)
-        self.assertEqual(os.listdir(self.d), [])
+        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS))
 
 
 if __name__ == "__main__":

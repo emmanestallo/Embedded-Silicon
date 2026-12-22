@@ -210,7 +210,7 @@ class Chain(RunBase):
         for s in ("gds", "lpe"):
             self.assertIn("step cdl ended failed", res[s].first_error)
         self.assertEqual([c["step"] for c in self.trace()], ["cdl"])
-        self.assertFalse(os.path.exists(self.path("STREAMOUT")))
+        self.assertFalse(os.path.exists(self.path("STREAMOUT", "mycell.gds")))
 
     def test_deselected_steps(self):
         self.run_steps(["cdl"])

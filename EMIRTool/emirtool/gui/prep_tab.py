@@ -1,5 +1,5 @@
 """
-prep_tab.py -- the Preprocessing tab: the seven steps on the left (check box = runs, state of the last run), the form
+prep_tab.py -- the Preprocessing tab: the six steps on the left (check box = runs, state of the last run), the form
 of the selected step on the right. Every form ends with what the step gives: the command, or the text of the file.
 
 Commands, file texts, file states and pin comparisons come from prep.py; the fields are bound by forms.Binder.
@@ -21,7 +21,6 @@ Qt = QtCore.Qt
 __all__ = ["PrepTab", "ScopeDialog", "ABOUT", "step_of"]
 
 ABOUT = {
-    "config": "Writes the technology config of the workspace, once per workspace. Needs the tech node and cds.lib.",
     "cdl": "Exports the netlist of the schematic. Needs the library and the cell.",
     "gds": "Exports the layout. Needs the library and the cell.",
     "lpe": "Extracts the parasitics into the power SPF file. Needs the CDL file and the GDS file.",
@@ -180,16 +179,6 @@ class PrepTab(QtWidgets.QWidget):
         form.wide(prev, stretch)
         if not stretch:
             form.end()
-
-    def _config(self, form):
-        form.long("xcalibre")
-        form.long("config.tech")
-        form.note("The valid names are listed by: %s -help" % " ".join(
-            (X.DEFAULT_COMMAND, X.CONFIG_SWITCHES[0].name)))
-        form.long("config.cdslib", "Library definitions (cds.lib)", state=True)
-        form.long("config.config_output", state=True)
-        form.long("config.extra_args")
-        self._give(form, "config", 3, "Command")
 
     def _cdl(self, form):
         form.long("xcalibre")
@@ -358,8 +347,8 @@ class PrepTab(QtWidgets.QWidget):
             return
         if step_of(field):
             self.select(step_of(field))
-        elif field == "xcalibre" and self.step() not in (X.CONFIG_STEP,) + X.STEPS:
-            self.select(next(s for s in P.selected_steps(self.setup) + ["cdl"] if s in (X.CONFIG_STEP,) + X.STEPS))
+        elif field == "xcalibre" and self.step() not in X.STEPS:
+            self.select(next(s for s in P.selected_steps(self.setup) + ["cdl"] if s in X.STEPS))
         if field == "cfg" or field.startswith("cfg:"):
             self.cfg.select(int(field.split(":")[1]) if ":" in field else 0)
             self.cfg.table.setFocus()

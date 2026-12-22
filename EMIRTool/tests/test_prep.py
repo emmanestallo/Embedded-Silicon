@@ -1,4 +1,4 @@
-"""The preprocessing chain: instance file, signal file, VCD scopes, vector file, technology config."""
+"""The preprocessing chain: instance file, signal file, VCD scopes, vector file."""
 import gzip
 import io
 import json
@@ -12,7 +12,7 @@ from emirtool import extract as E
 from emirtool import prep as P
 from emirtool import runner as R
 
-ALL = ["config", "cdl", "gds", "lpe", "subckt", "sig", "vec"]
+ALL = ["cdl", "gds", "lpe", "subckt", "sig", "vec"]
 
 
 class Readers(WorkDir):
@@ -148,19 +148,17 @@ class Chain(FlowDir):
         self.assertIn(text, out)
 
     def test_all_steps(self):
-        self.assertEqual(self.go(ALL), "PREP PASS: 7 of 7 steps ok")
-        self.assertEqual([c.name for r in self.results for c in r.checks if c.name[:3] in ("con", "sub", "sig", "vec")],
-                         ["config.exit", "config.folder", "config.file", "config.fresh", "subckt.cdl", "subckt.spf",
-                          "subckt.pins", "subckt.file", "sig.raw", "sig.pins", "sig.file", "vec.exit", "vec.file",
-                          "vec.fresh"])
-        self.assertEqual(self.trace()[0]["argv"], ["-config", "-tech", "mynode", "-cdslib", "cds.lib"])
+        self.assertEqual(self.go(ALL), "PREP PASS: 6 of 6 steps ok")
+        self.assertEqual([c.name for r in self.results for c in r.checks if c.name[:3] in ("sub", "sig", "vec")],
+                         ["subckt.cdl", "subckt.spf", "subckt.pins", "subckt.file", "sig.raw", "sig.pins", "sig.file",
+                          "vec.exit", "vec.file", "vec.fresh"])
         self.assertEqual(self.read("I0.subckt"), b"XI0 A B VDD VSS mycell\n")
         call = self.lines("vec.jsonl")[0]
         self.assertEqual(call["argv"], ["-nvcd", "mycell.vcd", "-nsig", "mycell.sig", "-nvec", "mycell.vec"])
         self.assertTrue(call["sig"].endswith("#scope tb.dut.u1\n\n#in A\n#out B[[3:0]]\n"))
-        self.assertEqual(self.go(ALL), "PREP PASS: 7 of 7 steps ok")      # its own files are replaced
+        self.assertEqual(self.go(ALL), "PREP PASS: 6 of 6 steps ok")      # its own files are replaced
         d = json.loads(self.read("emirtool_runs/prep/mycell/run.json"))
-        self.assertEqual([s["status"] for s in d["steps"]], ["ok"] * 7)
+        self.assertEqual([s["status"] for s in d["steps"]], ["ok"] * 6)
 
     def test_default_selection(self):
         self.assertEqual(P.selected_steps(self.s), ["cdl", "gds", "lpe"])
@@ -193,19 +191,6 @@ class Chain(FlowDir):
         self.assertEqual(self.results[-1].status, "skipped")
 
     def test_external_step_failures(self):
-        for do, check in (("exit-config=2", "config.exit"), ("no-output-config", "config.file"),
-                          ("empty-config", "config.file")):
-            os.environ["FAKE_XCALIBRE"] = do
-            if os.path.exists(self.path(".config")):
-                os.unlink(self.path(".config"))
-            self.failed("config", check, "", ["config"])
-        self.write(".config", b"old")
-        os.environ["FAKE_XCALIBRE"] = "stale-config"
-        self.failed("config", "config.fresh", "unchanged", ["config"])
-        os.environ["FAKE_XCALIBRE"] = ""
-        self.s.config.config_output = ""
-        self.assertEqual(self.go(["config"]), "PREP PASS: 1 of 1 steps ok")
-        self.assertEqual([c.name for c in self.results[0].checks], ["config.exit", "config.folder"])
         for do, check in (("exit=1", "vec.exit"), ("no-output", "vec.file"), ("empty", "vec.file")):
             os.environ["FAKE_VCD2VEC"] = do
             if os.path.exists(self.path("mycell.vec")):
@@ -279,15 +264,6 @@ class Rules(FlowDir):
     def test_good(self):
         self.assertEqual(P.validate(self.s, ALL)[0], [])
         self.assertEqual([w.field for w in P.validate(self.s, ALL)[1]], ["workdir"])            # blank in the path
-
-    def test_config(self):
-        self.check(0, ["config"], "config.tech", "empty", config__tech="")
-        self.check(0, ["config"], "config.tech", "white space", config__tech="a b")
-        self.check(0, ["config"], "config.cdslib", "does not exist", config__cdslib="../none.lib")
-        self.check(0, ["config"], "config.config_output", "same file", config__config_output="cds.lib")
-        self.check(0, ["config"], "xcalibre", "not found on PATH", extraction__xcalibre="no-such-tool")
-        self.check(0, ["config"], "config.extra_args", "quotes", config__extra_args="'")
-        self.assertEqual([i.field for i in P.validate(self.s, ["config"])[1]], ["workdir"])
 
     def test_subckt(self):
         self.check(0, ["subckt"], "cdl_file", "does not exist and step cdl is not selected")

@@ -239,22 +239,22 @@ class Form(GuiBase):
             visible = [s for s in P.STEPS if w.prep.pages[s].isVisible()]
             self.assertEqual((w.prep.step(), visible), (step, [step]))
             self.assertTrue(w.prep.previews[step].isVisible())
-        self.assertEqual(P.selected_steps(w.setup), ["config", "subckt", "sig", "vec"])
+        self.assertEqual(P.selected_steps(w.setup), ["subckt", "sig", "vec"])
         self.assertEqual(P.selected_steps(Setup.load(self.setup_path)) if w.save() else [],
-                         ["config", "subckt", "sig", "vec"])
+                         ["subckt", "sig", "vec"])
 
     def test_every_field_has_a_widget_and_writes_its_setting(self):
         w = self.ready()
         d = json.loads(w.setup.dumps(self.d))
         hidden = {"extraction.steps", "extraction.extra_args", "extraction.cfg", "extraction.cfg_written_sha256"}
         want = set()
-        for section in ("extraction", "config", "subckt", "sig", "vec", "run"):
+        for section in ("extraction", "subckt", "sig", "vec", "run"):
             for name in d[section]:
                 if name != "selected" and "%s.%s" % (section, name) not in hidden:
                     want.add(name if section == "extraction" else "%s.%s" % (section, name))
         want |= set("extra_args:" + s for s in X.STEPS)
         self.assertEqual(set(w.binder.widgets), want)
-        self.assertEqual([len(w.binder.widgets["xcalibre"])], [4])
+        self.assertEqual([len(w.binder.widgets["xcalibre"])], [3])
         w.jump("run.temp")
         self.field("run.use_vec").click()
         self.assertTrue(w.setup.run.use_vec)
@@ -281,7 +281,7 @@ class Form(GuiBase):
     def test_texts_come_from_the_registries(self):
         w = self.open()
         entries = [(s, s.field if s.section == "extraction" else "%s.%s" % (s.section, s.field))
-                   for s in X.CONFIG_SWITCHES + X.SWITCHES + V.SWITCHES if s.field]
+                   for s in X.SWITCHES + V.SWITCHES if s.field]
         entries += [(d, "sig." + d.field) for d in V.parameters()]
         for s, key in entries:
             tip = w.binder.widgets[key][0].toolTip()
@@ -291,11 +291,11 @@ class Form(GuiBase):
             self.assertIn("Setting: " + key, widgets[0].toolTip())
         self.assertEqual(sorted(w.prep.inputs), ["cdl_file", "gds_file"])
 
-    def test_one_command_field_in_four_forms(self):
+    def test_one_command_field_in_three_forms(self):
         w = self.ready()
-        w.prep.select("config")
+        w.prep.select("cdl")
         self.type("xcalibre", "wrapper -x")
-        self.assertEqual([e.text() for e in w.binder.widgets["xcalibre"]], ["wrapper -x"] * 4)
+        self.assertEqual([e.text() for e in w.binder.widgets["xcalibre"]], ["wrapper -x"] * 3)
         self.assertTrue(self.preview("gds").text().startswith("wrapper -x -gds"))
 
     def test_previews_equal_the_backend(self):
@@ -418,6 +418,7 @@ class Form(GuiBase):
         self.assertGreaterEqual(t.viewport().height(), len(P.STEPS) * t.rowHeight(0))   # all steps without scrolling
 
     def test_config_text_button(self):
+        os.mkdir(self.path("sub"))
         w = self.ready(cfg_file="sub/{cell}.cfg")
         self.assertEqual(self.cfg_text(), E.cfg_text(w.setup.extraction))
         self.assertIn(self.path("sub/mycell.cfg"), self.notes[-1])
@@ -468,8 +469,7 @@ class Form(GuiBase):
 
     def test_design_block(self):
         """The three folder fields write their settings; states and previews follow."""
-        self.s.config.config_output = ""
-        w = self.flow("config", "cdl")
+        w = self.flow("cdl")
         states = w.folder_states
         self.assertEqual([k for k in states], ["workdir", "verif_dir", "run.rundir"])
         self.assertEqual([s.full_text() for s in states.values()], ["exists"] * 3)
@@ -478,19 +478,20 @@ class Form(GuiBase):
         ex, run = w.setup.extraction, w.setup.run
         self.assertEqual((ex.workdir, ex.verif_dir, run.rundir), (self.d, "verification", "emir_mycell"))
         self.assertEqual([s.full_text() for s in states.values()], [
-            "exists", "not there: Technology config makes it", "not there: made with its first file"])
+            "exists", "does not exist", "not there: made with its first file"])
         self.assertIn(self.path("emir_mycell"), states["run.rundir"].toolTip())
-        self.assertEqual(w.problems, [])                      # the step config is checked
-        self.check_step("config", False)
         self.assertEqual([p.field for p in w.problems], ["verif_dir"])
+        self.assertIn("`xcalibre -config` makes it and is run outside EMIRTool", w.problems[0].text)
         self.assertTrue(self.field("verif_dir").property("error"))
-        self.check_step("config", True)
+        os.makedirs(self.path("verification", "CDLOUT"))
+        w.refresh()
+        self.assertEqual(w.problems, [])
         w.prep.select("cdl")
         self.assertEqual(w.prep.forms["cdl"].states["cdl_file"].path.full_text(),
                          self.path("verification", "CDLOUT", "mycell.cdl"))
         self.run_to_end()
         self.assertEqual(states["verif_dir"].full_text(), "exists")
-        self.assertEqual([c["cwd"] for c in self.trace()], [self.d, self.path("verification")])
+        self.assertEqual([c["cwd"] for c in self.trace()], [self.path("verification")])
         w.tabs.setCurrentIndex(1)
         self.assertIn(".include ../verification/CDLOUT/mycell.cdl\n.include I0.subckt", w.run_tab.deck.text())
         self.assertEqual([p.field for p in w.problems][0], "run.rundir")
@@ -512,7 +513,7 @@ class Form(GuiBase):
         before = self.read("emirtool.json")
         w = self.open(cell="from_cli")
         self.assertEqual((self.field("corner").text(), self.field("cell").text()), ("slow", "from_cli"))
-        self.assertEqual(w.prep.table.item(1, 0).checkState(), QtCore.Qt.CheckState.Unchecked)
+        self.assertEqual(w.prep.table.item(0, 0).checkState(), QtCore.Qt.CheckState.Unchecked)
         self.assertEqual(self.pairs(), [["NUM_CORES", "4"], ["SHORT_PINS", "YES"]])
         self.assertEqual(w.path_label.full_text(), self.setup_path)
         time.sleep(0.6)
@@ -520,6 +521,22 @@ class Form(GuiBase):
         self.assertEqual(self.read("emirtool.json"), before)
         self.type("temp", "25")
         self.assertEqual(self.saved()["cell"], "from_cli")                # saved with the next edit
+
+    def test_removed_step_is_noted_once(self):
+        """A setup file of 0.2.0 to 0.3.4 with the step config checked: one line in the log, the section is dropped."""
+        self.ready()
+        d = json.loads(self.read("emirtool.json")) if os.path.exists(self.setup_path) else {
+            "version": 2, "extraction": {"workdir": "."}}
+        d["config"] = {"selected": True, "tech": "mynode"}
+        self.write("emirtool.json", json.dumps(d).encode())
+        w = self.open()
+        self.type("temp", "25")
+        w.refresh()
+        self.assertEqual([x for x in w.panel.log.lines() if "removed" in x], [
+            "note: setup %s: the step config was removed in version 0.4.0: the verification folder is expected to exist"
+            % self.setup_path])
+        self.saved()
+        self.assertNotIn("config", json.loads(self.read("emirtool.json")))
 
     def test_corrupt_setup(self):
         from emirtool.gui.app import main
@@ -626,7 +643,7 @@ class Form(GuiBase):
         QtTest.QTest.keyClick(edit, QtCore.Qt.Key.Key_Delete)
         self.assertEqual(w.problems, [])                                  # not while typing
         spin(lambda: [p.field for p in w.problems] == ["cell"], 5)        # but soon after
-        w.prep.select("config")
+        w.prep.select("gds")
         QtTest.QTest.keyClicks(edit, "mycell")
         self.settle()
         w.prep.select("cdl")
@@ -828,7 +845,7 @@ class Runs(GuiBase):
         self.assertEqual(Setup.load(self.setup_path).extraction, w.setup.extraction)
         w.prep.select("lpe")
         self.assertIn("exists, modified", w.prep.inputs["cdl_file"].state.text())
-        self.assertEqual([w.prep.status.get(s) for s in P.STEPS[:5]], [None, "ok", "ok", "ok", None])
+        self.assertEqual([w.prep.status.get(s) for s in P.STEPS[:4]], ["ok", "ok", "ok", None])
         self.assertEqual(w.prep.table.item(1, 1).text(), "ok")
         table = w.panel.tables["prep"]
         table.itemDoubleClicked.emit(table.item(1, 0))

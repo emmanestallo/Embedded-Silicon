@@ -31,7 +31,7 @@ class SetupFile(WorkDir):
         ex = Setup.new(self.path("emirtool.json")).extraction
         self.assertEqual(ex.workdir, self.d)
         new = Setup.new(self.path("emirtool.json"))
-        self.assertEqual((ex.verif_dir, new.run.rundir, new.config.config_output), ("verification", "", ""))
+        self.assertEqual((ex.verif_dir, new.run.rundir), ("verification", ""))
         self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file), ("xcalibre", "", "", "{cell}.pwr.spf"))
         self.assertEqual((ex.cdl_file, ex.gds_file, ex.cfg_file),
                          ("./CDLOUT/{cell}.cdl", "./STREAMOUT/{cell}.gds", "emir.cfg"))
@@ -71,9 +71,9 @@ class SetupFile(WorkDir):
             "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn -cfg emir.cfg"])
         self.assertEqual((s.extraction.spf_file, s.extraction.cfg), ("spf/{cell}*.spf", [["NUM_CORES", "8"]]))
         new = Setup.new(self.path("x.json"))
-        self.assertEqual((s.extraction.verif_dir, s.run.rundir, s.config.config_output), (".", ".", ".config"))
-        new.run.rundir, new.config.config_output = ".", ".config"
-        self.assertEqual((s.config, s.subckt, s.sig, s.vec, s.run), (new.config, new.subckt, new.sig, new.vec, new.run))
+        self.assertEqual((s.extraction.verif_dir, s.run.rundir), (".", "."))
+        new.run.rundir = "."
+        self.assertEqual((s.subckt, s.sig, s.vec, s.run), (new.subckt, new.sig, new.vec, new.run))
         s.save()
         d = json.loads(self.read("emirtool.json"))["extraction"]
         self.assertNotIn("lpe_output", d)
@@ -85,7 +85,7 @@ class SetupFile(WorkDir):
 
     def test_sections(self):
         s = Setup(self.ex, self.path("emirtool.json"))
-        s.config.selected, s.sig.scope, s.subckt.instance = True, "tb.u1", "XTOP"
+        s.vec.selected, s.sig.scope, s.subckt.instance = True, "tb.u1", "XTOP"
         s.run.windows, s.run.supplies = [["1n", "2n"]], [["VDD", "0.9", True]]
         s.run.rundir, s.run.header = "sim", "a\nb"
         s.save()
@@ -95,13 +95,43 @@ class SetupFile(WorkDir):
         d["run"]["later"], d["sig"]["vih"] = 5, 0.9
         self.write("emirtool.json", json.dumps(d).encode())
         back = Setup.load(s.path)
-        self.assertEqual((back.sig.vih, back.config, back.subckt), ("0.9", s.config, s.subckt))
+        self.assertEqual((back.sig.vih, back.vec, back.subckt), ("0.9", s.vec, s.subckt))
         back.save()
         self.assertEqual(json.loads(self.read("emirtool.json"))["run"]["later"], 5)
         back.apply({"cell": "c9", "run.mode": "emir"})
         self.assertEqual((back.extraction.cell, back.run.mode), ("c9", "emir"))
         with self.assertRaises(SetupError):
             back.apply({"run.nope": "1"})
+
+    def test_section_of_the_removed_step(self):
+        """`config` of 0.2.0 to 0.3.4 is dropped, whatever it holds, and named once when the step was selected."""
+        path = self.path("emirtool.json")
+        for version in (1, 2):
+            for section, notes in (({"selected": True, "tech": "mynode", "cdslib": "../cds.lib", "later": 1}, 1),
+                                   ({"selected": False, "tech": "mynode"}, 0), ({}, 0), (None, 0), ("x", 0)):
+                self.write("emirtool.json", json.dumps({
+                    "version": version, "extraction": {"cell": "c1"}, "config": section, "note": "x",
+                    "subckt": {"selected": True}}).encode())
+                s = Setup.load(path)
+                self.assertEqual((s.extraction.cell, s.subckt.selected, s.extra), ("c1", True, {"note": "x"}))
+                self.assertEqual(s.notes, ["setup %s: the step config was removed in version 0.4.0: the verification "
+                                           "folder is expected to exist" % path] * notes)
+                s.save()
+                d = json.loads(self.read("emirtool.json"))
+                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (2, False, False, "x"))
+                self.assertEqual(Setup.load(path).notes, [])
+
+    def test_save_makes_no_folder_in_the_verification_folder(self):
+        s = Setup(Extraction(workdir=self.d))
+        with self.assertRaisesRegex(SetupError, "makes no folder in the verification folder"):
+            s.save(self.path("verification", "a", "x.json"))
+        self.assertFalse(os.path.exists(self.path("verification")))
+        os.mkdir(self.path("verification"))
+        s.save(self.path("verification", "x.json"))
+        s.save(self.path("other", "x.json"))
+        with self.assertRaises(OSError):
+            atomic_write_text(self.path("verification", "a", "x"), "x", make_dir=False)
+        self.assertEqual(os.listdir(self.path("verification")), ["x.json"])
 
     def test_work_directory(self):
         for wd, stored in ((self.d, "."), (self.path("a", "b c"), "a/b c"),

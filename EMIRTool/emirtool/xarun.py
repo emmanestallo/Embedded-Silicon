@@ -585,6 +585,9 @@ def validate(setup):
         _check_instance(setup, warnings)
 
     deck = _file(setup, "deck_file", problems, warnings, must_exist=False)
+    why = E.no_new_folder(setup.extraction, os.path.dirname(deck)) if deck else ""
+    if why:
+        problems.append(Issue("run.deck_file", "run.deck_file: " + why))
     cfg = _file(setup, "xa_cfg", problems, warnings)
     if cfg:
         _check_xa_cfg(setup, cfg, problems, warnings)
@@ -601,6 +604,8 @@ def validate(setup):
         core.check_path("run.output", run.output, dict(D.names(setup), run="run001"), problems, warnings)
         if run.output and output_dir(setup) == base:
             problems.append(Issue("run.output", "run.output is the EMIR folder itself"))
+        elif run.output and E.no_new_folder(setup.extraction, output_dir(setup)):
+            problems.append(Issue("run.output", "run.output: " + E.no_new_folder(setup.extraction, output_dir(setup))))
     except FlowError:
         pass                                                  # reported by check_path
     try:

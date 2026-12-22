@@ -5,10 +5,10 @@ lpe (no Qt). The chain with the other preprocessing steps is in prep.py.
 Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known); every switch and cfg key is unchecked
 and comes from the registry xcalibre.py. Nothing here starts a process.
 
-The three commands start in the verification folder and every path here is seen from it; the folder is made by the
-step config (prep.py).
+The three commands start in the verification folder and every path here is seen from it. That folder and the folders in
+it are made outside this tool and must exist: nothing here creates a folder (no_new_folder is the rule for the others).
 emir.cfg is written before a run that includes the LPE step: write_cfg(ex, force) raises CfgForeignError for a file
-the tool did not write; save the setup after it (ownership hash). prep.write_cfg covers a folder still to be made.
+the tool did not write; save the setup after it (ownership hash).
 A step is judged from the files it leaves, not from its exit code alone and never from console messages: before a
 step starts, the signature of its outputs is recorded (modification time, size, inode, change time); an output is
 fresh when the signature changed. No wall clock is involved (the folder may be on a file server with another
@@ -26,9 +26,9 @@ from .core import GZIP_MAGIC, Check, FlowError, ForeignFileError, Issue, command
 from .setup import atomic_write_text
 
 __all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "verif_dir", "area", "resolve",
-           "step_command",
-           "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg", "validate", "validate_cfg",
-           "cfg_state", "write_cfg", "run_dir", "spf_pattern", "spf_files", "spf_path", "Judge"]
+           "no_new_folder", "step_command", "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg",
+           "validate", "validate_cfg", "cfg_state", "write_cfg", "run_dir", "spf_pattern", "spf_files", "spf_path",
+           "Judge"]
 
 ExtractError = FlowError
 CfgForeignError = ForeignFileError
@@ -68,6 +68,22 @@ def area(ex):
 def resolve(ex, text):
     """Absolute path of a path field after placeholder expansion, seen from the verification folder."""
     return core.join(verif_dir(ex), expand(text, ex))
+
+
+def no_new_folder(ex, folder):
+    """Why this tool may not make a missing folder (absolute path), '' when it may or when the folder is there. The
+    verification folder and everything in it come from outside. When the work area itself lies in it, as with a setup
+    of version 1, the folders of the tool and of the XA run have no other place."""
+    if os.path.isdir(folder) or not ex.verif_dir.strip():
+        return ""
+    try:
+        verif = os.path.realpath(verif_dir(ex))
+    except (FlowError, ValueError):                           # reported by the rules of the field
+        return ""
+    if core.inside(os.path.realpath(ex.workdir), verif) or not core.inside(os.path.realpath(folder), verif):
+        return ""
+    return "%s does not exist, and EMIRTool makes no folder in the verification folder: make it, or correct the path" \
+        % folder
 
 
 def cfg_path(ex):
@@ -222,7 +238,7 @@ def write_cfg(ex, force=False):
     if state == "foreign" and not force:
         raise CfgForeignError(core.foreign_text(path))
     if state != "same":
-        atomic_write_text(path, cfg_text(ex))
+        atomic_write_text(path, cfg_text(ex), make_dir=False)
     ex.cfg_written_sha256 = cfg_sha256(ex)
     return path
 
@@ -236,21 +252,43 @@ def validate_cfg(ex):
     """(problems, warnings) of what write_cfg needs: folders, cfg file field, cfg pairs."""
     problems, warnings = [], []
     check_workdir(ex, problems, warnings)
-    check_verif_dir(ex, problems, warnings)
+    there = check_verif_dir(ex, problems, warnings)
     for name in PLACEHOLDERS:
         if _uses(ex.cfg_file, name):
             core.check_name(name, getattr(ex, name), problems)
-    core.check_path("cfg_file", ex.cfg_file, names(ex), problems, warnings)
+    if core.check_path("cfg_file", ex.cfg_file, names(ex), problems, warnings) is not None and there:
+        _check_cfg_folder(ex, problems)
     p, w = _check_pairs(ex.cfg)
     return problems + p, warnings + w
+
+
+def _check_cfg_folder(ex, problems):
+    folder = os.path.dirname(cfg_path(ex))
+    if not os.path.isdir(folder):
+        problems.append(Issue("cfg_file", "cfg_file: the folder %s does not exist and EMIRTool does not create it: "
+                                          "make it, or correct the path" % folder))
+
+
+def _check_output_folders(ex, steps, paths, warnings):
+    """A missing folder of a file the wrapper writes. Whether the wrapper makes it is not known: the run is not
+    blocked, the checks of the step decide. A pattern in the folder part of the power SPF file is not looked at."""
+    for step in steps:
+        field = X.output_field(step) or "spf_file"
+        text = paths.get(field)
+        if text is None or (field == "spf_file" and glob.has_magic(os.path.dirname(text))):
+            continue
+        folder = os.path.dirname(resolve(ex, getattr(ex, field)))
+        if not os.path.isdir(folder):
+            warnings.append(Issue(field, "%s: the folder %s does not exist. EMIRTool does not create it, and whether "
+                                         "xcalibre does is not known" % (field, folder)))
 
 
 def check_workdir(ex, problems, warnings):
     core.check_directory("workdir", ex.workdir, "work area", problems, warnings)
 
 
-def check_verif_dir(ex, problems, warnings, made=False):
-    """True when the verification folder is there. made: a step before these makes it."""
+def check_verif_dir(ex, problems, warnings):
+    """True when the verification folder is there."""
     try:
         path = verif_dir(ex)
     except FlowError as e:
@@ -267,9 +305,8 @@ def check_verif_dir(ex, problems, warnings, made=False):
         return False                                          # reported with the work area
     if os.path.lexists(path):
         problems.append(Issue("verif_dir", "verif_dir: %s is not a folder" % path))
-    elif not made:
-        problems.append(Issue("verif_dir", "verif_dir: the verification folder %s does not exist: the step %s makes it"
-                              % (path, X.STEP_TITLES[X.CONFIG_STEP])))
+    else:
+        problems.append(Issue("verif_dir", "verif_dir: " + X.NO_VERIF % path))
     return False
 
 
@@ -277,16 +314,16 @@ def check_xcalibre(ex, cwd, problems, warnings):
     core.check_command("xcalibre", ex.xcalibre, "xcalibre command", cwd, problems, warnings)
 
 
-def validate(ex, steps=None, made=False):
+def validate(ex, steps=None):
     """(problems, warnings) of the extraction steps `steps` (default: the selected ones), lists of Issue. Problems
-    block a run. made: the step config runs before them and makes the verification folder."""
+    block a run."""
     problems, warnings = [], []
     steps = selected_steps(ex, steps)
     if not steps:
         problems.append(Issue("steps", "steps: no step is selected"))
     lpe = "lpe" in steps
     check_workdir(ex, problems, warnings)
-    there = check_verif_dir(ex, problems, warnings, made)
+    there = check_verif_dir(ex, problems, warnings)
 
     # ---- command and extra arguments
     check_xcalibre(ex, verif_dir(ex) if there else ex.workdir, problems, warnings)
@@ -336,7 +373,7 @@ def validate(ex, steps=None, made=False):
         # ---- input files of a step that is not part of this run
         for s in X.switches("lpe"):
             maker = X.producer(s.field) if s.role == "input" else ""
-            if not maker or maker in steps or s.field not in paths or not (there or made):
+            if not maker or maker in steps or s.field not in paths or not there:
                 continue
             path = resolve(ex, getattr(ex, s.field))
             try:
@@ -350,14 +387,19 @@ def validate(ex, steps=None, made=False):
                 warnings.append(Issue(s.field, "%s: step %s is not selected, the existing file %s of %s is used"
                                       % (s.field, maker, path,
                                          time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)))))
+        if there and "cfg_file" in paths:
+            _check_cfg_folder(ex, problems)
         if ex.spf_file:
-            core.check_path("spf_file", ex.spf_file, names(ex), problems, warnings, glob.escape, False)
+            paths["spf_file"] = core.check_path("spf_file", ex.spf_file, names(ex), problems, warnings, glob.escape,
+                                                False)
         else:
             warnings.append(Issue("spf_file", NO_SPF + ": the result of step lpe cannot be checked and the step "
                                                        "will end 'unverified'"))
         p, w = _check_pairs(ex.cfg)
         problems += p
         warnings += w
+    if there:
+        _check_output_folders(ex, steps, paths, warnings)
     return problems, warnings
 
 
@@ -397,8 +439,6 @@ class Judge(object):
         return spf_files(self.ex)
 
     def before(self):
-        if self.out:
-            os.makedirs(os.path.dirname(self.out), exist_ok=True)
         self.old = dict((p, core.signature(p)) for p in self.files())
         if self.step == "lpe":
             try:

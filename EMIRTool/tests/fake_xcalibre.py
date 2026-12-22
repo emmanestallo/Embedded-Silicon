@@ -2,20 +2,16 @@
 """
 fake_xcalibre.py -- stub of the extraction wrapper for the EMIRTool tests (never a real tool).
 
-Started like the wrapper: fake_xcalibre.py -config|-cdl|-gds|-lpe [switch value ...].
+Started like the wrapper: fake_xcalibre.py -cdl|-gds|-lpe [switch value ...].
 Without a scenario it writes
-  -config  the folder `verification` in the current directory, unless it is there, and a file at the path
-           FAKE_XCALIBRE_CONFIG_OUT (default `.config`); the -cdslib file must exist, seen from the current directory
-           or from that folder
   -cdl  a small CDL with `.SUBCKT <cell> A B VDD VSS` at the path of -s
   -gds  a file starting with a GDSII HEADER record at the path of -l
   -lpe  a small SPF file with the same .SUBCKT line at the path FAKE_XCALIBRE_LPE_OUT (relative to the current
            directory; none when unset)
-It creates no other directory: the tool has to.
+It creates no directory: when the one of its output file is missing it ends with a message and exit code 1.
 
-Environment FAKE_XCALIBRE, comma-separated directives (<step> is config, cdl, gds or lpe):
+Environment FAKE_XCALIBRE, comma-separated directives (<step> is cdl, gds or lpe):
   exit-<step>=<n>     exit code n of that step (the files are written as usual)
-  no-folder           -config makes no folder
   no-output-<step>    write no output file (an existing one stays untouched)
   stale-<step>        the same, as the name of the scenario with an existing output
   empty-<step>        write an empty output file
@@ -45,7 +41,7 @@ HEADER = b"\x00\x06\x00\x02\x02\x58"
 
 def main(argv):
     step = argv[0][1:] if argv else ""
-    if step not in ("config", "cdl", "gds", "lpe"):
+    if step not in ("cdl", "gds", "lpe"):
         print("fake_xcalibre: unknown step %r" % step, file=sys.stderr)
         return 2
 
@@ -82,14 +78,7 @@ def main(argv):
         time.sleep(0.02)
 
     cell = value("-cell")
-    if step == "config":
-        if "no-folder" not in do and not os.path.isdir("verification"):
-            os.mkdir("verification")
-        if not any(os.path.isfile(os.path.normpath(os.path.join(d, value("-cdslib")))) for d in ("", "verification")):
-            print("fake_xcalibre: no cds.lib", file=sys.stderr)
-            return 1
-        path, data = os.environ.get("FAKE_XCALIBRE_CONFIG_OUT", ".config"), ("tech %s\n" % value("-tech")).encode()
-    elif step == "cdl":
+    if step == "cdl":
         path = value("-s")
         data = ("* fake netlist\n.SUBCKT %s A B VDD VSS\nR1 A B 1\n.ENDS\n"
                 % ("other_cell" if "wrong-subckt" in do else cell)).encode()
@@ -106,8 +95,12 @@ def main(argv):
         data = ("* fake extracted netlist\n.SUBCKT %s %s VDD VSS\n.ENDS\n"
                 % (cell, "B A" if "swap-pins" in do else "A B")).encode()
     if path and "no-output-" + step not in do and "stale-" + step not in do:
-        with open(path, "wb") as fh:
-            fh.write(b"" if "empty-" + step in do else data)
+        try:
+            with open(path, "wb") as fh:
+                fh.write(b"" if "empty-" + step in do else data)
+        except OSError as e:
+            print("fake_xcalibre: %s" % e, file=sys.stderr)
+            return 1
     return int(do.get("exit-" + step) or 0)
 
 

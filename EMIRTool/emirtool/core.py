@@ -110,7 +110,8 @@ def join(base, path):
     return os.path.normpath(os.path.join(os.path.abspath(base), path))
 
 
-def _inside(path, base):
+def inside(path, base):
+    """Both absolute and normalized; true for base itself."""
     return path == base or path.startswith(base.rstrip("/") + "/")
 
 
@@ -119,10 +120,10 @@ def seen_from(base, path, area=""):
     otherwise, also when a link on the way makes `..` lead somewhere else."""
     path, base = os.path.abspath(path), os.path.abspath(base)
     text = os.path.relpath(path, base)
-    if _inside(path, base):
+    if inside(path, base):
         return text
     area = os.path.abspath(area) if area else ""
-    if area and _inside(path, area) and _inside(base, area) and (
+    if area and inside(path, area) and inside(base, area) and (
             os.path.realpath(os.path.join(base, text)) == os.path.realpath(path)):
         return text
     return path

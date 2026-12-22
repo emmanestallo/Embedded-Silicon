@@ -1,13 +1,13 @@
 """
-prep.py -- the preprocessing chain: technology config, CDL, GDS, LPE, instance file, signal file, vector file (no Qt).
+prep.py -- the preprocessing chain: CDL, GDS, LPE, instance file, signal file, vector file (no Qt).
 
-Folders: config, subckt and sig start in the work area, cdl, gds and lpe in the verification folder, which config
-makes, vec in the EMIR folder. Each file field is seen from one folder (base()); what this tool owns lies in the work
-area below emirtool_runs, wherever a step starts.
+Folders: cdl, gds and lpe start in the verification folder, which must exist, subckt and sig in the work area, vec in
+the EMIR folder, which is made with the first file written into it. Each file field is seen from one folder (base());
+what this tool owns lies in the work area below emirtool_runs, wherever a step starts.
 
 Order of a run (command line and window alike):
     problems, warnings = validate(setup, steps)      any problem blocks the run
-    write_cfg(setup, steps, force)                   only with the LPE step; save the setup after it
+    extract.write_cfg(setup.extraction, force)       only with the LPE step; save the setup after it
     runner.submit_chain(build_run(setup, steps, setup_path, force))
 A step starts only when the one before it ended 'ok'. The steps `subckt` and `sig` run as child processes of this
 tool's own command line (internal.py). Everything a view shows comes from here: step_command(), file_texts(),
@@ -29,16 +29,15 @@ from .runner import Job
 
 __all__ = ["STEPS", "TITLES", "INTERNAL", "FileText", "step_on", "set_step", "selected_steps", "step_command",
            "supply_nets", "ciw_lines", "base", "step_dir", "folders", "file_texts", "step_files", "instance_info",
-           "validate", "confirmations", "write_cfg", "build_run", "summary"]
+           "validate", "confirmations", "build_run", "summary"]
 
-STEPS = (X.CONFIG_STEP,) + X.STEPS + ("subckt", "sig", V.STEP)
+STEPS = X.STEPS + ("subckt", "sig", V.STEP)
 TITLES = dict(X.STEP_TITLES, subckt="Instance file", sig="Signal file", vec="Vector file")
 INTERNAL = ("subckt", "sig")                  # done by this tool itself
 IN_RUNDIR = INTERNAL + (V.STEP,)              # their files lie in the EMIR folder
 
 # step -> (setup section, field, role) of its files; those of the extraction steps come from their registry
-_FILES = {"config": [("config", "cdslib", "input"), ("config", "config_output", "output")],
-          "subckt": [("extraction", "cdl_file", "input"), ("extraction", "spf_file", "input"),
+_FILES = {"subckt": [("extraction", "cdl_file", "input"), ("extraction", "spf_file", "input"),
                      ("subckt", "subckt_file", "output")],
           "sig": [("sig", "sig_raw", "input"), ("sig", "sig_file", "output")],
           "vec": [(s.section, s.field, s.role) for s in V.SWITCHES]}
@@ -80,7 +79,7 @@ def base(setup, field):
     section = field.rpartition(".")[0]
     if field in ("verif_dir", "run.rundir"):
         return os.path.abspath(setup.extraction.workdir)
-    return E.verif_dir(setup.extraction) if section in ("", "extraction", "config") else D.rundir(setup)
+    return E.verif_dir(setup.extraction) if section in ("", "extraction") else D.rundir(setup)
 
 
 def step_dir(setup, step):
@@ -95,8 +94,7 @@ def folders(setup):
     out = []
     for field, get, absent in (
             ("workdir", lambda: setup.extraction.workdir, "does not exist"),
-            ("verif_dir", lambda: E.verif_dir(setup.extraction), "not there: %s makes it"
-             % TITLES[X.CONFIG_STEP]),
+            ("verif_dir", lambda: E.verif_dir(setup.extraction), "does not exist"),
             ("run.rundir", lambda: D.rundir(setup), "not there: made with its first file")):
         try:
             path = get()
@@ -136,8 +134,6 @@ def step_command(setup, step, force=False, report=""):
     ex = setup.extraction
     if step in X.STEPS:
         return E.step_command(ex, step)
-    if step == X.CONFIG_STEP:
-        return _command(setup, ex.xcalibre, "xcalibre command", X.CONFIG_SWITCHES, setup.config.extra_args, step)
     if step == V.STEP:
         return _command(setup, setup.vec.vcd2vec, "vcd2vec command", V.SWITCHES, setup.vec.extra_args, step)
     flags = ["force"] if force else []
@@ -173,14 +169,6 @@ def _path(setup, section, name):
     field = name if section == "extraction" else "%s.%s" % (section, name)
     text = _expand(setup, field, setup.get(field))
     return os.path.normpath(text) if os.path.isabs(text) else core.join(base(setup, field), text)
-
-
-def _cdslib_places(setup):
-    """Where cds.lib may lie: its path as typed, seen from the verification folder and from the work area. It is not
-    known from which of the two the wrapper reads it."""
-    text = _expand(setup, "config.cdslib", setup.config.cdslib)
-    return list(OrderedDict.fromkeys(core.join(d, text) for d in (E.verif_dir(setup.extraction),
-                                                                  setup.extraction.workdir)))
 
 
 def _sig_values(setup):
@@ -230,9 +218,6 @@ def step_files(setup, step):
         try:
             if name == "spf_file" and (step != "lpe" or E.spf_files(setup.extraction)):
                 path = E.spf_path(setup.extraction)
-            elif name == "cdslib" and setup.config.cdslib:
-                places = _cdslib_places(setup)
-                path = next((p for p in places if os.path.isfile(p)), places[0])
             elif getattr(getattr(setup, section), name):
                 path = _path(setup, section, name)
             else:
@@ -284,25 +269,6 @@ def _check_file(setup, section, name, problems, warnings, exist="", escape=None)
     return text
 
 
-def _validate_config(setup):
-    ex, problems, warnings = setup.extraction, [], []
-    E.check_xcalibre(ex, ex.workdir, problems, warnings)
-    core.check_name("config.tech", setup.config.tech, problems)
-    E.check_verif_dir(ex, problems, warnings, made=True)
-    named = _check_file(setup, "config", "cdslib", problems, warnings)
-    if named and ex.verif_dir.strip() and os.path.isdir(ex.workdir):
-        places = _cdslib_places(setup)
-        if not any(os.path.isfile(p) for p in places):
-            text = "%s does not exist" if len(places) == 1 else (
-                "neither %s (seen from the verification folder) nor %s (seen from the work area) exists")
-            problems.append(Issue("config.cdslib", "config.cdslib: " + text % tuple(places)))
-    if setup.config.config_output:
-        _check_file(setup, "config", "config_output", problems, warnings)
-    core.check_words("config.extra_args", setup.config.extra_args, "extra arguments of step config", problems,
-                     warnings)
-    return problems, warnings
-
-
 def _validate_subckt(setup, steps, problems, warnings):
     ex = setup.extraction
     if "lpe" not in steps:                                    # else checked with the LPE step
@@ -351,7 +317,7 @@ def validate(setup, steps=None):
     extraction = [s for s in steps if s in X.STEPS]
     problems, warnings = [], []
     if extraction or not steps:
-        problems, warnings = E.validate(ex, extraction, X.CONFIG_STEP in steps)
+        problems, warnings = E.validate(ex, extraction)
     else:
         E.check_workdir(ex, problems, warnings)
     used = [getattr(getattr(setup, section), name) for step in steps if step not in X.STEPS
@@ -360,9 +326,6 @@ def validate(setup, steps=None):
         if (any("{%s}" % name in t for t in used) or (name == "cell" and "subckt" in steps)) and not any(
                 p.field == name for p in problems):
             core.check_name(name, getattr(ex, name), problems)
-    if X.CONFIG_STEP in steps:
-        for old, new in zip((problems, warnings), _validate_config(setup)):
-            old += [i for i in new if i not in old]           # the command is shared with the extraction
     if any(step in IN_RUNDIR for step in steps):
         D.check_rundir(setup, problems, warnings)
     if "subckt" in steps:
@@ -377,19 +340,34 @@ def validate(setup, steps=None):
             _check_file(setup, "sig", "sig_file", problems, warnings, " and step sig is not selected")
         _check_file(setup, "vec", "vec_file", problems, warnings)
         core.check_words("vec.extra_args", setup.vec.extra_args, "extra arguments of step vec", problems, warnings)
+    _check_new_folders(setup, steps, problems)
     _check_same_file(setup, steps, problems)
     if not problems:
         warnings += confirmations(setup, [s for s in steps if s != "lpe"])
     return problems, warnings
 
 
+def _check_new_folders(setup, steps, problems):
+    """The folder of a file is made with it, but not in the verification folder. The extraction has its own rule."""
+    if any(p.field == "run.rundir" for p in problems):        # the files lie there: reported once
+        return
+    for section, name, role in [f for step in steps for f in _FILES.get(step, [])]:
+        if role == "output":
+            field = "%s.%s" % (section, name)
+            try:
+                why = E.no_new_folder(setup.extraction, os.path.dirname(_path(setup, section, name)))
+            except (FlowError, ValueError):                   # reported by the rules of the field
+                continue
+            if why:
+                problems.append(Issue(field, "%s: %s" % (field, why)))
+
+
 def _check_same_file(setup, steps, problems):
     """No file a step writes may be another file of the flow (the extraction checks its own three)."""
     known = [("extraction", f) for f in E.FILE_FIELDS] + [
-        ("config", "cdslib"), ("config", "config_output"), ("subckt", "subckt_file"), ("sig", "sig_raw"),
-        ("sig", "sig_file"), ("vec", "vcd_file"), ("vec", "vec_file")]
-    written = [r for r, step in ((("config", "config_output"), "config"), (("subckt", "subckt_file"), "subckt"),
-                                 (("sig", "sig_file"), "sig"), (("vec", "vec_file"), "vec")) if step in steps]
+        ("subckt", "subckt_file"), ("sig", "sig_raw"), ("sig", "sig_file"), ("vec", "vcd_file"), ("vec", "vec_file")]
+    written = [r for r, step in ((("subckt", "subckt_file"), "subckt"), (("sig", "sig_file"), "sig"),
+                                 (("vec", "vec_file"), "vec")) if step in steps]
     real = OrderedDict()
     for section, name in known:
         try:
@@ -427,22 +405,6 @@ def confirmations(setup, steps=None):
     return out
 
 
-def _cfg_is_late(setup, steps):
-    """The config file cannot be written before the run: the step config makes its folder. Making it here would hide
-    whether that step works."""
-    return X.CONFIG_STEP in steps and not os.path.isdir(E.verif_dir(setup.extraction))
-
-
-def write_cfg(setup, steps=None, force=False):
-    """extract.write_cfg() for a run of `steps`, returns the path; save the setup afterwards. When the verification
-    folder is still to be made by the step config, the file is written right before the step lpe instead."""
-    steps, ex = selected_steps(setup, steps), setup.extraction
-    if not _cfg_is_late(setup, steps):
-        return E.write_cfg(ex, force)
-    ex.cfg_written_sha256 = E.cfg_sha256(ex)                  # of the text the run will write
-    return E.cfg_path(ex)
-
-
 # ======================================================================== judges
 class _FileJudge(object):
     """One output file of an external step: exit code, content, freshness."""
@@ -465,26 +427,6 @@ class _FileJudge(object):
         checks.append(check(self.step + ".fresh", new if there else "SKIP",
                             "no file" if not there else "new or rewritten" if new else "unchanged", fresh))
         return core.verdict(checks)
-
-
-class _ConfigJudge(_FileJudge):
-    """The technology config: exit code, the verification folder, and the result file when it is named."""
-
-    def __init__(self, step, folder, path):
-        super(_ConfigJudge, self).__init__(step, path)
-        self.folder, self.there = folder, False
-
-    def before(self):
-        self.there = os.path.isdir(self.folder)               # no directory is made here: that is what the step does
-        self.old = core.signature(self.path) if self.path else None
-
-    def judge(self, returncode):
-        got = "%s, %s" % (self.folder, "there before" if self.there else "made by this step") if os.path.isdir(
-            self.folder) else "no folder %s" % self.folder
-        folder = check(self.step + ".folder", os.path.isdir(self.folder), got, "the verification folder")
-        checks = super(_ConfigJudge, self).judge(returncode)[2] if self.path else [
-            check(self.step + ".exit", returncode == 0, returncode, "0")]
-        return core.verdict(checks[:1] + [folder] + checks[1:])
 
 
 class _ReportJudge(object):
@@ -513,24 +455,20 @@ def _judge(setup, step, report):
         return E.Judge(setup.extraction, step)
     if step in INTERNAL:
         return _ReportJudge(step, report)
-    if step == V.STEP:
-        return _FileJudge(step, _path(setup, "vec", "vec_file"))
-    return _ConfigJudge(step, E.verif_dir(setup.extraction),
-                        _path(setup, "config", "config_output") if setup.config.config_output else "")
+    return _FileJudge(step, _path(setup, "vec", "vec_file"))
 
 
 def build_run(setup, steps=None, setup_path="", force=False):
     """Jobs of a run in order, for JobRunner.submit_chain or run_all(jobs, chain=True); label = step name.
 
     Nothing is written before the first job starts. The setup is copied: later edits do not reach the run.
-    FlowError when validate() reports a problem or the cfg file is not in place (call write_cfg first)."""
+    FlowError when validate() reports a problem or the cfg file is not in place (call extract.write_cfg first)."""
     setup = copy.deepcopy(setup)
     ex, steps = setup.extraction, selected_steps(setup, steps)
     problems, _ = validate(setup, steps)
     if problems:
         raise FlowError("; ".join(str(p) for p in problems))
-    late = "lpe" in steps and _cfg_is_late(setup, steps)
-    if "lpe" in steps and not late and E.cfg_state(ex) != "same":
+    if "lpe" in steps and E.cfg_state(ex) != "same":
         raise FlowError("%s does not hold the config of this setup: write it first" % E.cfg_path(ex))
     directory, jobs, judges = E.run_dir(ex), [], []
     for step in steps:
@@ -547,8 +485,6 @@ def build_run(setup, steps=None, setup_path="", force=False):
         core.attach(job, judge, record)
         if job.label == V.STEP:
             job.before = _first(lambda path=job.cwd: _make_rundir(ex, path), job.before)
-        elif job.label == "lpe" and late:
-            job.before = _first(lambda: E.write_cfg(ex, force), job.before)
     return jobs
 
 

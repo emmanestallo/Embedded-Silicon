@@ -36,6 +36,7 @@ from . import vcd2vec as V
 from . import xa as XA
 from . import xcalibre as X
 from .gui import qtreport
+from .setup import REMOVED_STEP, REMOVED_TEXT
 
 __all__ = ["main", "build_parser"]
 
@@ -46,6 +47,8 @@ _OVERRIDES = {"workdir": "workdir", "verif_dir": "verif_dir", "lib": "lib", "cel
 
 def _steps(text):
     names = [t.strip() for t in text.split(",") if t.strip()]
+    if REMOVED_STEP in names:
+        raise argparse.ArgumentTypeError(REMOVED_TEXT)
     bad = [n for n in names if n not in P.STEPS]
     if bad or not names:
         raise argparse.ArgumentTypeError("%r: give a comma-separated list of %s" % (text, ", ".join(P.STEPS)))
@@ -82,9 +85,9 @@ def build_parser():
     p.add_argument("--theme", choices=("dark", "light"), help="colour theme of the GUI (default: the last one used)")
     o = p.add_argument_group("overrides of the setup (saved only by an edit in the GUI)")
     o.add_argument("--workdir", "--workarea", metavar="DIR",
-                   help="work area: holds cds.lib, the verification folder and the EMIR folder")
+                   help="work area: holds the verification folder and the EMIR folder")
     o.add_argument("--verif-dir", metavar="DIR",
-                   help="folder the extraction commands are started in, seen from the work area")
+                   help="folder the extraction commands are started in, seen from the work area; must exist")
     o.add_argument("--lib", metavar="NAME", help="library")
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
@@ -111,6 +114,8 @@ def _load(args):
     own = None
     if os.path.lexists(path):
         setup = Setup.load(path)
+        for line in setup.notes:
+            print("note: %s" % line)
         try:
             own = cfg_path(setup.extraction)
         except ExtractError:
@@ -129,10 +134,11 @@ def _report(problems, warnings):
         print("problem: %s" % p)
 
 
-def _write_cfg(setup, own, steps, force):
-    """prep.write_cfg and the ownership hash into the setup file; returns the path. Raises ExtractError, OSError."""
+def _write_cfg(setup, own, force):
+    """extract.write_cfg and the ownership hash into the setup file; returns the path. Raises ExtractError, OSError."""
+    from .extract import write_cfg
     from .setup import Setup, SetupError
-    path = P.write_cfg(setup, steps, force)
+    path = write_cfg(setup.extraction, force)
     if own == path:                                   # not for a cfg file that only the overrides point to
         try:
             saved = Setup.load(setup.path)            # without the overrides
@@ -206,7 +212,7 @@ def _cmd_write_cfg(args, setup, own):
         print("CFG FAIL: not written, %d problem(s)" % len(problems))
         return 1
     try:
-        path = _write_cfg(setup, own, ["lpe"], args.force)
+        path = _write_cfg(setup, own, args.force)
     except CfgForeignError as e:
         print("CFG FAIL: %s (--force replaces it)" % e)
         return 1
@@ -237,7 +243,7 @@ def _cmd_prep(args, setup, own):
             print("PREP FAIL: not started, %s (--force replaces it)" % asked[0])
             return 1
         if "lpe" in steps:
-            _write_cfg(setup, own, steps, args.force)
+            _write_cfg(setup, own, args.force)
         jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force)
     except (FlowError, OSError) as e:
         print("PREP FAIL: not started, %s" % e)

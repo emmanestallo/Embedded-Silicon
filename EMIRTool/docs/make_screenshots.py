@@ -39,7 +39,6 @@ SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
 FILES = {
-    "work/cds.lib": "DEFINE mylib ./mylib\n",
     "work/emir_mycell/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
     "work/emir_mycell/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
                        "$upscope $end\n$enddefinitions $end\n#0\n",
@@ -51,7 +50,6 @@ FILES = {
 SETUP = {
     "version": 2,
     "extraction": {"lib": "mylib", "cell": "mycell"},
-    "config": {"tech": "mynode"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
     "run": {"rundir": "emir_mycell", "mode": "emir", "tran_step": "10n", "tran_stop": "2.5u",
@@ -64,7 +62,7 @@ SETUP = {
 def make_demo_dir():
     """(temporary directory, setup file): the stubs on PATH, Qt settings kept inside."""
     top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_"))
-    for name in ("bin", "work/emir_mycell"):
+    for name in ("bin", "work/emir_mycell", "work/verification/CDLOUT", "work/verification/STREAMOUT"):
         os.makedirs(os.path.join(top, name))
     for command, stub in (("xcalibre", "fake_xcalibre.py"), ("vcd2vec", "fake_vcd2vec.py"), ("xa", "fake_xa.py")):
         script = os.path.join(top, "bin", command)
