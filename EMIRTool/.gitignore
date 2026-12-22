@@ -1,0 +1,25 @@
+# EMIRTool -- files that must never be committed.
+# Netlists, layouts, extraction results, logs and setups are design data or tool output: they stay on the
+# engineer's machine. Only code and synthetic test data are part of the repository.
+
+# Python by-products
+__pycache__/
+*.pyc
+
+# run records and console logs written by the tool
+emirtool_runs/
+*.console.log
+
+# setups of the engineer's cells and the generated extraction config (the golden test file is kept)
+emirtool.json
+*.emirtool.json
+emir.cfg
+!tests/golden/emir.cfg
+
+# exports and extraction results
+CDLOUT/
+STREAMOUT/
+*.cdl
+*.gds
+*.spf
+*.dspf
