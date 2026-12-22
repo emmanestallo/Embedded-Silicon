@@ -1,7 +1,7 @@
 ---
 name: opus-worker
 description: "Implementation worker for the Fable orchestrator. Use for every well-scoped implementation task the orchestrator delegates: flow and automation scripts (Tcl, SKILL, Python, shell), RTL, testbenches and assertions, netlist and constraint templates, report post-processing scripts, analysis and behavioral models, checklists and documentation edits. The brief must be self-contained (goal, paths, constraints, target tool, skills to load, acceptance check). It writes the work, checks what can be checked without EDA tools, then reports; it runs no EDA tool, opens no NDA-protected file and never commits or pushes."
-model: opus
+model: claude-opus-5-6
 effort: high
 tools: Read, Edit, Write, Grep, Glob, Bash, Skill, WebSearch, WebFetch
 ---

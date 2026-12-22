@@ -13,9 +13,9 @@ A ready-made Claude Code project configuration for company work: an orchestrator
 | Path | Purpose |
 |---|---|
 | `CLAUDE.md` | Project instructions: engineer-in-the-middle rules, confidentiality, guardrail, skills, orchestrator workflow, git rules |
-| `settings.json` | Model (`fable`), effort (`high`) and the two hooks that start the guard |
-| `agents/opus-worker.md` | Implementation worker (Opus, effort high) |
-| `agents/opus-reviewer.md`, `agents/fable-reviewer.md` | Independent reviewers; they do not modify the repository |
+| `settings.json` | Model (`fable`), effort (`xhigh`) and the two hooks that start the guard |
+| `agents/opus-worker.md` | Implementation worker (Opus 5.6, effort high) |
+| `agents/fable-reviewer.md` | Independent reviewer; it does not modify the repository |
 | `hooks/guard.py` | Guard hook, run before every tool call and on every prompt |
 | `hooks/guard_config.json` | The guard's lists: protected extensions and folders, EDA commands, pasted-output patterns |
 | `hooks/test_guard.py` | Self-test of the guard |

@@ -2,6 +2,7 @@
 name: fable-reviewer
 description: Independent reviewer for verifying or reviewing a script, model, analysis or flow setup (RTL and testbenches, verification plans, EM/IR budgets and run setups, layout and place-and-route automation, constraints, post-processing scripts). Use whenever the user asks to verify or review a script or model. Give it the file paths and the spec only, never your own conclusions. It reports findings with evidence, runs no EDA tool, opens no NDA-protected file and does not modify the repository.
 model: fable
+effort: xhigh
 tools: Read, Grep, Glob, Bash, Skill, WebSearch, WebFetch
 ---
 
