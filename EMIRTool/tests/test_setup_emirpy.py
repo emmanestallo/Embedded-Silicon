@@ -41,7 +41,7 @@ class SetupEmirpy(unittest.TestCase):
         write_exe(self.path("bin", "python3"))
         self.conf = {}
         self.env = {"PATH": self.bin, "HOME": self.d, "TMPDIR": self.d, "SHELL": "/bin/bash",
-                    "FAKE_PYTHON_TRACE": self.path("trace")}
+                    "FAKE_PYTHON_TRACE": self.path("trace"), "_EMIRPY_SYSTEM_BIN": self.path("system")}
 
     def path(self, *parts):
         return os.path.join(self.d, *parts)
@@ -84,17 +84,18 @@ class SetupEmirpy(unittest.TestCase):
         out = self.ok()
         py, env_py = self.path("bin", "python3"), os.path.join(self.env_dir, "bin", "python")
         self.assertEqual(self.calls, [
-            [py, "-c", "CODE"],
+            [py, "-c", "CODE", "ctypes", "zlib", "ssl"],
             [py, "-I", "-m", "venv", "--prompt", "emirpy", self.env_dir],
-            [env_py, "-c", "CODE"],
+            [env_py, "-c", "CODE", "ctypes", "zlib", "ssl"],
             [env_py, "-I", "-m", "pip", "install", "--upgrade", "--retries", "1", "pip"],
             [env_py, "-I", "-m", "pip", "install", "-r", REQUIREMENTS],
             [env_py, "-I", "-m", "pip", "check"]]
             + [[env_py, "-I", "-c", "CODE", "import", n, n] for n in ("numpy", "PyQt5", "pyqtgraph")]
             + [[env_py, "-I", "-c", "CODE", "qt", "offscreen"]])
         self.assertEqual([tuple(x.split()[:2]) for x in out.splitlines() if x.split()[0] in ("PASS", "FAIL", "SKIP")],
-                         [("PASS", n) for n in ("python.version", "venv.python", "venv.activate", "pip.install",
-                                                "pip.check", "import.numpy", "import.PyQt5", "import.pyqtgraph",
+                         [("PASS", n) for n in ("python.version", "python.modules", "venv.python",
+                                                "venv.activate", "pip.install", "pip.check", "import.numpy",
+                                                "import.PyQt5", "import.pyqtgraph",
                                                 "qt.offscreen")] + [("SKIP", "qt.display")])
         lines = [x.strip() for x in out.splitlines()]
         first = lines.index("Enable it in your shell:") + 1
@@ -224,6 +225,101 @@ class SetupEmirpy(unittest.TestCase):
         self.ok("--recreate", "--python", "python3.9", PYTHON="python3")
         os.remove(self.path("bin", "python3.9"))
         self.assertIn("got python3.9 not found", self.bad("python.version", "--recreate", "--python", "python3.9"))
+
+    # ---------------------------------------------------------------- standard modules
+    def started(self):
+        """Interpreters asked for their version, without that of an environment."""
+        return [c[0] for c in self.calls if c[1:3] == ["-c", "CODE"] and not c[0].startswith(self.env_dir)]
+
+    def test_incomplete_interpreter_is_passed_over(self):
+        write_exe(self.path("bin", "python3.11"))
+        self.conf = {"version": {"python3": "3.12.4"}, "lacks": {"python3": ["ctypes"]}}
+        self.conf["version"]["python3.11"] = "3.9.6"
+        out = self.ok()
+        self.assertIn("passed over: python3 is 3.12.4 without ctypes\ninterpreter: %s (Python 3.9.6)\n"
+                      "PASS python.version got 3.9.6 expected >= 3.8\n"
+                      "PASS python.modules got ctypes, zlib, ssl expected ctypes, zlib, ssl\n"
+                      % self.path("bin", "python3.11"), out)
+        self.assertNotIn("passed over", self.ok("--recreate", "--python", "python3.11"))
+
+    def test_all_interpreters_incomplete(self):
+        for name in ("bin/python3.11", "bin/python3.9", "system/python3"):
+            write_exe(self.path(name))
+        self.conf = {"version": {"python3.9": "3.7.1"},
+                     "lacks": {"python3": ["ctypes", "ssl"], "python3.11": ["zlib"]}}
+        out = self.bad("python.modules")
+        self.assertIn("tried: python3 is 3.9.6 without ctypes, ssl, python3.11 is 3.9.6 without zlib, "
+                      "python3.9 is 3.7.1, %s is 3.9.6 without ctypes, ssl\n" % self.path("system", "python3"), out)
+        self.assertEqual(out.splitlines()[-1],
+                         "SETUP FAIL: python.modules got missing: ctypes, ssl expected ctypes, zlib, ssl")
+        for text in ("libffi", "--python EXE", "Nothing was created or changed."):
+            self.assertIn(text, out)
+        self.assertFalse(os.path.exists(self.env_dir))
+        self.assertFalse([c for c in self.calls if "-m" in c])
+
+    def test_named_interpreter_incomplete(self):
+        write_exe(self.path("bin", "python3.11"))                         # complete, and not used instead
+        self.conf["lacks"] = {"python3": ["ctypes"]}
+        for args, env in ((["--python", "python3"], {}), ([], {"PYTHON": "python3"})):
+            out = self.bad("python.modules", *args, **env)
+            self.assertIn("FAIL python.modules got missing: ctypes expected ctypes, zlib, ssl\n", out)
+            self.assertEqual(self.started(), [self.path("bin", "python3")])
+            self.assertFalse(os.path.exists(self.env_dir))
+
+    def test_ssl_is_needed_for_downloads_only(self):
+        self.conf["lacks"] = {"python3": ["ssl"]}
+        self.assertIn("--wheels DIR", self.bad("python.modules"))
+        os.mkdir(self.path("wheels"))
+        self.assertIn("PASS python.modules got ctypes, zlib expected ctypes, zlib\n", self.ok("--wheels", "wheels"))
+        self.assertIn("PASS python.modules got ctypes, zlib expected ", self.ok("--wheels", "wheels"))
+        self.assertIn("--recreate --python EXE", self.bad("python.modules"))          # the update needs it as well
+
+    def test_environment_on_an_incomplete_interpreter(self):
+        self.ok()
+        with open(os.path.join(self.env_dir, "pyvenv.cfg"), "w") as fh:
+            fh.write("version = 3.9.6\nlacks = ctypes\n")
+        before = self.tree()
+        out = self.bad("python.modules")
+        self.assertIn("built on the incomplete interpreter", out)
+        self.assertIn("--recreate --python EXE", out)
+        self.assertEqual((self.tree(), len(self.calls)), (before, 1))      # asked once, nothing else done
+        self.conf["lacks"] = {"python3": ["ctypes"]}
+        self.bad("python.modules", "--recreate")                           # the old one stays without a better one
+        self.assertEqual(self.tree(), before)
+        self.conf["lacks"] = {}
+        self.ok("--recreate")
+
+    def tree(self):
+        return sorted((os.path.join(d, f), os.stat(os.path.join(d, f)).st_mtime_ns)
+                      for d, _, names in os.walk(self.env_dir) for f in names)
+
+    def test_system_directory_after_path(self):
+        write_exe(self.path("system", "python3.9"))
+        os.symlink("python3.9", self.path("system", "python3"))            # two names of one interpreter
+        self.conf["lacks"] = {"python3": ["ctypes"], "python3.9": ["ctypes"]}
+        out = self.bad("python.modules")
+        self.assertIn("tried: python3 is 3.9.6 without ctypes, %s is 3.9.6 without ctypes\n"
+                      % self.path("system", "python3"), out)
+        self.conf["lacks"] = {"python3": ["ctypes"]}
+        os.remove(self.path("system", "python3"))
+        self.assertIn("interpreter: %s (" % self.path("system", "python3.9"), self.ok())
+        self.assertEqual(self.started(), [self.path("bin", "python3"), self.path("system", "python3.9")])
+        self.conf["lacks"] = {}
+        self.assertNotIn("passed over", self.ok("--recreate"))              # PATH first
+        self.assertEqual(self.started(), [self.path("bin", "python3")])
+
+    def test_same_interpreter_behind_a_wrapper(self):
+        """Started through one name it is incomplete (a wrapper with other libraries), through the other complete."""
+        os.mkdir(self.path("system"))
+        os.symlink(self.path("bin", "python3"), self.path("system", "python3.9"))
+        self.conf["lacks"] = {"python3": ["ctypes"]}
+        self.assertIn("passed over: python3 is 3.9.6 without ctypes\n", self.ok())
+
+    def test_no_candidate_is_tried_twice(self):
+        """The system directory on PATH as well: the same file is started once."""
+        self.conf["lacks"] = {"python3": ["ctypes"]}
+        self.bad("python.modules", _EMIRPY_SYSTEM_BIN=self.bin)
+        self.assertEqual(self.started(), [self.path("bin", "python3")])
 
     def test_no_interpreter(self):
         self.conf["fail"] = {"run": "broken"}

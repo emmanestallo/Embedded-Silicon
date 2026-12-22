@@ -5,8 +5,8 @@
 #   source setup_emirpy.sh [options]     from bash or zsh: the same, then enable it in this shell
 #
 # Options: see usage() below or --help. Environment: EMIRPY_DIR, PYTHON (the options win).
-# Needs: bash 3.2 or newer, Python 3.8 or newer with its venv module. No root; nothing is installed outside the
-# environment directory (pip keeps its usual download cache).
+# Needs: bash 3.2 or newer, Python 3.8 or newer with venv, ctypes, zlib and ssl. No root; nothing is installed
+# outside the environment directory (pip keeps its usual download cache).
 # Exit code (return code when sourced): 0 SETUP PASS, 1 SETUP FAIL, 2 usage error.
 #
 # Part 1 runs in the calling shell when the file is sourced: POSIX syntax only, valid under `set -e` and `set -u`,
@@ -56,6 +56,8 @@ unset _emirpy_self
 # ================================================================ part 2: the work, in a process of its own
 MIN_MINOR=8                                                   # Python 3.8, as emir.py
 NEWEST_MINOR=13                                               # python3.13 ... python3.8 are tried after python3
+SYSTEM_BIN=${_EMIRPY_SYSTEM_BIN:-/usr/bin}                    # tried after PATH; the variable is for the tests
+NEEDED=(ctypes zlib)                                          # standard modules: pyqtgraph, pip; ssl: see below
 mode=${_EMIRPY_MODE:-executed}                                # executed | sourced | where (print the directory only)
 unset _EMIRPY_MODE CDPATH
 
@@ -68,8 +70,8 @@ Create or update the Python environment emirpy of EMIRTool, check it and enable 
 
 Options:
   --dir DIR       environment directory (default: $EMIRPY_DIR, else emirpy beside this script)
-  --python EXE    interpreter for a new environment (default: $PYTHON, else python3 when it is 3.8 or newer,
-                  else the newest of python3.13 ... python3.8 on PATH)
+  --python EXE    interpreter for a new environment (default: $PYTHON, else the first of python3, python3.13 ...
+                  python3.8 on PATH, then in /usr/bin, that is 3.8 or newer and has ctypes, zlib and ssl)
   --wheels DIR    install from the wheel files in DIR, without network access
   --recreate      remove the environment and build it again
   --test          run the unit tests of EMIRTool with the environment as the last check
@@ -135,6 +137,9 @@ if [ -n "$wheels" ]; then
     [ -d "$wheels" ] || usage_error "--wheels: no directory $wheels"
     wheels=$(absolute "$wheels")
 fi
+[ -n "$wheels" ] || NEEDED+=(ssl)                             # pip cannot download without it
+needed=$(printf '%s, ' "${NEEDED[@]}")
+needed=${needed%, }
 [ -r "$requirements" ] || usage_error "requirements.txt is not beside the script: $requirements"
 
 # ---------------------------------------------------------------- results
@@ -177,20 +182,30 @@ if [ -n "$wheels" ]; then
 fi
 
 # ---------------------------------------------------------------- interpreter
-# Version and path of an interpreter; for one inside a virtual environment the path of its base interpreter: the
-# environment may be the one that --recreate removes. Also valid for Python 2, so that an old one can be named.
+# Version, path, missing modules (of the arguments) and resolved path of an interpreter. The path of one inside a
+# virtual environment is that of its base interpreter: the environment may be the one that --recreate removes. Also
+# valid for Python 2, so that an old one can be named.
 WHO='import os, sys
+sys.path[:] = [p for p in sys.path if p]
+missing = []
+for name in sys.argv[1:]:
+    try:
+        __import__(name)
+    except Exception:
+        missing.append(name)
 exe = sys.executable
 if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
     base = os.path.join(sys.base_prefix, "bin", "python%d.%d" % sys.version_info[:2])
     exe = base if os.access(base, os.X_OK) else exe
 print("%d.%d.%d" % sys.version_info[:3])
-print(exe)'
+print(exe)
+print(", ".join(missing))
+print(os.path.realpath(exe))'
 
-ask() {                                                       # sets version and exe; false when $1 does not run
-    version= exe=
-    "$1" -c "$WHO" >"$tmp/out" 2>"$tmp/log" </dev/null || return 1
-    { read -r version; read -r exe; } <"$tmp/out"
+ask() {                                      # sets version, exe, missing, real; false when $1 does not run
+    version= exe= missing= real=
+    "$1" -c "$WHO" "${NEEDED[@]}" >"$tmp/out" 2>"$tmp/log" </dev/null || return 1
+    { read -r version; read -r exe; read -r missing; read -r real; } <"$tmp/out"
     [ -n "$version" ] && [ -n "$exe" ]
 }
 
@@ -199,37 +214,71 @@ new_enough() {
     [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "${rest%%.*}" -ge "$MIN_MINOR" ]; }
 }
 
-choose_python() {                                             # sets python and version, or tried
-    local candidates c m
+# Sets python, version, missing and tried (why others were passed over); false when none can be used. When one was new
+# enough but incomplete, python, version and missing are those of the first such one.
+choose_python() {
+    local candidates c m path seen=$'\n' first= first_version= first_missing=
     python= tried=
     if [ -n "$python_opt" ]; then
         candidates=("$python_opt")
     else
         candidates=(python3)
         for ((m = NEWEST_MINOR; m >= MIN_MINOR; m--)); do candidates+=("python3.$m"); done
+        for c in "${candidates[@]}"; do candidates+=("$SYSTEM_BIN/$c"); done
     fi
     for c in "${candidates[@]}"; do
-        if ! command -v -- "$c" >/dev/null 2>&1; then
+        if ! path=$(type -P "$c"); then
             [ "${#candidates[@]}" -gt 1 ] || tried="$c not found"
-        elif ! ask "$c"; then
+            continue
+        fi
+        case "$seen" in *$'\n'"$path"$'\n'*) continue ;; esac
+        seen=$seen$path$'\n'
+        if ! ask "$c"; then
             tried="$tried${tried:+, }$c does not run"
-        elif ! new_enough "$version"; then
-            tried="$tried${tried:+, }$c is $version"
-        else
+            continue
+        fi
+        if [ -z "$missing" ] && new_enough "$version"; then
             python=$exe
             return 0
         fi
+        case "$seen" in *$'\n'"real $real"$'\n'*) continue ;; esac       # another name of one reported before
+        seen="${seen}real $real"$'\n'
+        if ! new_enough "$version"; then
+            tried="$tried${tried:+, }$c is $version"
+        else
+            tried="$tried${tried:+, }$c is $version without $missing"
+            [ -n "$first" ] || { first=$exe; first_version=$version; first_missing=$missing; }
+        fi
     done
-    [ -n "$tried" ] || tried="no python3 and no python3.$MIN_MINOR ... python3.$NEWEST_MINOR on PATH"
+    [ -n "$tried" ] || tried="no python3 and no python3.$MIN_MINOR ... python3.$NEWEST_MINOR on PATH or in $SYSTEM_BIN"
+    python=$first version=$first_version missing=$first_missing
     return 1
+}
+
+modules_failed() {                                            # remedy
+    check FAIL python.modules "missing: $missing" "$needed"
+    note "Usual cause: this Python was compiled without the development files of libffi (ctypes), zlib (zlib) or" \
+         "OpenSSL (ssl)."
+    note "Remedy: $1"
+    note "Or have Python installed from the system packages, or compiled again with these files present."
+    [ "$missing" != ssl ] || note "Or install from downloaded files, which needs no ssl: --wheels DIR."
+    note "Nothing was created or changed."
+    finish
 }
 
 need_python() {
     if ! choose_python; then
+        if [ -n "$python" ]; then
+            note "interpreter: $python (Python $version)"
+            [ -n "$python_opt" ] || note "tried: $tried"
+            check PASS python.version "$version" ">= 3.$MIN_MINOR"
+            modules_failed "name a complete interpreter with --python EXE."
+        fi
         check FAIL python.version "$tried" ">= 3.$MIN_MINOR"
         note "Name a newer interpreter with --python EXE."
         finish
     fi
+    [ -z "$tried" ] || note "passed over: $tried"
     note "interpreter: $python (Python $version)"
 }
 
@@ -251,6 +300,7 @@ if [ -f "$dir/pyvenv.cfg" ] && [ -z "$recreate" ]; then
 else
     need_python
     check PASS python.version "$version" ">= 3.$MIN_MINOR"
+    check PASS python.modules "$needed" "$needed"
     if [ -f "$dir/pyvenv.cfg" ]; then
         note "environment: $dir (is removed and built again)"
         rm -rf "${dir:?}"
@@ -279,6 +329,9 @@ if [ -z "${created:-}" ]; then
         note "Build the environment again with --recreate --python EXE."
         finish
     fi
+    [ -z "$missing" ] || modules_failed "the environment was built on the incomplete interpreter $exe: build it again\
+ on a complete one with --recreate --python EXE."
+    check PASS python.modules "$needed" "$needed"
 fi
 check PASS venv.python "Python $version" "the interpreter of the environment runs"
 # activate holds the absolute path of the time the environment was built
@@ -420,7 +473,7 @@ if [ "$mode" = executed ]; then
         *csh) printf '%s\n' "$csh_line" "$sh_line" ;;
         *) printf '%s\n' "$sh_line" "$csh_line" ;;
     esac
-    echo "Then start EMIRTool in the work directory:"
+    echo "Then start EMIRTool in the work area:"
     echo "  python $(quoted "$here/emir.py")"
 fi
 exit 0

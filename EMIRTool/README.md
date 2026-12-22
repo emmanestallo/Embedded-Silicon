@@ -72,12 +72,14 @@ EMIRTool works with three folders. The assumptions below are the [open questions
 | Component | Requirement |
 |---|---|
 | System | Linux, with `bash` for the setup script |
-| Python | 3.8 or newer, with its `venv` module |
+| Python | 3.8 or newer, with its standard modules `venv`, `ctypes`, `zlib` and `ssl` (`ssl` not for an offline installation) |
 | Packages for the window | `numpy`, `PyQt5>=5.12`, `pyqtgraph>=0.12.4` (`requirements.txt`) |
 | Packages for the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
 **Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs the packages of `requirements.txt` into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
+
+**Interpreter.** The script takes the first of `python3`, `python3.13` to `python3.8` on `PATH`, then of the same names in `/usr/bin`, that is 3.8 or newer and has the modules above; `--python EXE` names another one.
 
 ```bash
 source setup_emirpy.sh        # bash or zsh: install, check, enable the environment in this shell
@@ -94,7 +96,7 @@ source <path>/EMIRTool/emirpy/bin/activate.csh      # csh, tcsh
 | Option | Meaning |
 |---|---|
 | `--dir DIR` | environment directory; default `$EMIRPY_DIR`, otherwise `emirpy` beside the script |
-| `--python EXE` | interpreter for a new environment; default `$PYTHON`, otherwise `python3` when it is 3.8 or newer, otherwise the newest of `python3.13` to `python3.8` on `PATH` |
+| `--python EXE` | interpreter for a new environment; default `$PYTHON`, otherwise the choice described above. A named interpreter is never replaced by another one |
 | `--wheels DIR` | install from the wheel files in `DIR`, without network access |
 | `--recreate` | remove the environment and build it again; only a directory with a `pyvenv.cfg` is removed |
 | `--test` | run the unit tests with the environment as the last check |
@@ -105,6 +107,7 @@ Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. T
 | Check | Passes when |
 |---|---|
 | `python.version` | the interpreter is 3.8 or newer |
+| `python.modules` | the interpreter can import `ctypes`, `zlib` and, without `--wheels`, `ssl` |
 | `venv.python` | the interpreter of the environment runs |
 | `venv.activate` | enabling the environment selects its own `python` (fails after the directory was moved) |
 | `pip.install` | all packages of `requirements.txt` are installed |
@@ -570,6 +573,8 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | Blank window over `ssh -X` | `export QT_X11_NO_MITSHM=1` before starting |
 | "the GUI cannot start" | the environment `emirpy` is not enabled in this shell, or its packages are missing. Enable it, or run `setup_emirpy.sh` |
 | `SETUP FAIL: python.version` | no Python 3.8 or newer was found. Name one with `--python EXE` |
+| `SETUP FAIL: python.modules` | the Python was compiled without the development files of libffi (`ctypes`), zlib or OpenSSL (`ssl`). Name a complete interpreter with `--python EXE`, and add `--recreate` when the environment exists already. When there is none, have Python installed from the system packages, or compiled again with these files present |
+| `No module named '_ctypes'` | the environment was built on such a Python. Run `setup_emirpy.sh --recreate --python EXE` with a complete one. `EXE -c "import ctypes, zlib, ssl"` prints nothing when `EXE` is complete |
 | `SETUP FAIL: pip.install` | the lines above it are the end of the output of pip. Without network access, use `--wheels DIR` |
 | `import.PyQt5` passes, `qt.offscreen` or `qt.display` fails | a system library is missing (named in the output), or `LD_LIBRARY_PATH` of another tool selects a different Qt. Try a shell without that tool setup |
 | "setup … is not valid JSON" | the file is left as it is. Correct it, or move it away to start with the defaults |

@@ -1,11 +1,13 @@
 """Stub interpreter for test_setup_emirpy.py: no environment is built and no package is installed.
 
 Started as `fake_python.py EXE ARGS...` by the small scripts write_exe() creates (EXE: path of that script). It plays
-the calls setup_emirpy.sh makes: the version question (-c CODE), -m venv, -m pip, the probes (-c CODE KIND NAME ...)
-and -m unittest. Every call is appended to $FAKE_PYTHON_TRACE as a JSON line [EXE, ARG, ...], CODE replaced by "CODE".
+the calls setup_emirpy.sh makes: the question for version, path and missing modules (-c CODE MODULE ...), -m venv,
+-m pip, the probes (-c CODE KIND NAME ...) and -m unittest. Every call is appended to
+$FAKE_PYTHON_TRACE as a JSON line [EXE, ARG, ...], CODE replaced by "CODE".
 
 $FAKE_PYTHON holds a JSON object:
     version    {file name of an interpreter: version}, default 3.9.6; an environment keeps the version that built it
+    lacks      {file name of an interpreter: [standard modules it cannot import]}; an environment keeps them as well
     fail       {call: text}: the call prints the text to stderr and ends with 1. Calls: run (every call), venv,
                upgrade, install, check, import NAME, qt offscreen, qt default, unittest
 """
@@ -42,9 +44,11 @@ def main(exe, args):
     cfg = os.path.join(os.path.dirname(os.path.dirname(exe)), "pyvenv.cfg")
     if os.path.exists(cfg):
         with open(cfg) as fh:
-            version = fh.read().split("version = ")[1].strip()
+            version, lacks = [line.partition(" = ")[2].strip() for line in fh.read().splitlines()]
+        lacks = lacks.split()
     else:
         version = conf.get("version", {}).get(os.path.basename(exe), "3.9.6")
+        lacks = conf.get("lacks", {}).get(os.path.basename(exe), [])
 
     def play(call, out=""):
         for name in ("run", call):
@@ -53,15 +57,16 @@ def main(exe, args):
                 return 1
         print(out)
         return 0
-    if args[0] == "-c" and len(args) == 2:
-        return play("version", "%s\n%s" % (version, exe))
+    if args[0] == "-c" and args[2:3] not in (["import"], ["qt"]):
+        missing = ", ".join(m for m in args[2:] if m in lacks)
+        return play("version", "%s\n%s\n%s\n%s" % (version, exe, missing, os.path.realpath(exe)))
     if args[0] == "-c":
         return play(" ".join(args[2:4]), {"import": "1.2.3"}.get(args[2], "stub_" + args[3]))
     if args[:2] == ["-m", "venv"]:
         env = args[-1]
         write_exe(os.path.join(env, "bin", "python"))
         with open(os.path.join(env, "pyvenv.cfg"), "w") as fh:
-            fh.write("version = %s\n" % version)
+            fh.write("version = %s\nlacks = %s\n" % (version, " ".join(lacks)))
         for name in ("activate", "activate.csh"):
             with open(os.path.join(env, "bin", name), "w") as fh:
                 fh.write(ACTIVATE % shlex.quote(env))
