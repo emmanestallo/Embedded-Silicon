@@ -4,4 +4,5 @@ settings.local.json
 
 # Local copies of other repositories and vendor manuals
 /HSPICEGuides/
+/EMIRTool/References/
 /ICDesigner/
