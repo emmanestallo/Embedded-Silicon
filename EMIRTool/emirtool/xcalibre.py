@@ -104,7 +104,8 @@ CONFIG_SWITCHES = (
     Switch("-tech", "config", "tech", "name", label="Tech node", section="config",
            note="technology node; `-config -help` lists the valid names"),
     Switch("-cdslib", "config", "cdslib", "file", "../cds.lib", role="input", label="Library definitions",
-           section="config", note="cds.lib of the Virtuoso workspace; must exist"),
+           section="config",
+           note="cds.lib of the work area; passed as typed, looked for from the verification folder and the work area"),
 )
 
 CFG_KEYS = (

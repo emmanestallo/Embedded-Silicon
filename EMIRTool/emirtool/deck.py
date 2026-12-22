@@ -1,5 +1,5 @@
 """
-deck.py -- the simulation deck of the XA run (no Qt): paths seen from the run directory, supplies, text.
+deck.py -- the simulation deck of the XA run (no Qt): paths seen from the EMIR folder, supplies, text.
 
 The deck is a SPICE-language file that starts with one comment line (SPICE takes the first line as the title) and has
 the layout the engineer writes by hand; all its commands come from the registry xa.py. The same setup gives the same
@@ -12,9 +12,10 @@ from collections import OrderedDict
 from . import __version__, core
 from . import extract as E
 from . import xa as XA
-from .core import FlowError
+from .core import FlowError, Issue
 
-__all__ = ["names", "rundir", "resolve", "path_of", "spf_file", "analysed", "deck_text", "deck_path"]
+__all__ = ["names", "rundir", "check_rundir", "seen", "resolve", "path_of", "spf_file", "analysed", "deck_text",
+           "deck_path"]
 
 
 def names(setup):
@@ -23,8 +24,36 @@ def names(setup):
 
 
 def rundir(setup):
-    """The directory `xa` starts in, absolute."""
-    return os.path.abspath(setup.run.rundir or setup.extraction.workdir)
+    """The EMIR folder, in which `xa` starts, absolute; FlowError when the field is empty."""
+    if not setup.run.rundir.strip():
+        raise FlowError("run.rundir is empty: name the EMIR folder of this run (--rundir DIR)")
+    return core.join(setup.extraction.workdir, os.path.expanduser(setup.run.rundir))
+
+
+def check_rundir(setup, problems, warnings, needed=False):
+    """Rules of the EMIR folder; True when it has a usable name. needed: it must be there now."""
+    try:
+        path = rundir(setup)
+    except FlowError as e:
+        problems.append(Issue("run.rundir", str(e)))
+        return False
+    if core.has_control(path):
+        problems.append(Issue("run.rundir", "run.rundir holds a line break or control character: %r" % path))
+        return False
+    if any(c.isspace() for c in setup.run.rundir):
+        warnings.append(Issue("run.rundir", "run.rundir holds white space: %r" % setup.run.rundir))
+    if os.path.isdir(path) or not os.path.isdir(setup.extraction.workdir):       # the latter is reported on its own
+        return True
+    if os.path.lexists(path):
+        problems.append(Issue("run.rundir", "run.rundir: %s is not a folder" % path))
+    elif needed:
+        problems.append(Issue("run.rundir", "run.rundir: the EMIR folder %s does not exist" % path))
+    return True
+
+
+def seen(setup, path):
+    """A path as the deck and the xa command name it."""
+    return core.seen_from(rundir(setup), path, E.area(setup.extraction))
 
 
 def resolve(setup, name):
@@ -33,6 +62,12 @@ def resolve(setup, name):
         return core.join(rundir(setup), core.expand(getattr(setup.run, name), names(setup)))
     except FlowError as e:
         raise FlowError("run.%s: %s" % (name, e))
+
+
+def in_rundir(setup, text):
+    """Absolute path of a file field of another section that is seen from the EMIR folder."""
+    text = E.expand(text, setup.extraction)
+    return os.path.normpath(text) if os.path.isabs(text) else core.join(rundir(setup), text)
 
 
 def deck_path(setup):
@@ -54,9 +89,9 @@ def path_of(setup, what):
     if what == "netlist":
         return resolve(setup, "netlist") if setup.run.netlist else E.resolve(ex, ex.cdl_file)
     if what == "instance":
-        return E.resolve(ex, setup.subckt.subckt_file)
+        return in_rundir(setup, setup.subckt.subckt_file)
     if what == "vector":
-        return E.resolve(ex, setup.vec.vec_file)
+        return in_rundir(setup, setup.vec.vec_file)
     return spf_file(setup) if what == "spf" else resolve(setup, "models")
 
 
@@ -67,19 +102,19 @@ def analysed(setup):
 
 def deck_text(setup):
     """Text of the deck; FlowError for an unknown placeholder."""
-    run, base = setup.run, rundir(setup)
+    run = setup.run
 
-    def seen(what):
-        return core.seen_from(base, path_of(setup, what))
+    def file(what):
+        return seen(setup, path_of(setup, what))
     commands = []
     if run.use_vec:
-        commands += [(XA.VECTOR_FILE, seen("vector")), (XA.VECTOR_MODE, run.vec_mode)]
-    commands += [(XA.BACK_ANNOTATION, seen("spf")), (XA.POWERNET_REPORT, "1")]
+        commands += [(XA.VECTOR_FILE, file("vector")), (XA.VECTOR_MODE, run.vec_mode)]
+    commands += [(XA.BACK_ANNOTATION, file("spf")), (XA.POWERNET_REPORT, "1")]
     nodes = ["%s.%s" % (setup.subckt.instance, net) for net in analysed(setup)]
     commands += [(XA.SUPPLY_NODE, node) for node in nodes]
     commands += [(entry, net) for entry in (XA.SELECT_NET, XA.POWER_NET) for net in analysed(setup)]
     off = "" if run.mode == "emir" else "*"
-    models = [XA.include(seen("models"), run.model_syntax == "spectre")]
+    models = [XA.include(file("models"), run.model_syntax == "spectre")]
     if run.model_syntax == "spectre":
         models = [XA.LANG_SPECTRE] + models + [XA.LANG_SPICE]
     blocks = [
@@ -87,7 +122,7 @@ def deck_text(setup):
         [XA.temperature(run.temp), XA.transient(run.tran_step, run.tran_stop)],
         models,
         [(off if entry.emir_only else "") + XA.deck_command(entry, value) for entry, value in commands],
-        [XA.include(seen("netlist")), XA.include(seen("instance"))],
+        [XA.include(file("netlist")), XA.include(file("instance"))],
         [XA.dc_source(net, voltage) for net, voltage, _ in run.supplies],
         _lines(run.probes) + [XA.supply_probe(node) for node in nodes],
         _lines(run.extra_lines)]

@@ -5,11 +5,13 @@ lpe (no Qt). The chain with the other preprocessing steps is in prep.py.
 Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known); every switch and cfg key is unchecked
 and comes from the registry xcalibre.py. Nothing here starts a process.
 
+The three commands start in the verification folder and every path here is seen from it; the folder is made by the
+step config (prep.py).
 emir.cfg is written before a run that includes the LPE step: write_cfg(ex, force) raises CfgForeignError for a file
-the tool did not write; save the setup after it (ownership hash).
+the tool did not write; save the setup after it (ownership hash). prep.write_cfg covers a folder still to be made.
 A step is judged from the files it leaves, not from its exit code alone and never from console messages: before a
 step starts, the signature of its outputs is recorded (modification time, size, inode, change time); an output is
-fresh when the signature changed. No wall clock is involved (the work directory may be on a file server with another
+fresh when the signature changed. No wall clock is involved (the folder may be on a file server with another
 clock).
 """
 import glob
@@ -23,7 +25,8 @@ from . import xcalibre as X
 from .core import GZIP_MAGIC, Check, FlowError, ForeignFileError, Issue, command_line, sha256
 from .setup import atomic_write_text
 
-__all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "resolve", "step_command",
+__all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "verif_dir", "area", "resolve",
+           "step_command",
            "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg", "validate", "validate_cfg",
            "cfg_state", "write_cfg", "run_dir", "spf_pattern", "spf_files", "spf_path", "Judge"]
 
@@ -48,9 +51,23 @@ def expand(text, ex, escape=None):
     return core.expand(text, names(ex), escape)
 
 
+def verif_dir(ex):
+    """The verification folder, absolute; FlowError when the field is empty."""
+    if not ex.verif_dir.strip():
+        raise FlowError("verif_dir is empty: name the verification folder (--verif-dir DIR)")
+    return core.join(ex.workdir, os.path.expanduser(ex.verif_dir))
+
+
+def area(ex):
+    """The directory inside which generated files name each other with `..` (core.seen_from). '' when the verification
+    folder is the work area itself: that is the layout of a version 1 setup, which used absolute paths."""
+    work = os.path.abspath(ex.workdir)
+    return "" if not ex.verif_dir.strip() or verif_dir(ex) == work else work
+
+
 def resolve(ex, text):
-    """Absolute path of a path field after placeholder expansion, seen from the work directory."""
-    return core.join(ex.workdir, expand(text, ex))
+    """Absolute path of a path field after placeholder expansion, seen from the verification folder."""
+    return core.join(verif_dir(ex), expand(text, ex))
 
 
 def cfg_path(ex):
@@ -69,14 +86,14 @@ def spf_pattern(ex):
 
 def spf_files(ex):
     """Files (absolute, sorted) matching the power SPF field."""
-    return core.matches(ex.workdir, spf_pattern(ex)) if ex.spf_file else []
+    return core.matches(verif_dir(ex), spf_pattern(ex)) if ex.spf_file else []
 
 
 def spf_path(ex):
     """The one power SPF file; FlowError when the field is empty or does not match exactly one file."""
     if not ex.spf_file:
         raise FlowError(NO_SPF)
-    return core.one_match(ex.workdir, spf_pattern(ex), "spf_file")
+    return core.one_match(verif_dir(ex), spf_pattern(ex), "spf_file")
 
 
 def selected_steps(ex, steps=None):
@@ -114,7 +131,7 @@ def cfg_text(ex):
     return "".join("%s: %s\n" % (k, v) for k, v in ex.cfg)
 
 
-def _cfg_sha256(ex):
+def cfg_sha256(ex):
     return sha256(cfg_text(ex).encode("utf-8", "backslashreplace"))
 
 
@@ -188,7 +205,7 @@ def cfg_state(ex):
             sha = sha256(fh.read())
     except OSError:
         return "foreign"
-    if sha == _cfg_sha256(ex):
+    if sha == cfg_sha256(ex):
         return "same"
     return "owned" if ex.cfg_written_sha256 and sha == ex.cfg_written_sha256 else "foreign"
 
@@ -206,7 +223,7 @@ def write_cfg(ex, force=False):
         raise CfgForeignError(core.foreign_text(path))
     if state != "same":
         atomic_write_text(path, cfg_text(ex))
-    ex.cfg_written_sha256 = _cfg_sha256(ex)
+    ex.cfg_written_sha256 = cfg_sha256(ex)
     return path
 
 
@@ -216,9 +233,10 @@ def _uses(text, name):
 
 
 def validate_cfg(ex):
-    """(problems, warnings) of what write_cfg needs: work directory, cfg file field, cfg pairs."""
+    """(problems, warnings) of what write_cfg needs: folders, cfg file field, cfg pairs."""
     problems, warnings = [], []
     check_workdir(ex, problems, warnings)
+    check_verif_dir(ex, problems, warnings)
     for name in PLACEHOLDERS:
         if _uses(ex.cfg_file, name):
             core.check_name(name, getattr(ex, name), problems)
@@ -228,25 +246,50 @@ def validate_cfg(ex):
 
 
 def check_workdir(ex, problems, warnings):
-    core.check_directory("workdir", ex.workdir, "work directory", problems, warnings)
+    core.check_directory("workdir", ex.workdir, "work area", problems, warnings)
 
 
-def check_xcalibre(ex, problems, warnings):
-    core.check_command("xcalibre", ex.xcalibre, "xcalibre command", ex.workdir, problems, warnings)
+def check_verif_dir(ex, problems, warnings, made=False):
+    """True when the verification folder is there. made: a step before these makes it."""
+    try:
+        path = verif_dir(ex)
+    except FlowError as e:
+        problems.append(Issue("verif_dir", str(e)))
+        return False
+    if core.has_control(ex.verif_dir):
+        problems.append(Issue("verif_dir", "verif_dir holds a line break or control character: %r" % ex.verif_dir))
+        return False
+    if any(c.isspace() for c in ex.verif_dir):
+        warnings.append(Issue("verif_dir", "verif_dir holds white space: %r" % ex.verif_dir))
+    if os.path.isdir(path):
+        return True
+    if not os.path.isdir(ex.workdir):
+        return False                                          # reported with the work area
+    if os.path.lexists(path):
+        problems.append(Issue("verif_dir", "verif_dir: %s is not a folder" % path))
+    elif not made:
+        problems.append(Issue("verif_dir", "verif_dir: the verification folder %s does not exist: the step %s makes it"
+                              % (path, X.STEP_TITLES[X.CONFIG_STEP])))
+    return False
 
 
-def validate(ex, steps=None):
+def check_xcalibre(ex, cwd, problems, warnings):
+    core.check_command("xcalibre", ex.xcalibre, "xcalibre command", cwd, problems, warnings)
+
+
+def validate(ex, steps=None, made=False):
     """(problems, warnings) of the extraction steps `steps` (default: the selected ones), lists of Issue. Problems
-    block a run."""
+    block a run. made: the step config runs before them and makes the verification folder."""
     problems, warnings = [], []
     steps = selected_steps(ex, steps)
     if not steps:
         problems.append(Issue("steps", "steps: no step is selected"))
     lpe = "lpe" in steps
     check_workdir(ex, problems, warnings)
+    there = check_verif_dir(ex, problems, warnings, made)
 
     # ---- command and extra arguments
-    check_xcalibre(ex, problems, warnings)
+    check_xcalibre(ex, verif_dir(ex) if there else ex.workdir, problems, warnings)
     for s in steps:
         core.check_words("extra_args:" + s, ex.extra_args.get(s, ""), "extra arguments of step %s" % s, problems,
                          warnings)
@@ -293,7 +336,7 @@ def validate(ex, steps=None):
         # ---- input files of a step that is not part of this run
         for s in X.switches("lpe"):
             maker = X.producer(s.field) if s.role == "input" else ""
-            if not maker or maker in steps or s.field not in paths or not os.path.isdir(ex.workdir):
+            if not maker or maker in steps or s.field not in paths or not (there or made):
                 continue
             path = resolve(ex, getattr(ex, s.field))
             try:
@@ -363,7 +406,7 @@ class Judge(object):
                     self.cfg_sha = sha256(fh.read())
             except OSError as e:
                 self.cfg_sha = "unreadable (%s)" % (e.strerror or e)
-            want = _cfg_sha256(self.ex)
+            want = cfg_sha256(self.ex)
             if self.cfg_sha != want:              # a long run whose result would be refused is not started
                 raise ExtractError("%s was changed during the run and does not hold the config of this setup "
                                    "(SHA-256 on disk %s, expected %s)" % (cfg_path(self.ex), self._short(), want[:12]))
@@ -383,7 +426,7 @@ class Judge(object):
 
     def _fresh(self, now):
         """now: {path: signature} of the files that exist."""
-        stale = [os.path.relpath(p, os.path.abspath(self.ex.workdir)) for p in sorted(now)
+        stale = [os.path.relpath(p, verif_dir(self.ex)) for p in sorted(now)
                  if self.old.get(p) == now[p]]
         return self._check("fresh", not stale, "unchanged: " + core.some(stale) if stale else "new or rewritten",
                            "written by this step")
@@ -414,7 +457,7 @@ class Judge(object):
         return checks + [self._check(content, head == GDS_HEADER, head.hex() or "nothing", expected)]
 
     def _lpe(self):
-        want = _cfg_sha256(self.ex)
+        want = cfg_sha256(self.ex)
         checks = [self._check("cfg", self.cfg_sha == want, self._short(), want[:12])]
         if not self.ex.spf_file:
             return checks + [self._check("output", "SKIP", "spf_file not set", "a file with content"),
@@ -425,7 +468,7 @@ class Judge(object):
             return checks + [self._check("output", False, "no file matching %s" % expand(self.ex.spf_file, self.ex),
                                          "a file with content"),
                              self._check("fresh", "SKIP", "no file", "written by this step")]
-        base = os.path.abspath(self.ex.workdir)
+        base = verif_dir(self.ex)
         empty = [os.path.relpath(p, base) for p, sig in now.items() if sig[1] == 0]
         got = "empty: " + core.some(empty) if empty else "%d file(s), %d bytes: %s" % (
             len(now), sum(sig[1] for sig in now.values()), core.some([os.path.relpath(p, base) for p in now]))

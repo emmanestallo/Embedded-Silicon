@@ -65,7 +65,7 @@ FALSE_WORDS = ("0", "no", "false", "off")
 # ---- names read from the RA Tcl file; only the window line is ever changed
 RATCL_WINDOWS = Entry("swin", "start and stop of each phase II window", True, "CR p. 221")
 RATCL_TEMP = Entry("temp", "temperature line of the RA Tcl file")
-RATCL_SOURCE = Entry("source", "rule file, path seen from the run directory")
+RATCL_SOURCE = Entry("source", "rule file, path seen from the EMIR folder")
 RATCL = (RATCL_WINDOWS, RATCL_TEMP, RATCL_SOURCE)
 
 SSL2_VARIABLE = "XA_SSL2"                     # UG p. 35-36: shorts resistors below 0.1 ohm; recorded with the run

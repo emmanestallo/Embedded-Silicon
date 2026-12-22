@@ -37,34 +37,34 @@ sys.path.insert(0, ROOT)
 NAMES = ("prep_extraction", "prep_signals", "run_setup", "run_result")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
-# the files a real flow brings along, all invented
+# the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
 FILES = {
-    "cds.lib": "DEFINE mylib ./mylib\n",
-    "work/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
-    "work/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
+    "work/cds.lib": "DEFINE mylib ./mylib\n",
+    "work/emir_mycell/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
+    "work/emir_mycell/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
                        "$upscope $end\n$enddefinitions $end\n#0\n",
-    "work/models.list": "// synthetic\n",
-    "work/rules.tcl": "# synthetic\n",
-    "work/ra.ratcl": "# synthetic\ntemp 125\nsource rules.tcl\nswin 1n 2n\n",
-    "work/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
+    "work/emir_mycell/models.list": "// synthetic\n",
+    "work/emir_mycell/rules.tcl": "# synthetic\n",
+    "work/emir_mycell/ra.ratcl": "# synthetic\ntemp 125\nsource rules.tcl\nswin 1n 2n\n",
+    "work/emir_mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
 }
 SETUP = {
-    "version": 1,
+    "version": 2,
     "extraction": {"lib": "mylib", "cell": "mycell"},
     "config": {"tech": "mynode"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
-    "run": {"mode": "emir", "tran_step": "10n", "tran_stop": "2.5u", "models": "models.list", "use_vec": True,
-            "supplies": [["VSS", "0", False], ["VDD", "0.9", True]], "windows": [["1.2u", "1.3u"], ["1.8u", "1.9u"]],
+    "run": {"rundir": "emir_mycell", "mode": "emir", "tran_step": "10n", "tran_stop": "2.5u",
+            "models": "models.list", "use_vec": True, "supplies": [["VSS", "0", False], ["VDD", "0.9", True]],
+            "windows": [["1.2u", "1.3u"], ["1.8u", "1.9u"]],
             "done_text": "run complete"},
 }
-STEPS = ("cdl", "gds", "lpe", "subckt", "sig", "vec")
 
 
 def make_demo_dir():
     """(temporary directory, setup file): the stubs on PATH, Qt settings kept inside."""
     top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_"))
-    for name in ("bin", "work"):
+    for name in ("bin", "work/emir_mycell"):
         os.makedirs(os.path.join(top, name))
     for command, stub in (("xcalibre", "fake_xcalibre.py"), ("vcd2vec", "fake_vcd2vec.py"), ("xa", "fake_xa.py")):
         script = os.path.join(top, "bin", command)
@@ -77,7 +77,7 @@ def make_demo_dir():
             fh.write(text)
     path = os.path.join(top, "work", "emirtool.json")
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(dict(SETUP, extraction=dict(SETUP["extraction"], steps=dict((s, True) for s in STEPS[:3]))), fh)
+        json.dump(SETUP, fh)
     os.environ["PATH"] = os.path.join(top, "bin") + os.pathsep + os.environ.get("PATH", "")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(top, "config")
     os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_OUT": "mycell.pwr.spf", "FAKE_VCD2VEC": "",
@@ -116,7 +116,7 @@ def shoot(out):
         theme.apply(app, "light", persist=False)
         setup = open_setup(setup_path)
         for step in prep.STEPS:
-            prep.set_step(setup, step, step in STEPS)
+            prep.set_step(setup, step, True)
         win = MainWindow(setup)
         win.resize(*SIZE)
         win.show()

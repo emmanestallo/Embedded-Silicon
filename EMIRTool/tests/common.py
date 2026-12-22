@@ -51,7 +51,8 @@ def wait_for(condition, timeout=20.0):
 
 
 class WorkDir(unittest.TestCase):
-    """self.d: work directory (with a blank); self.ex: a valid setup that uses the stub; self.trace(): its calls."""
+    """self.d: work area (with a blank); self.ex: a valid setup that uses the stub; self.trace(): its calls. All
+    folders are the work area, as with a setup file of version 1; test_layout.py covers the three folders."""
 
     def setUp(self):
         td = tempfile.TemporaryDirectory(prefix="emir tool ")
@@ -62,7 +63,7 @@ class WorkDir(unittest.TestCase):
                                            "FAKE_XCALIBRE_LPE_OUT": "mycell.spf", "PYTHONDONTWRITEBYTECODE": "1"})
         env.start()
         self.addCleanup(env.stop)
-        self.ex = Extraction(workdir=self.d, xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
+        self.ex = Extraction(workdir=self.d, verif_dir=".", xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
                              spf_file="{cell}.spf")
 
     def install(self, name="xcalibre"):
@@ -100,7 +101,7 @@ VCD = (b"$date\n  a day\n$end\n$timescale 1ps $end\n$scope module tb $end\n$var 
 
 
 class FlowDir(WorkDir):
-    """A valid setup (self.s) of the whole flow with the stubs and all hand-made files in the work directory."""
+    """A valid setup (self.s) of the whole flow with the stubs and all hand-made files in the work area."""
 
     def setUp(self):
         super(FlowDir, self).setUp()
@@ -111,7 +112,8 @@ class FlowDir(WorkDir):
         self.addCleanup(env.stop)
         self.ex.spf_file = "{cell}.pwr.spf"
         self.s = s = Setup(self.ex, self.path("emirtool.json"))
-        s.config.tech, s.config.cdslib = "mynode", "cds.lib"
+        s.config.tech, s.config.cdslib, s.config.config_output = "mynode", "cds.lib", ".config"
+        s.run.rundir = "."
         s.sig.vih = s.sig.voh = "0.9"
         s.sig.scope = "tb.dut.u1"
         s.vec.vcd2vec, s.vec.vcd_file = FAKE_VCD2VEC, "{cell}.vcd"

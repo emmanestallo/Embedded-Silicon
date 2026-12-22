@@ -31,7 +31,7 @@ class Commands(WorkDir):
             E.step_command(ex, "drc")
 
     def test_expand_and_resolve(self):
-        ex = Extraction(workdir=self.d, lib="{cell}", cell="c")
+        ex = Extraction(workdir=self.d, verif_dir=".", lib="{cell}", cell="c")
         self.assertEqual(E.expand("{lib}/{cell}.x", ex), "{cell}/c.x")            # one pass
         for bad in ("{", "a}", "{}", "{Cell}", "{lib_name}", "{{cell}}", "{cell!r}"):
             with self.assertRaises(E.ExtractError, msg=bad):

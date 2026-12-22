@@ -127,6 +127,7 @@ class GuiBase(FlowDir):
     def ready(self, **overrides):
         """A window whose setup can run with the stub."""
         return self.open(**dict({"xcalibre": FAKE_CMD, "lib": "mylib", "cell": "mycell",
+                                 "verif_dir": ".",
                                  "spf_file": "{cell}.pwr.spf"}, **overrides))
 
     def flow(self, *steps, **run):
@@ -264,7 +265,7 @@ class Form(GuiBase):
             if kind in ("FieldEdit", "TextBox"):
                 self.type(key, "x_" + key.replace(":", "").replace(".", "_"))
                 got = w.setup.get(key)
-                if key in ("workdir", "run.rundir"):
+                if key == "workdir":
                     self.assertTrue(os.path.isabs(got), key)
                     got = os.path.basename(got)
                 self.assertEqual(got, "x_" + key.replace(":", "").replace(".", "_"), key)
@@ -351,7 +352,8 @@ class Form(GuiBase):
         w.prep.pick_btn.click()
         self.assertEqual(seen, [["tb", "tb.dut", "tb.dut.u1", "tb.dut.u2"]])
         self.assertEqual((w.setup.vec.vcd_file, w.setup.sig.scope, self.field("sig.scope").text()),
-                         ("mycell.vcd", "tb.dut.u2", "tb.dut.u2"))
+                         (self.file, "tb.dut.u2", "tb.dut.u2"))        # absolute without an EMIR folder
+        self.type("run.rundir", ".")
         self.file = self.write("x.vcd", b"no header\n")
         self.type("vec.vcd_file", "x.vcd")
         w.prep.pick_btn.click()
@@ -463,6 +465,44 @@ class Form(GuiBase):
         w.tabs.setCurrentIndex(1)                                         # the design row belongs to both tabs
         self.assertTrue(all(self.field(f).isVisible() for f in ("workdir", "lib", "cell")))
 
+    def test_design_block(self):
+        """The three folder fields write their settings; states and previews follow."""
+        self.s.config.config_output = ""
+        w = self.flow("config", "cdl")
+        states = w.folder_states
+        self.assertEqual([k for k in states], ["workdir", "verif_dir", "run.rundir"])
+        self.assertEqual([s.full_text() for s in states.values()], ["exists"] * 3)
+        self.type("verif_dir", "verification")
+        self.type("run.rundir", "emir_mycell")
+        ex, run = w.setup.extraction, w.setup.run
+        self.assertEqual((ex.workdir, ex.verif_dir, run.rundir), (self.d, "verification", "emir_mycell"))
+        self.assertEqual([s.full_text() for s in states.values()], [
+            "exists", "not there: Technology config makes it", "not there: made with its first file"])
+        self.assertIn(self.path("emir_mycell"), states["run.rundir"].toolTip())
+        self.assertEqual(w.problems, [])                      # the step config is checked
+        self.check_step("config", False)
+        self.assertEqual([p.field for p in w.problems], ["verif_dir"])
+        self.assertTrue(self.field("verif_dir").property("error"))
+        self.check_step("config", True)
+        w.prep.select("cdl")
+        self.assertEqual(w.prep.forms["cdl"].states["cdl_file"].path.full_text(),
+                         self.path("verification", "CDLOUT", "mycell.cdl"))
+        self.run_to_end()
+        self.assertEqual(states["verif_dir"].full_text(), "exists")
+        self.assertEqual([c["cwd"] for c in self.trace()], [self.d, self.path("verification")])
+        w.tabs.setCurrentIndex(1)
+        self.assertIn(".include ../verification/CDLOUT/mycell.cdl\n.include I0.subckt", w.run_tab.deck.text())
+        self.assertEqual([p.field for p in w.problems][0], "run.rundir")
+        os.mkdir(self.path("emir_mycell"))
+        w.refresh()
+        self.assertNotIn("run.rundir", [p.field for p in w.problems])
+        self.type("run.rundir", "")
+        self.assertEqual(states["run.rundir"].full_text(), "not named")
+        self.assertEqual([p.field for p in w.problems], ["run.rundir"] + [p.field for p in w.problems][1:])
+        self.assertEqual(self.field("run.rundir").placeholderText(), "a folder beside the verification folder")
+        self.assertTrue(all(self.field(f).isVisible() for f in ("workdir", "verif_dir", "run.rundir", "lib", "cell")))
+        self.assertEqual(json.loads(w.setup.dumps(self.d))["run"]["rundir"], "")
+
     def test_existing_setup_and_overrides(self):
         self.ex.corner = "slow"
         self.ex.steps["cdl"] = False
@@ -571,8 +611,9 @@ class Form(GuiBase):
         w.panel.commands_btn.click()
         title, text = self.shown[0]
         ex = w.setup.extraction
-        lines = [E.command_line(E.step_command(ex, s)) for s in ("cdl", "lpe")]
-        self.assertIn("\n".join(lines), text)
+        for s in ("cdl", "lpe"):
+            self.assertIn("# %s, started in %s\n%s\n" % (P.TITLES[s], self.d, E.command_line(E.step_command(ex, s))),
+                          text)
         self.assertNotIn("-gds", text)
         self.assertTrue(text.endswith(E.cfg_text(ex)))
 
@@ -942,7 +983,7 @@ class RunTab(GuiBase):
         self.assertEqual((tab.deck.text(), tab.command.text()),
                          (plan.deck_text.rstrip("\n"), core.command_line(plan.argv)))
         self.assertEqual(tab.notes.text().split("\n"), xarun.notes(w.setup, plan))
-        self.assertEqual(self.field("run.netlist").placeholderText(), "./CDLOUT/mycell.cdl")
+        self.assertEqual(self.field("run.netlist").placeholderText(), "CDLOUT/mycell.cdl")
         self.assertEqual(tab.instance.full_text(), "XI0")
         self.assertIn(XA.RATCL_WINDOWS.name + " 1n 2n", tab.ratcl_lines.text())
         self.assertIn("ra.ratcl", tab.in_force.full_text())
@@ -1011,11 +1052,14 @@ class RunTab(GuiBase):
         w = self.on_run_tab()
         os.makedirs(self.path("sim"))
         self.file = self.path("sim")
-        w.binder.browse("run.rundir", "x", True)
-        self.assertEqual((w.setup.run.rundir, self.field("run.rundir").text()), (self.path("sim"),) * 2)
+        w.binder.browse("workdir", "x", True)
+        self.assertEqual((w.setup.extraction.workdir, self.field("workdir").text()), (self.path("sim"),) * 2)
+        self.file = self.d
+        w.binder.browse("workdir", "x", True)
+        self.type("run.rundir", "sim")
         self.file = self.write("sim/my.list", b"x\n")
         w.binder.browse("run.models", "x")
-        self.assertEqual(w.setup.run.models, "my.list")                   # seen from the run directory
+        self.assertEqual(w.setup.run.models, "my.list")                   # seen from the EMIR folder
         self.file = ""
         w.binder.browse("run.models", "x")
         self.assertEqual(w.setup.run.models, "my.list")

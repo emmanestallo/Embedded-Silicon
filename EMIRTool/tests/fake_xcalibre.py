@@ -4,14 +4,18 @@ fake_xcalibre.py -- stub of the extraction wrapper for the EMIRTool tests (never
 
 Started like the wrapper: fake_xcalibre.py -config|-cdl|-gds|-lpe [switch value ...].
 Without a scenario it writes
-  -config  a file `.config` in the current directory; the -cdslib file must exist
+  -config  the folder `verification` in the current directory, unless it is there, and a file at the path
+           FAKE_XCALIBRE_CONFIG_OUT (default `.config`); the -cdslib file must exist, seen from the current directory
+           or from that folder
   -cdl  a small CDL with `.SUBCKT <cell> A B VDD VSS` at the path of -s
   -gds  a file starting with a GDSII HEADER record at the path of -l
-  -lpe  a small SPF file with the same .SUBCKT line at the path FAKE_XCALIBRE_LPE_OUT (relative to the current directory; none when unset)
-It creates no directory: the tool has to.
+  -lpe  a small SPF file with the same .SUBCKT line at the path FAKE_XCALIBRE_LPE_OUT (relative to the current
+           directory; none when unset)
+It creates no other directory: the tool has to.
 
 Environment FAKE_XCALIBRE, comma-separated directives (<step> is config, cdl, gds or lpe):
   exit-<step>=<n>     exit code n of that step (the files are written as usual)
+  no-folder           -config makes no folder
   no-output-<step>    write no output file (an existing one stays untouched)
   stale-<step>        the same, as the name of the scenario with an existing output
   empty-<step>        write an empty output file
@@ -78,10 +82,12 @@ def main(argv):
 
     cell = value("-cell")
     if step == "config":
-        if not os.path.isfile(value("-cdslib")):
+        if "no-folder" not in do and not os.path.isdir("verification"):
+            os.mkdir("verification")
+        if not any(os.path.isfile(os.path.normpath(os.path.join(d, value("-cdslib")))) for d in ("", "verification")):
             print("fake_xcalibre: no cds.lib", file=sys.stderr)
             return 1
-        path, data = ".config", ("tech %s\n" % value("-tech")).encode()
+        path, data = os.environ.get("FAKE_XCALIBRE_CONFIG_OUT", ".config"), ("tech %s\n" % value("-tech")).encode()
     elif step == "cdl":
         path = value("-s")
         data = ("* fake netlist\n.SUBCKT %s A B VDD VSS\nR1 A B 1\n.ENDS\n"

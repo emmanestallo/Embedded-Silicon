@@ -1,5 +1,5 @@
 """
-mainwindow.py -- the window: header, design row, the tabs Preprocessing and Run, run panel, status bar.
+mainwindow.py -- the window: header, design block, the tabs Preprocessing and Run, run panel, status bar.
 
 The window holds one Setup object (self.setup), the single source of truth: forms.Binder and the tabs edit it and call
 changed(), which saves it (debounced 500 ms, atomic) and refreshes the window (debounced 150 ms, because validation and
@@ -39,7 +39,7 @@ AUTOSAVE_MS = 500
 REFRESH_MS = 150
 POLL_MS = 100
 TITLES = {"prep": "Preprocessing", "run": "Run"}
-DESIGN = ("workdir", "lib", "cell")
+DESIGN = ("workdir", "verif_dir", "run.rundir", "lib", "cell")
 EVENTS_PER_POLL = 5000                    # a chatty command must not freeze the window
 
 
@@ -114,7 +114,7 @@ class MainWindow(QtWidgets.QMainWindow):
         head.addWidget(self.badge)
         lay.addLayout(head)
         self.binder = Binder(self.setup, self.changed, self)
-        lay.addLayout(self._design_row())
+        lay.addLayout(self._design_block())
         self.split = QtWidgets.QSplitter(Qt.Orientation.Vertical)
         self.tabs = QtWidgets.QTabWidget()
         self.prep = PrepTab(self.setup, self.binder, self)
@@ -132,7 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.split.setChildrenCollapsible(False)
         lay.addWidget(self.split, 1)
         self.setCentralWidget(central)
-        self.split.setSizes([510, 215])
+        self.split.setSizes([500, 170])
         self.tabs.currentChanged.connect(self._tab_changed)
         self.panel.run_btn.clicked.connect(lambda _=False: self.run())
         self.panel.stop_btn.clicked.connect(lambda _=False: self.stop())
@@ -146,24 +146,38 @@ class MainWindow(QtWidgets.QMainWindow):
             shortcut(seq, self, slot)
         self._theme_text()
 
-    def _design_row(self):
-        row = QtWidgets.QHBoxLayout()
-        row.setContentsMargins(8, 0, 8, 4)
-        row.setSpacing(8)
-        for key, stretch in zip(DESIGN, (3, 1, 1)):
+    def _design_block(self):
+        """The work area on the first row, its folders and the design on the second; below each folder its state."""
+        grid = QtWidgets.QGridLayout()
+        grid.setContentsMargins(8, 0, 8, 2)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(1)
+        self.folder_states = {}
+        for k, key in enumerate(DESIGN):
             label, tip, _ = texts(key)
             lab = QtWidgets.QLabel(label)
             lab.setToolTip(tip)
             edit = self.binder.line(key)
             lab.setBuddy(edit)
-            row.addWidget(lab)
-            row.addWidget(edit, stretch)
+            row, col = (0, 0) if key == "workdir" else (2, 2 * (k - 1))
+            grid.addWidget(lab, row, col)
             if key == "workdir":
+                cell = QtWidgets.QHBoxLayout()
+                cell.setSpacing(6)
+                cell.addWidget(edit, 1)
                 self.browse_btn = tool_button(
-                    "Browse…", lambda: self.binder.browse("workdir", "Work directory", True),
-                    "Choose the work directory", True)
-                row.addWidget(self.browse_btn)
-        return row
+                    "Browse…", lambda: self.binder.browse("workdir", "Work area", True), "Choose the work area", True)
+                cell.addWidget(self.browse_btn)
+                grid.addLayout(cell, row, 1, 1, 7)
+            else:
+                grid.addWidget(edit, row, col + 1)
+            if key not in ("lib", "cell"):
+                state = self.folder_states[key] = ElidedLabel()
+                state.setObjectName("hint")
+                grid.addWidget(state, row + 1, col + 1)
+        for col, stretch in ((1, 3), (3, 3), (5, 2), (7, 2)):
+            grid.setColumnStretch(col, stretch)
+        return grid
 
     def current(self):
         """The tab on screen: 'prep' or 'run'."""
@@ -246,14 +260,15 @@ class MainWindow(QtWidgets.QMainWindow):
         lines = []
         for step in P.selected_steps(self.setup):
             try:
-                lines.append(core.command_line(P.step_command(self.setup, step)))
+                lines += ["# %s, started in %s" % (P.TITLES[step], P.step_dir(self.setup, step)),
+                          core.command_line(P.step_command(self.setup, step))]
             except core.FlowError as e:
                 lines.append("# %s: no command: %s" % (step, e))
         for f in P.file_texts(self.setup):
             lines += ["", "# %s: %s" % (P.TITLES[f.step], f.path or f.state)] + ([f.text] if f.text else [])
         self.show_text("Commands", "\n".join(lines) or "No step is checked.",
-                       "Commands of the checked steps, started one after another in %s, and the files EMIRTool writes "
-                       "for them." % self.setup.extraction.workdir)
+                       "Commands of the checked steps, started one after another, and the files EMIRTool writes for "
+                       "them.")
 
     def show_entry(self, which, key):
         """Checks and end of the console log of a row of a run table."""
@@ -304,6 +319,9 @@ class MainWindow(QtWidgets.QMainWindow):
             by_field.setdefault(i.field, []).append(i.text)
         by_field = dict((f, "\n".join(t)) for f, t in by_field.items())
         self.binder.mark(by_field)
+        for field, path, state in P.folders(self.setup):
+            self.folder_states[field].set_full_text(state)
+            self.folder_states[field].setToolTip("\n".join(t for t in (path, state) if t))
         (self.prep if which == "prep" else self.run_tab).refresh(by_field)
         self._update_buttons()
         if self._problems_dialog is not None and self._problems_dialog.isVisible():
@@ -358,7 +376,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
             self.runner = runner_mod.JobRunner()
             self.jobs, self.running = jobs, which
-            self.message("Running %s in %s" % ("the preprocessing" if which == "prep" else "XA", jobs[0].cwd))
+            self.message("Running %s in %s" % (("the preprocessing", self.setup.extraction.workdir) if which == "prep"
+                                               else ("XA", jobs[0].cwd)))
             self.runner.submit_chain(jobs)
             self._poll.start()
             self.refresh()
@@ -376,7 +395,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _prep_jobs(self, force):
         """Config file, setup file, jobs and rows of the checked steps."""
         if "lpe" in P.selected_steps(self.setup):
-            self.log("config file: %s" % E.write_cfg(self.setup.extraction, force))
+            self.log("config file: %s" % P.write_cfg(self.setup, force=force))
         if not self._saved():
             return []
         jobs = P.build_run(self.setup, setup_path=self.setup.path, force=force)

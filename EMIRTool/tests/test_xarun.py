@@ -67,11 +67,11 @@ class Deck(RunDir):
 
     def test_paths_seen_from_the_run_directory(self):
         os.mkdir(self.path("sim"))
-        self.s.run.rundir = self.path("sim")
+        self.s.run.rundir, self.s.subckt.subckt_file = self.path("sim"), "../I0.subckt"
         text = D.deck_text(self.s)
         self.assertIn(".include %s\n.include %s\n" % (self.path("CDLOUT/mycell.cdl"), self.path("I0.subckt")), text)
         self.assertIn("include models.list\n", text)
-        self.s.run.rundir, self.s.run.netlist = "", "net/{cell}.cdl"
+        self.s.run.rundir, self.s.run.netlist = ".", "net/{cell}.cdl"
         self.assertIn(".include net/mycell.cdl\n", D.deck_text(self.s))
 
 
@@ -165,10 +165,11 @@ class Rules(RunDir):
     def test_values(self):
         for field, text, bad in (
                 ("mode", "initial or emir", "x"), ("rundir", "does not exist", self.path("none")),
+                ("rundir", "is empty", ""), ("rundir", "not a folder", "xa.cfg"),
                 ("xa", "not found on PATH", "no-such-xa"), ("xa", "empty", ""), ("format", "quotes", "'"),
                 ("extra_args", "quotes", '"'), ("deck_file", "empty", ""), ("deck_file", "placeholder", "{run}.sp"),
                 ("deck_file", "same file", "models.list"), ("deck_file", "same file", "ra.ratcl"),
-                ("output", "unknown placeholder", "{x}"), ("output", "run directory itself", "."),
+                ("output", "unknown placeholder", "{x}"), ("output", "EMIR folder itself", "."),
                 ("output", "empty", ""), ("xa_cfg", "does not exist", "none.cfg"),
                 ("ratcl", "does not exist", "none.tcl"), ("temp", "not a number", "hot"), ("temp", "empty", ""),
                 ("tran_step", "empty", ""), ("tran_step", "above 0", "0"), ("tran_stop", "empty", ""),

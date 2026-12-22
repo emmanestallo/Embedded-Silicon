@@ -15,7 +15,8 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py --unchecked                    list every switch, command and key that is not confirmed
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
-Overrides for all modes: --workdir --lib --cell --xcalibre --spf --rundir --mode (saved only by an edit in the GUI).
+Overrides for all modes: --workarea (or --workdir) --verif-dir --rundir --lib --cell --xcalibre --spf --mode (saved
+only by an edit in the GUI). --workarea is seen from the current directory, --verif-dir and --rundir from the work area.
 SETUP is by default emirtool.json in the current directory; without that file the registry defaults are used.
 
 --write-cfg and --prep store the hash of the cfg file they wrote in the setup file (nothing else changes in it),
@@ -36,8 +37,9 @@ from . import xcalibre as X
 
 __all__ = ["main", "build_parser"]
 
-_OVERRIDES = {"workdir": "workdir", "lib": "lib", "cell": "cell", "xcalibre": "xcalibre", "spf": "spf_file",
-              "rundir": "run.rundir", "mode": "run.mode"}               # option dest -> setup field
+# option dest -> setup field
+_OVERRIDES = {"workdir": "workdir", "verif_dir": "verif_dir", "lib": "lib", "cell": "cell",
+              "xcalibre": "xcalibre", "spf": "spf_file", "rundir": "run.rundir", "mode": "run.mode"}
 
 
 def _steps(text):
@@ -75,13 +77,16 @@ def build_parser():
                         "directory that holds files")
     p.add_argument("--theme", choices=("dark", "light"), help="colour theme of the GUI (default: the last one used)")
     o = p.add_argument_group("overrides of the setup (saved only by an edit in the GUI)")
-    o.add_argument("--workdir", metavar="DIR", help="directory the commands are started in")
+    o.add_argument("--workdir", "--workarea", metavar="DIR",
+                   help="work area: holds cds.lib, the verification folder and the EMIR folder")
+    o.add_argument("--verif-dir", metavar="DIR",
+                   help="folder the extraction commands are started in, seen from the work area")
     o.add_argument("--lib", metavar="NAME", help="library")
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
     o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
                    help="power SPF file the extraction writes (path or glob)")
-    o.add_argument("--rundir", metavar="DIR", help="directory xa is started in")
+    o.add_argument("--rundir", metavar="DIR", help="EMIR folder, in which xa is started, seen from the work area")
     o.add_argument("--mode", choices=XA.MODES, help="deck of the XA run")
     p.add_argument("--version", action="version", version="EMIRTool %s" % __version__)
     return p
@@ -89,9 +94,8 @@ def build_parser():
 
 def _overrides(args):
     out = dict((k, getattr(args, o)) for o, k in _OVERRIDES.items() if getattr(args, o) is not None)
-    for key in ("workdir", "run.rundir"):
-        if out.get(key):
-            out[key] = os.path.abspath(os.path.expanduser(out[key]))
+    if out.get("workdir"):
+        out["workdir"] = os.path.abspath(os.path.expanduser(out["workdir"]))
     return out
 
 
@@ -121,11 +125,10 @@ def _report(problems, warnings):
         print("problem: %s" % p)
 
 
-def _write_cfg(setup, own, force):
-    """write_cfg and the ownership hash into the setup file; returns the path. Raises ExtractError, OSError."""
-    from .extract import write_cfg
+def _write_cfg(setup, own, steps, force):
+    """prep.write_cfg and the ownership hash into the setup file; returns the path. Raises ExtractError, OSError."""
     from .setup import Setup, SetupError
-    path = write_cfg(setup.extraction, force)
+    path = P.write_cfg(setup, steps, force)
     if own == path:                                   # not for a cfg file that only the overrides point to
         try:
             saved = Setup.load(setup.path)            # without the overrides
@@ -138,11 +141,16 @@ def _write_cfg(setup, own, force):
     return path
 
 
+def _print_folders(setup):
+    for title, (_, path, state) in zip(("work area", "verification folder", "EMIR folder"), P.folders(setup)):
+        print("%s: %s" % (title, "%s (%s)" % (path, state) if path else state))
+
+
 def _cmd_print(args, setup):
     from .core import FlowError, command_line
     problems, warnings = P.validate(setup, args.steps)
     _report(problems, warnings)
-    print("work directory: %s" % setup.extraction.workdir)
+    _print_folders(setup)
     for step in P.selected_steps(setup, args.steps):
         try:
             if step == "sig":
@@ -169,7 +177,9 @@ def _cmd_print_run(args, setup):
             print("problem: %s" % e)
     for i in xarun.confirmations(setup):
         print("needs --force: %s" % i)
-    print("run directory: %s" % p.rundir)
+    _print_folders(setup)
+    if not p.rundir:
+        return 1
     for name, value in p.env.items():
         print("environment: %s=%s" % (name, value))
     print("deck: %s (%s)" % (p.deck_path, p.deck_state))
@@ -192,7 +202,7 @@ def _cmd_write_cfg(args, setup, own):
         print("CFG FAIL: not written, %d problem(s)" % len(problems))
         return 1
     try:
-        path = _write_cfg(setup, own, args.force)
+        path = _write_cfg(setup, own, ["lpe"], args.force)
     except CfgForeignError as e:
         print("CFG FAIL: %s (--force replaces it)" % e)
         return 1
@@ -223,7 +233,7 @@ def _cmd_prep(args, setup, own):
             print("PREP FAIL: not started, %s (--force replaces it)" % asked[0])
             return 1
         if "lpe" in steps:
-            _write_cfg(setup, own, args.force)
+            _write_cfg(setup, own, steps, args.force)
         jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force)
     except (FlowError, OSError) as e:
         print("PREP FAIL: not started, %s" % e)

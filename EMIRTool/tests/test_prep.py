@@ -150,8 +150,9 @@ class Chain(FlowDir):
     def test_all_steps(self):
         self.assertEqual(self.go(ALL), "PREP PASS: 7 of 7 steps ok")
         self.assertEqual([c.name for r in self.results for c in r.checks if c.name[:3] in ("con", "sub", "sig", "vec")],
-                         ["config.exit", "config.file", "config.fresh", "subckt.cdl", "subckt.spf", "subckt.pins",
-                          "subckt.file", "sig.raw", "sig.pins", "sig.file", "vec.exit", "vec.file", "vec.fresh"])
+                         ["config.exit", "config.folder", "config.file", "config.fresh", "subckt.cdl", "subckt.spf",
+                          "subckt.pins", "subckt.file", "sig.raw", "sig.pins", "sig.file", "vec.exit", "vec.file",
+                          "vec.fresh"])
         self.assertEqual(self.trace()[0]["argv"], ["-config", "-tech", "mynode", "-cdslib", "cds.lib"])
         self.assertEqual(self.read("I0.subckt"), b"XI0 A B VDD VSS mycell\n")
         call = self.lines("vec.jsonl")[0]
@@ -203,7 +204,8 @@ class Chain(FlowDir):
         self.failed("config", "config.fresh", "unchanged", ["config"])
         os.environ["FAKE_XCALIBRE"] = ""
         self.s.config.config_output = ""
-        self.assertIn("PREP UNVERIFIED: config unverified: config.config_output is not set", self.go(["config"]))
+        self.assertEqual(self.go(["config"]), "PREP PASS: 1 of 1 steps ok")
+        self.assertEqual([c.name for c in self.results[0].checks], ["config.exit", "config.folder"])
         for do, check in (("exit=1", "vec.exit"), ("no-output", "vec.file"), ("empty", "vec.file")):
             os.environ["FAKE_VCD2VEC"] = do
             if os.path.exists(self.path("mycell.vec")):
@@ -285,7 +287,7 @@ class Rules(FlowDir):
         self.check(0, ["config"], "config.config_output", "same file", config__config_output="cds.lib")
         self.check(0, ["config"], "xcalibre", "not found on PATH", extraction__xcalibre="no-such-tool")
         self.check(0, ["config"], "config.extra_args", "quotes", config__extra_args="'")
-        self.check(1, ["config"], "config.config_output", "unverified", config__config_output="")
+        self.assertEqual([i.field for i in P.validate(self.s, ["config"])[1]], ["workdir"])
 
     def test_subckt(self):
         self.check(0, ["subckt"], "cdl_file", "does not exist and step cdl is not selected")

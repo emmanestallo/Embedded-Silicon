@@ -25,28 +25,35 @@ __all__ = ["OWN", "texts", "align", "Binder", "Form"]
 
 _COMMAND = "Command name, full path or wrapper with arguments. No shell is used: an alias is not visible to the tool."
 _EXTRA = "Further arguments, added at the end of the command (quotes as in a shell)."
-_NAMES = "{cell} and {lib} are replaced; relative to the work directory."
-_RUN_NAMES = "{cell}, {lib} and {mode} are replaced; relative to the run directory."
+_NAMES = "{cell} and {lib} are replaced; relative to the verification folder."
+_EMIR_NAMES = "{cell} and {lib} are replaced; relative to the EMIR folder."
+_RUN_NAMES = "{cell}, {lib} and {mode} are replaced; relative to the EMIR folder."
 _WINDOWS = "`%s`" % XA.RATCL_WINDOWS.name
 
 # field -> (label, tooltip, placeholder); the fields that belong to no switch
 OWN = {
-    "workdir": ("Work directory", "The preprocessing commands start here; relative paths are seen from here.", ""),
+    "workdir": ("Work area", "Directory of the user: holds cds.lib, the verification folder and the EMIR folder. The "
+                "step %s starts here." % P.TITLES[X.CONFIG_STEP], ""),
+    "verif_dir": ("Verification folder", "Folder the step %s makes; relative to the work area. The steps %s, %s and %s "
+                  "start here and their files are seen from here." % tuple(
+                      P.TITLES[s] for s in (X.CONFIG_STEP,) + X.STEPS), ""),
     "xcalibre": ("xcalibre command", _COMMAND + " One setting for the four steps that use it.", ""),
     "spf_file": (E.SPF_LABEL, "Path or pattern (* and ?) of the power SPF file this step writes. " + _NAMES +
                  " Without it the step ends 'unverified'.", "path or pattern of the file this step writes"),
-    "config.config_output": ("Technology config file", "File this step writes. " + _NAMES + " Its name is to be "
-                             "confirmed; without it the step ends 'unverified'.", "file this step writes"),
+    "config.config_output": ("Technology config file", "File this step writes. " + _NAMES + " Its name is not "
+                             "known; empty: only the exit code and the verification folder are checked.",
+                             "optional: file this step writes"),
     "config.extra_args": ("Extra arguments", _EXTRA, ""),
     "subckt.instance": ("Instance name", "Name of the cell instance at the top level; starts with X.", ""),
-    "subckt.subckt_file": ("Instance file", "File this step writes; the deck includes it. " + _NAMES, ""),
+    "subckt.subckt_file": ("Instance file", "File this step writes; the deck includes it. " + _EMIR_NAMES, ""),
     "sig.get_pins": ("SKILL file", "SKILL script that lists the pins of the cell, as Virtuoso finds it.", ""),
-    "sig.sig_raw": ("Raw pin file", "File the SKILL script writes. " + _NAMES, ""),
+    "sig.sig_raw": ("Raw pin file", "File the SKILL script writes. " + _EMIR_NAMES, ""),
     "vec.vcd2vec": ("vcd2vec command", _COMMAND, ""),
     "vec.extra_args": ("Extra arguments", _EXTRA, ""),
     "run.mode": ("Mode", "What the deck contains; both decks share all other settings.", ""),
-    "run.rundir": ("Run directory", "xa starts here; relative paths of this tab are seen from here.",
-                   "the work directory"),
+    "run.rundir": ("EMIR folder", "Folder of this EM/IR run, named by you, beside the verification folder; relative to "
+                   "the work area. The step %s and xa start here; the instance, signal and vector files and all files "
+                   "of the Run tab are seen from here." % P.TITLES[V.STEP], "a folder beside the verification folder"),
     "run.xa": ("xa command", _COMMAND, ""),
     "run.format": ("Format switch", "Switch that names the netlist format: %s (unchecked)." % XA.FORMAT.note, ""),
     "run.extra_args": ("Extra arguments", _EXTRA, ""),
@@ -82,8 +89,8 @@ OWN = {
     "run.extra_lines": ("Additional lines", "Last lines of the deck, copied as they are.", ""),
 }
 OWN.update(("extra_args:" + s, ("Extra arguments", _EXTRA, "")) for s in X.STEPS)
-_OPTIONS = {"workdir": "--workdir", "lib": "--lib", "cell": "--cell", "xcalibre": "--xcalibre", "spf_file": "--spf",
-            "run.rundir": "--rundir", "run.mode": "--mode"}
+_OPTIONS = {"workdir": "--workarea", "verif_dir": "--verif-dir", "lib": "--lib", "cell": "--cell",
+            "xcalibre": "--xcalibre", "spf_file": "--spf", "run.rundir": "--rundir", "run.mode": "--mode"}
 
 
 def _registry(key):
@@ -105,7 +112,8 @@ def texts(key):
         lines = ["%s%s: %s" % (e.name, " (%s)" % P.TITLES[e.step] if hasattr(e, "step") else "", e.note)
                  for e in entries]
         if getattr(entries[0], "kind", "") == "file":
-            lines.append(_NAMES)
+            lines.append(_NAMES if entries[0].section == "extraction" else _EMIR_NAMES if entries[0].section != "config"
+                         else "{cell} and {lib} are replaced.")
         if not getattr(entries[0], "required", True):
             lines.append("Empty: the switch is left out.")
         lines.append("Source: %s; %s." % (entries[0].source, "checked" if entries[0].verified else "unchecked"))
@@ -141,7 +149,7 @@ class Binder(object):
     def line(self, key):
         _, tip, placeholder = texts(key)
         w = self.add(key, FieldEdit(tip, placeholder))
-        if key in ("workdir", "run.rundir"):
+        if key == "workdir":
             w.editingFinished.connect(lambda: self.load(key))         # shows the absolute path
         return w
 
@@ -165,7 +173,7 @@ class Binder(object):
     # ---- values
     def edit(self, key, value, source=None):
         """An edit of the user: into the setup and the other widgets of the field."""
-        if key in ("workdir", "run.rundir"):
+        if key == "workdir":
             value = self._directory(value)
         self.setup.apply({key: value})
         for w in self.widgets.get(key, []):
@@ -229,19 +237,23 @@ class Binder(object):
 
     # ---- files
     def base(self, key):
-        """Directory the paths of a field are seen from."""
-        return D.rundir(self.setup) if key.startswith("run.") else self.setup.extraction.workdir
+        """Folder the paths of a field are seen from; '' when it has no name yet."""
+        try:
+            return P.base(self.setup, key)
+        except core.FlowError:
+            return ""
 
     def browse(self, key, title, directory=False):
         """Ask for a file or directory; the field gets the path as seen from its base. Returns the path or ''."""
+        ex = self.setup.extraction
         base, start = self.base(key), self.setup.get(key)
         try:
-            start = core.join(base, core.expand(start, D.names(self.setup)))
+            start = core.join(base or ex.workdir, core.expand(start, D.names(self.setup)))
         except core.FlowError:
-            start = base
+            start = base or ex.workdir
         path = self.services.choose_file(title, start, directory=directory)
         if path:
-            self.edit(key, path if directory else core.seen_from(base, path) if base else path)
+            self.edit(key, path if directory or not base else core.seen_from(base, path, E.area(ex)))
             self.load(key)
         return path
 

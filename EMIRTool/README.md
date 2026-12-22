@@ -9,7 +9,7 @@ The window has one tab for each part. The command line runs the same steps from 
 
 **Workflow in the window**
 
-1. Start `python3 emir.py` in the work directory and enter library and cell.
+1. Start `python3 emir.py` in the work area and enter the EMIR folder, library and cell.
 2. On the tab **Preprocessing**, check the steps to run, fill in their forms and press **Run steps**. The verdict is `PREP PASS`, `PREP FAIL` or `PREP UNVERIFIED`.
 3. On the tab **Run**, fill in the form and start the **Initial run**. Find the time windows of the peak supply current in its result.
 4. Enter the time windows, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
@@ -20,6 +20,7 @@ The window has one tab for each part. The command line runs the same steps from 
 
 ## Contents
 
+- [Directories](#directories)
 - [Requirements and installation](#requirements-and-installation)
 - [Quick start](#quick-start)
 - [The window](#the-window)
@@ -33,6 +34,38 @@ The window has one tab for each part. The command line runs the same steps from 
 - [First run on the server](#first-run-on-the-server)
 - [Troubleshooting](#troubleshooting)
 - [Files and development](#files-and-development)
+
+## Directories
+
+EMIRTool works with three folders. The assumptions below are the [open questions](#verification-status-and-limitations) 14 to 17.
+
+```text
+<work area>/                         .../workareas/<user>
+  cds.lib
+  verification/                      made by xcalibre -config
+    CDLOUT/<cell>.cdl                step CDL netlist
+    STREAMOUT/<cell>.gds             step GDS stream
+    emir.cfg   <cell>.pwr.spf        step Parasitic extraction
+  <EMIR folder>/                     named by the engineer, one per EM/IR setup
+    xa.cfg   ra.ratcl                files of the engineer
+    models file, <cell>.vcd, <cell>.pins.sig
+    I0.subckt   <cell>.sig   <cell>.vec
+    <cell>_<mode>.sp                 deck
+    <mode>/<cell>/run001/            results of xa
+  emirtool.json   emirtool_runs/     setup and records of EMIRTool
+```
+
+| Command | Starts in | Basis |
+|---|---|---|
+| `xcalibre -config` | work area | the folder `verification` appears there: reported by the engineer (2026-12-23); the start directory and the place of `cds.lib` are assumptions |
+| `xcalibre -cdl`, `-gds`, `-lpe` | verification folder | assumption; the power SPF file is expected there |
+| `vcd2vec` | EMIR folder | assumption; the instance, raw pin, signal and vector files are kept there |
+| `xa` | EMIR folder | a folder of its own beside `verification`: reported by the engineer (2026-12-23) |
+
+- **Another layout:** the fields **Verification folder** and **EMIR folder** take any path, relative to the work area or absolute. `.` stands for the work area itself. Every file field takes an absolute path as well.
+- **Paths in the deck and in the `xa` command** are relative to the EMIR folder, for example `../verification/CDLOUT/mycell.cdl`. A file outside the work area is named by its absolute path. So is every file outside the EMIR folder when the verification folder is the work area itself.
+- **Who makes the folders:** the verification folder comes from the step **Technology config** only. The EMIR folder is created with the first file a step writes into it; the XA run needs it to exist.
+- **Setup files of version 0.1.0 and 0.2.0** keep their single work directory: the verification folder becomes `.`, and so does an EMIR folder that was empty. Files and decks stay the same. With a run directory of its own, two things change: `vcd2vec` is started there, with the same files, and a deck written by 0.2.0 is asked about once, because the hashes are now kept in the work area.
 
 ## Requirements and installation
 
@@ -106,8 +139,8 @@ sudo dnf install libxkbcommon-x11 xcb-util-wm xcb-util-image xcb-util-keysyms xc
 
 ## Quick start
 
-1. **Start:** in the directory where the commands are typed today, run `python3 <path>/EMIRTool/emir.py`. This directory becomes the work directory.
-2. **Design:** enter **Library** and **Cell** in the row above the tabs.
+1. **Start:** in the work area (`.../workareas/<user>`), run `python3 <path>/EMIRTool/emir.py`.
+2. **Design:** enter **Library**, **Cell** and the name of the **EMIR folder** above the tabs. When the folder `verification` does not exist yet, check the step **Technology config** and enter the tech node.
 3. **Power SPF file:** in the step **Parasitic extraction**, check the path or pattern of the file the step writes; the default is `{cell}.pwr.spf`. Without it the step ends `unverified`.
 4. **Config file:** compare the table in the same form with the `emir.cfg` in use. **Load file…** takes over an existing file.
 5. **Run steps** (Ctrl+R) runs the checked steps; the three extraction steps are checked at first. The table shows one row per step; double-click a row for its checks and the end of its console log.
@@ -117,11 +150,13 @@ sudo dnf install libxkbcommon-x11 xcb-util-wm xcb-util-image xcb-util-keysyms xc
 
 ## The window
 
-**Design row.** The row above the tabs belongs to both.
+**Design block.** The two rows above the tabs belong to both. The line under each folder shows whether it exists, or what makes it.
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
-| Work directory | none | directory of the setup file | the preprocessing commands are started here; relative paths are seen from here |
+| Work area | none | directory of the setup file | holds the two folders below; `xcalibre -config` is started here |
+| Verification folder | none | `verification` | the three extraction commands are started here; the CDL, GDS, config and power SPF files are seen from here |
+| EMIR folder | none | empty | `vcd2vec` and `xa` are started here; the instance, signal and vector files and all files of the tab **Run** are seen from here. Needed by the last three steps and the XA run |
 | Library | `-lib` | empty | library name |
 | Cell | `-cell` | empty | cell name |
 
@@ -165,6 +200,7 @@ The names in brackets are those of the option `--steps`. The settings are keys o
 **Rules of the forms**
 
 - **xcalibre command:** the first four steps share one setting, the name, full path, or wrapper with arguments. The default is `xcalibre`.
+- **Verification folder:** the three extraction steps need it, unless the step **Technology config** runs before them in the same chain.
 - **Step selection:** a step without the step before it uses the existing file. The extraction then shows its modification time as a warning. A missing file is a problem.
 - **Placeholders:** the file fields replace `{cell}` and `{lib}`. Any other brace is a problem.
 - **One path per file:** a path is entered in the step that writes the file and is shown in the step that reads it.
@@ -174,13 +210,13 @@ The names in brackets are those of the option `--steps`. The settings are keys o
 
 ### Technology config (`config`)
 
-Runs `xcalibre -config`, once per workspace.
+Runs `xcalibre -config` in the work area, once per workspace. It makes the verification folder; the step fails when the folder is missing afterwards.
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
 | Tech node | `-tech` | empty | technology node; `xcalibre -config -help` lists the valid names |
-| Library definitions | `-cdslib` | `../cds.lib` | `cds.lib` of the Virtuoso workspace; must exist |
-| Technology config file | none | `.config` | file this step writes; name to be confirmed, empty gives `unverified` |
+| Library definitions | `-cdslib` | `../cds.lib` | `cds.lib` of the work area, passed as typed; must exist, seen from the verification folder or from the work area |
+| Technology config file | none | empty | file this step writes, seen from the verification folder; its name is not known. When it is set, the file is checked as well |
 | Extra arguments | none | empty | added at the end of the command |
 
 ### CDL netlist (`cdl`)
@@ -301,7 +337,7 @@ The extraction is not started when the config file changes between the start of 
 
 ## The XA run
 
-The deck is written by EMIRTool; the XA command file and the RA Tcl file are the engineer's. Relative paths are seen from the run directory.
+The deck is written by EMIRTool; the XA command file and the RA Tcl file are the engineer's. `xa` starts in the EMIR folder, and relative paths are seen from there.
 
 ![Run tab in EM/IR mode, before a run](docs/screenshots/run_setup.png)
 
@@ -313,8 +349,7 @@ The deck is written by EMIRTool; the XA command file and the RA Tcl file are the
 | Group and field | Key in section `run` | Default | Meaning |
 |---|---|---|---|
 | Mode | `mode` | `initial` | see above |
-| **Run:** Run directory | `rundir` | empty | directory `xa` starts in; empty means the work directory |
-| xa command, Format switch, Extra arguments | `xa`, `format`, `extra_args` | `xa`, `-nspectre`, empty | command, netlist format switch, further arguments |
+| **Run:** xa command, Format switch, Extra arguments | `xa`, `format`, `extra_args` | `xa`, `-nspectre`, empty | command, netlist format switch, further arguments |
 | Environment | `env` | empty | lines `NAME=VALUE`; `$NAME` and `${NAME}` are expanded |
 | Deck file | `deck_file` | `{cell}_{mode}.sp` | generated deck |
 | Output directory | `output` | `{mode}/{cell}/{run}` | `{run}` becomes the first unused `run001`, `run002`, ... |
@@ -365,7 +400,9 @@ A step is judged from its files and its exit code. Console messages are saved an
 | `lpe.cfg` | the config file held the generated text when the step started |
 | `lpe.output` | the power SPF file or pattern matches, and no matching file is empty |
 | `lpe.fresh` | every matching file was written or rewritten by the step |
-| `config.exit`, `config.file`, `config.fresh` | as for the steps `cdl` and `gds`, for the technology config file |
+| `config.exit` | the exit code is 0 |
+| `config.folder` | the verification folder exists after the step; the line says whether this step made it or it was there before |
+| `config.file`, `config.fresh` | as for the steps `cdl` and `gds`; only when **Technology config file** is set |
 | `subckt.cdl` | the CDL file defines the cell exactly once |
 | `subckt.spf` | the first `.SUBCKT` line of the power SPF file names the cell |
 | `subckt.pins` | both have the same pins in the same order |
@@ -411,9 +448,11 @@ python3 emir.py make-subckt --help             the steps subckt and sig (make-si
 | `SETUP` | setup file; default `emirtool.json` in the current directory |
 | `--steps LIST` | steps for `--print` and `--prep`, for example `cdl,gds`; default: the selection in the setup |
 | `--force` | confirm every item of [Confirmations](#confirmations) |
-| `--workdir DIR`, `--lib NAME`, `--cell NAME` | override the setup |
+| `--workarea DIR` (or `--workdir`) | override the work area; seen from the current directory |
+| `--verif-dir DIR`, `--rundir DIR` | override the verification folder and the EMIR folder; seen from the work area |
+| `--lib NAME`, `--cell NAME` | override the setup |
 | `--xcalibre "COMMAND"`, `--spf PATTERN` | override the setup |
-| `--rundir DIR`, `--mode initial\|emir` | override the setup of the XA run |
+| `--mode initial\|emir` | override the setup of the XA run |
 | `--theme dark\|light` | colour theme of the window |
 | `--version` | version of EMIRTool |
 
@@ -447,14 +486,14 @@ Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` wi
 | File | Content |
 |---|---|
 | `emirtool.json` | the setup, in the start directory or at the path given |
-| `<work directory>/emir.cfg` | the config file (path from the form **Parasitic extraction**) |
-| `<work directory>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, SHA-256 of the config |
-| `<work directory>/emirtool_runs/prep/<cell>/<step>.console.log` | console output of each step of the last run |
-| `<run directory>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
-| `emirtool_runs/written.json` in both directories | hashes of the files EMIRTool wrote there |
-| instance file, signal file, deck, output directory | paths from the setup |
+| `<verification folder>/emir.cfg` | the config file (path from the form **Parasitic extraction**) |
+| `<work area>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, SHA-256 of the config |
+| `<work area>/emirtool_runs/prep/<cell>/<step>.console.log` | console output of each step of the last run |
+| `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
+| `<work area>/emirtool_runs/written.json` | hashes of the files EMIRTool wrote |
+| instance file, signal file, deck, output directory | in the EMIR folder, paths from the setup |
 
-Missing directories of these files are created. The records hold no values of environment variables except `XA_SSL2`. All other files come from the tools.
+Missing directories of these files are created, except the verification folder. The records hold no values of environment variables except `XA_SSL2`. All other files come from the tools.
 
 ## Verification status and limitations
 
@@ -465,7 +504,7 @@ Missing directories of these files are created. The records hold no values of en
 **Open questions for the engineer**
 
 1. **GDS path:** the description writes the GDS file to `./CDLOUT` and reads it from `./STREAMOUT`. EMIRTool uses `./STREAMOUT/{cell}.gds` for both. Which path is right?
-2. **Result files:** is `{cell}.pwr.spf` the exact name of the power SPF file, and `.config` that of the file `xcalibre -config` writes?
+2. **Result file:** is `{cell}.pwr.spf` the exact name of the power SPF file?
 3. **Command:** is `xcalibre` an executable file, or an alias or function of the shell?
 4. **End of the command:** does the wrapper wait until the job has ended, or submit it and return? In the second case the files are checked too early.
 5. **Helper processes:** does the wrapper leave processes running after it has ended?
@@ -477,25 +516,30 @@ Missing directories of these files are created. The records hold no values of en
 11. **Single pins:** does the signal file need `<2>` rewritten in the way bus ranges are?
 12. **Initial run:** does `xa.cfg` keep `set_ra_option -pwra 1` during the initial run? EMIRTool leaves the file as it is and shows a warning.
 13. **Signal file layout:** EMIRTool writes the parameter lines before the pin lines. Does `vcd2vec` accept that order?
-14. **Run directory:** is `xa` started in the directory of the extraction or in another one? The field **Run directory** covers both.
+14. **Technology config:** in which folder is `xcalibre -config` typed? Assumed: the work area.
+15. **Extraction:** in which folder are `xcalibre -cdl`, `-gds` and `-lpe` typed, and in which one does the power SPF file appear? Assumed: `verification` for both.
+16. **Instance, signal and vector files:** in which folder are they kept, and in which one is `vcd2vec` typed? Assumed: the EMIR folder for both.
+17. **Technology config file:** what is the name of the file `xcalibre -config` writes, and in which folder is it? Assumed: not known, so only the folder `verification` is checked.
 
 **Limitations**
 
-- **One run per cell and work directory:** two EMIRTool sessions on the same cell write the same files. There is no lock.
+- **One run per cell and work area:** two EMIRTool sessions on the same cell write the same files. There is no lock.
 - **Setup file open twice:** the window keeps its setup in memory and overwrites changes made to the file by another program.
 - **Processes outside the group:** **Stop** reaches the process group of the step. A process that starts a session of its own, or a job on another host, is not stopped.
 - **Process left behind:** a step ends with the process EMIRTool started. A helper process that outlives it is left running and is not waited for.
 
 ## First run on the server
 
+Start every command from step 2 on in the work area, `.../workareas/<user>`. `<folder>` is the name of the EMIR folder.
+
 | Step | Command | Passes when |
 |---|---|---|
 | 1. Setup and tests | `./setup_emirpy.sh --test` in `EMIRTool/`, then enable the environment | the last check is `PASS emirtool.tests` and `SETUP PASS` follows; `qt.display` is `PASS` in a shell with a display |
-| 2. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` in the work directory | exit code 0, and the commands equal the ones typed by hand (path of the GDS file: question 1) |
+| 2. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` | exit code 0, the three folders are the right ones, and the commands equal the ones typed by hand (path of the GDS file: question 1). Without a folder `verification` the exit code is 1 and the problem names the step **Technology config**: run `xcalibre -config` as usual first |
 | 3. Run | the same with `--prep` in place of `--print` | the last line is `PREP PASS: 3 of 3 steps ok` |
-| 4. Window | `python3 <path>/EMIRTool/emir.py` in the work directory | the window opens without a cut label on both tabs, and a run of the same cell ends with `PREP PASS` |
-| 5. Instance and vector files | `python3 <path>/EMIRTool/emir.py --prep --steps subckt,sig,vec` | the last line is `PREP PASS: 3 of 3 steps ok`, and the files equal the ones made by hand |
-| 6. Deck | `python3 <path>/EMIRTool/emir.py --print-run --mode emir` | exit code 0, and the deck matches the one written by hand |
+| 4. Window | `python3 <path>/EMIRTool/emir.py` | the window opens without a cut label on both tabs, and a run of the same cell ends with `PREP PASS` |
+| 5. Instance and vector files | enter the EMIR folder `<folder>` and the fields of these steps in the window, close it, then `python3 <path>/EMIRTool/emir.py --prep --steps subckt,sig,vec` | the last line is `PREP PASS: 3 of 3 steps ok`, and the files equal the ones made by hand |
+| 6. Deck | `python3 <path>/EMIRTool/emir.py --print-run --mode emir`, with `xa.cfg`, `ra.ratcl` and the models file in `<folder>` | exit code 0, and the deck matches the one written by hand |
 | 7. XA run | `python3 <path>/EMIRTool/emir.py --run --mode initial`, then `--mode emir` | the last line is `RUN PASS`, or `RUN UNVERIFIED` as long as `run.done_text` is not set |
 | 8. Run tab | tab **Run** in the window, **Run XA** in both modes | the deck shown equals the one of step 6, and the verdict equals that of step 7 |
 
@@ -511,8 +555,13 @@ Missing directories of these files are created. The records hold no values of en
 |---|---|
 | Problem "`xcalibre` is not found on PATH" | the command is an alias, a function, or not set up in this shell. `which xcalibre` or `alias xcalibre` shows what it is; enter the path of the script behind it |
 | A step is `not started` with "Exec format error" | the script has no interpreter line (`#!`). Enter the interpreter before the path, for example `/bin/sh /path/xcalibre` |
+| Problem "the verification folder … does not exist" | the step **Technology config** has not run in this work area. Check it, or correct **Work area** or **Verification folder** |
+| `config.folder` fails | `xcalibre -config` made no folder of that name in the work area. Look for the folder it made and enter it as **Verification folder** |
+| Problem "`run.rundir` is empty" | enter the **EMIR folder** above the tabs |
+| Problem "the EMIR folder … does not exist" | the XA run needs the folder with `xa.cfg` and `ra.ratcl`. Correct the name, or make the folder |
+| Problem "neither … nor … exists" for `cds.lib` | the path in **Library definitions** fits neither from the verification folder nor from the work area |
 | `cdl.fresh` or `lpe.fresh` fails | the step left an old file untouched. The console log of the step shows why |
-| `lpe.output` fails with "no file matching" | the pattern in **Power SPF file** does not fit the name of the result file; it is seen from the work directory |
+| `lpe.output` fails with "no file matching" | the pattern in **Power SPF file** does not fit the name of the result file; it is seen from the verification folder |
 | `lpe.fresh` names a file of an earlier run | the pattern is too wide. Use a pattern that matches only files this run writes |
 | "the pins of … differ from the power SPF file" | the instance file is older than the extraction or was made by hand. Run the step **Instance file** again |
 | "the pins of … are not compared" | the file named in the message is missing, defines another cell, or has its first `.SUBCKT` line behind the first 4 MiB. Run the step **Instance file**, which reads the whole file |

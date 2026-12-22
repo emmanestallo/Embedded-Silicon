@@ -30,6 +30,8 @@ class SetupFile(WorkDir):
     def test_defaults(self):
         ex = Setup.new(self.path("emirtool.json")).extraction
         self.assertEqual(ex.workdir, self.d)
+        new = Setup.new(self.path("emirtool.json"))
+        self.assertEqual((ex.verif_dir, new.run.rundir, new.config.config_output), ("verification", "", ""))
         self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file), ("xcalibre", "", "", "{cell}.pwr.spf"))
         self.assertEqual((ex.cdl_file, ex.gds_file, ex.cfg_file),
                          ("./CDLOUT/{cell}.cdl", "./STREAMOUT/{cell}.gds", "emir.cfg"))
@@ -69,6 +71,8 @@ class SetupFile(WorkDir):
             "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn -cfg emir.cfg"])
         self.assertEqual((s.extraction.spf_file, s.extraction.cfg), ("spf/{cell}*.spf", [["NUM_CORES", "8"]]))
         new = Setup.new(self.path("x.json"))
+        self.assertEqual((s.extraction.verif_dir, s.run.rundir, s.config.config_output), (".", ".", ".config"))
+        new.run.rundir, new.config.config_output = ".", ".config"
         self.assertEqual((s.config, s.subckt, s.sig, s.vec, s.run), (new.config, new.subckt, new.sig, new.vec, new.run))
         s.save()
         d = json.loads(self.read("emirtool.json"))["extraction"]
@@ -83,7 +87,7 @@ class SetupFile(WorkDir):
         s = Setup(self.ex, self.path("emirtool.json"))
         s.config.selected, s.sig.scope, s.subckt.instance = True, "tb.u1", "XTOP"
         s.run.windows, s.run.supplies = [["1n", "2n"]], [["VDD", "0.9", True]]
-        s.run.rundir, s.run.header = self.path("sim"), "a\nb"
+        s.run.rundir, s.run.header = "sim", "a\nb"
         s.save()
         d = json.loads(self.read("emirtool.json"))
         self.assertEqual((d["run"]["rundir"], d["run"]["windows"]), ("sim", [["1n", "2n"]]))
@@ -113,7 +117,7 @@ class SetupFile(WorkDir):
         path = self.path("bad.json")
         with self.assertRaisesRegex(SetupError, "bad.json"):
             Setup.load(path)                                                           # missing
-        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 2}', b'{"version": "1"}', b'{"extraction": 3}',
+        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 3}', b'{"version": "1"}', b'{"extraction": 3}',
                      b'{"extraction": {"cell": ["a"]}}', b'{"extraction": {"res": true}}',
                      b'{"extraction": {"steps": {"cdl": "yes"}}}', b'{"extraction": {"steps": {"drc": true}}}',
                      b'{"extraction": {"extra_args": "x"}}', b'{"extraction": {"cfg": {"A": "1"}}}',

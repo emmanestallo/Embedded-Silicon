@@ -75,7 +75,6 @@ class RunTab(QtWidgets.QWidget):
 
     def _run(self):
         f = self._group("Run")
-        f.long("run.rundir", "Run directory", directory=True)
         f.short("run.xa", "run.format")
         f.long("run.extra_args")
         f.long("run.env", widget=self.binder.box("run.env", 2))
@@ -209,7 +208,7 @@ class RunTab(QtWidgets.QWidget):
         self.vector_file.show_file(*self._file("vector"))
         netlist = self.binder.widgets["run.netlist"][0]
         try:
-            netlist.setPlaceholderText(E.expand(setup.extraction.cdl_file, setup.extraction))
+            netlist.setPlaceholderText(D.seen(setup, E.resolve(setup.extraction, setup.extraction.cdl_file)))
         except core.FlowError:
             netlist.setPlaceholderText(setup.extraction.cdl_file)
         self.instance.set_full_text(setup.subckt.instance)

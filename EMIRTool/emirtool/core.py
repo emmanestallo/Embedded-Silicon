@@ -4,7 +4,7 @@ value rules, files the tool owns, run record, verdict.
 
 Ownership of generated files. A file is replaced without question only when it still holds what this tool wrote last.
 The SHA-256 of the last text per path is kept in the ledger <base>/emirtool_runs/written.json, where <base> is the
-directory the commands start in. The ledger is written by whoever writes the file, also by a step that runs as a
+work area. The ledger is written by whoever writes the file, also by a step that runs as a
 child process, so the setup file has one writer only. Without its ledger a file counts as foreign (the safe side).
 emir.cfg keeps its hash in the setup file, as before.
 """
@@ -28,7 +28,7 @@ from decimal import Decimal
 from . import __version__
 from .setup import atomic_write_bytes, atomic_write_text
 
-RUNS = "emirtool_runs"                        # tool-owned directory below the directory the commands start in
+RUNS = "emirtool_runs"                        # tool-owned directory in the work area
 CHUNK = 65536
 GZIP_MAGIC = b"\x1f\x8b"
 _NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
@@ -110,11 +110,22 @@ def join(base, path):
     return os.path.normpath(os.path.join(os.path.abspath(base), path))
 
 
-def seen_from(base, path):
-    """path relative to base when it lies inside, absolute otherwise."""
+def _inside(path, base):
+    return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def seen_from(base, path, area=""):
+    """path relative to base when it lies inside; with `..` when both lie inside the directory `area`; absolute
+    otherwise, also when a link on the way makes `..` lead somewhere else."""
     path, base = os.path.abspath(path), os.path.abspath(base)
-    inside = path == base or path.startswith(base.rstrip("/") + "/")
-    return os.path.relpath(path, base) if inside else path
+    text = os.path.relpath(path, base)
+    if _inside(path, base):
+        return text
+    area = os.path.abspath(area) if area else ""
+    if area and _inside(path, area) and _inside(base, area) and (
+            os.path.realpath(os.path.join(base, text)) == os.path.realpath(path)):
+        return text
+    return path
 
 
 def split_args(text, what):
@@ -308,7 +319,7 @@ def check_name(field, value, problems):
     elif any(c.isspace() for c in value):
         problems.append(Issue(field, "%s holds white space: %r" % (field, value)))
     elif check_text(field, value, problems) and field == "cell" and (value in (".", "..") or "/" in value):
-        problems.append(Issue(field, "cell %r cannot name a directory (it names the run directory)" % value))
+        problems.append(Issue(field, "cell %r cannot name a directory (it names those of the runs)" % value))
 
 
 def check_directory(field, path, what, problems, warnings):
@@ -364,7 +375,7 @@ def check_command(field, text, what, cwd, problems, warnings, path=None):
 class Record(object):
     """run.json of a run: rewritten (atomically) at the start of the run and at every change of a step.
 
-    base: the directory the commands start in (never created here); header: entries of the stage."""
+    base: the work area (never created here); header: entries of the stage."""
 
     def __init__(self, directory, base, jobs, setup_path, header):
         self.dir, self.base = directory, os.path.abspath(base)
@@ -402,7 +413,7 @@ class Record(object):
             if not left:
                 bad = [s["status"] for s in self.steps.values() if s["status"] != "ok"]
                 self.data.update(state="finished", ended=now(), result=bad[0] if bad else "ok")
-            if os.path.isdir(self.base):          # never create a work directory that has gone
+            if os.path.isdir(self.base):          # never create a work area that has gone
                 self._write()
 
     def _write(self):

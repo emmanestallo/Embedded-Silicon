@@ -15,7 +15,7 @@ from emirtool import xcalibre as X
 from emirtool.setup import Setup
 
 EMIR = [sys.executable, os.path.join(ROOT, "emir.py")]
-NAMES = ["--lib", "mylib", "--cell", "mycell"]
+NAMES = ["--lib", "mylib", "--cell", "mycell", "--verif-dir", "."]
 STUB = NAMES + ["--xcalibre", FAKE_CMD]
 OUT = ["--lpe-output", "{cell}.spf"]
 
@@ -134,7 +134,7 @@ class Cli(WorkDir):
         self.assertIn("Power SPF file (spf_file, --spf PATTERN) is not set", out[-1])
 
     def test_extract_not_started(self):
-        rc, out, _ = self.emir("--extract", "--cell", "mycell", "--xcalibre", FAKE_CMD)
+        rc, out, _ = self.emir("--extract", "--cell", "mycell", "--verif-dir", ".", "--xcalibre", FAKE_CMD)
         self.assertEqual((rc, out[-1]), (1, "PREP FAIL: not started, 1 problem(s)"))
         self.write("emir.cfg", b"mine\n")
         rc, out, _ = self.emir("--extract", *(STUB + OUT))
@@ -199,7 +199,7 @@ class FlowCli(FlowDir):
     def test_whole_flow(self):
         rc, out, _ = self.emir("--prep", "--steps", "config,cdl,gds,lpe,subckt,sig,vec")
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 7 of 7 steps ok"))
-        self.assertEqual(sum(x.startswith("PASS ") for x in out), 25)
+        self.assertEqual(sum(x.startswith("PASS ") for x in out), 26)
         rc, out, _ = self.emir("--run", "--mode", "initial")
         self.assertEqual((rc, out[-1]), (0, "RUN PASS: 3 of 3 checks ok"))
         self.s.run.windows = [["9n", "10n"]]
@@ -254,7 +254,7 @@ class FlowCli(FlowDir):
         self.extracted()
         os.mkdir(self.path("sim"))
         rc, out, _ = self.emir("--print-run", "--rundir", "sim")
-        self.assertIn("run directory: " + self.path("sim"), out)
+        self.assertIn("EMIR folder: %s (exists)" % self.path("sim"), out)
         self.assertEqual(rc, 1)
 
     def test_scopes(self):

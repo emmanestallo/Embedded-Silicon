@@ -218,18 +218,19 @@ def output_dir(setup):
 
 
 def command(setup, out_dir):
-    """Argument list of `xa`, paths seen from the run directory."""
-    run, base = setup.run, D.rundir(setup)
+    """Argument list of `xa`, paths seen from the EMIR folder."""
+    run = setup.run
     argv = core.split_args(run.xa, "xa command") + core.split_args(run.format, "netlist format switch")
-    argv += [core.seen_from(base, D.deck_path(setup)), XA.OUTPUT.name,
-             os.path.join(core.seen_from(base, out_dir), XA.PREFIX), XA.COMMAND_FILE.name,
-             core.seen_from(base, D.resolve(setup, "xa_cfg"))]
+    argv += [D.seen(setup, D.deck_path(setup)), XA.OUTPUT.name,
+             os.path.join(D.seen(setup, out_dir), XA.PREFIX), XA.COMMAND_FILE.name,
+             D.seen(setup, D.resolve(setup, "xa_cfg"))]
     return argv + core.split_args(run.extra_args, "extra arguments of xa")
 
 
 def run_dir(setup):
     """Tool-owned directory with the console log and run.json of the XA runs of a cell and mode."""
-    return os.path.join(D.rundir(setup), core.RUNS, "xa", setup.extraction.cell or "_no_cell", setup.run.mode)
+    return os.path.join(os.path.abspath(setup.extraction.workdir), core.RUNS, "xa", setup.extraction.cell or "_no_cell",
+                        setup.run.mode)
 
 
 @dataclass
@@ -278,12 +279,16 @@ def edits_windows(setup):
 
 def plan(setup):
     """Plan of the run as the files are now; writes nothing."""
-    p = Plan(D.rundir(setup))
+    try:
+        p = Plan(D.rundir(setup))
+    except FlowError as e:
+        return Plan("", errors=[str(e)])
 
     def text():
         p.deck_path = D.deck_path(setup)
         p.deck_text = D.deck_text(setup)
-        p.deck_state = core.owned_state(p.rundir, p.deck_path, p.deck_text.encode("utf-8", "backslashreplace"))
+        p.deck_state = core.owned_state(setup.extraction.workdir, p.deck_path,
+                                        p.deck_text.encode("utf-8", "backslashreplace"))
 
     def cmd():
         p.output = output_dir(setup)
@@ -323,7 +328,7 @@ def _file(setup, name, problems, warnings, must_exist=True):
 
 def _check_deck_files(setup, problems):
     """The files the deck names: there, and with a path that can be written into the deck."""
-    run, ex, base = setup.run, setup.extraction, D.rundir(setup)
+    run, ex = setup.run, setup.extraction
     rows = [("netlist", "run.netlist" if run.netlist else "cdl_file"), ("instance", "subckt.subckt_file"),
             ("models", "run.models")] + ([("vector", "vec.vec_file")] if run.use_vec else [])
     if not ex.spf_file:
@@ -345,7 +350,7 @@ def _check_deck_files(setup, problems):
         paths[name] = path
         if not os.path.isfile(path):
             problems.append(Issue(name, "%s: %s does not exist" % (name, path)))
-        text = core.seen_from(base, path)
+        text = D.seen(setup, path)
         if core.has_control(text) or re.search(r"[\s'\"]", text):
             problems.append(Issue(name, "%s: a path in the deck must hold no blank or quote: %r" % (name, text)))
     return paths
@@ -494,7 +499,7 @@ def _check_ratcl(setup, path, problems, warnings):
                 run.temp, path, XA.RATCL_TEMP.name, info.temps[-1])))
     for source in info.sources:
         if not re.search(r"[$\[]", source) and not os.path.isfile(core.join(D.rundir(setup), source)):
-            warnings.append(Issue("run.ratcl", "run.ratcl: the sourced file %s is not found from the run directory"
+            warnings.append(Issue("run.ratcl", "run.ratcl: the sourced file %s is not found from the EMIR folder"
                                   % source))
 
 
@@ -546,10 +551,11 @@ def _check_deck_texts(setup, problems):
 
 def validate(setup):
     """(problems, warnings) of the XA run in the mode of the setup, lists of Issue. Problems block the run."""
-    run, base, problems, warnings = setup.run, D.rundir(setup), [], []
+    run, problems, warnings = setup.run, [], []
     if run.mode not in XA.MODES:
         return [Issue("run.mode", "run.mode must be %s: %r" % (" or ".join(XA.MODES), run.mode))], []
-    core.check_directory("run.rundir" if run.rundir else "workdir", base, "run directory", problems, warnings)
+    E.check_workdir(setup.extraction, problems, warnings)
+    base = D.rundir(setup) if D.check_rundir(setup, problems, warnings, needed=True) else ""
     core.check_name("cell", setup.extraction.cell, problems)
     env = None
     try:
@@ -562,7 +568,8 @@ def validate(setup):
                                       % name))
     except FlowError as e:
         problems.append(Issue("run.env", "run.env: %s" % e))
-    core.check_command("run.xa", run.xa, "xa command", base, problems, warnings, (env or {}).get("PATH"))
+    core.check_command("run.xa", run.xa, "xa command", base or setup.extraction.workdir, problems, warnings,
+                       (env or {}).get("PATH"))
     core.check_words("run.format", run.format, "netlist format switch", problems, warnings)
     core.check_words("run.extra_args", run.extra_args, "extra arguments of xa", problems, warnings)
     if not run.format:
@@ -570,6 +577,8 @@ def validate(setup):
     _check_deck_texts(setup, problems)
     _check_times(setup, problems, warnings)
     _check_supplies(setup, problems, warnings)
+    if not base:                                              # no file can be looked for
+        return problems, warnings
     files = _check_deck_files(setup, problems)
     if files.get("subckt.subckt_file") and os.path.isfile(files["subckt.subckt_file"]):
         _check_instance(setup, warnings)
@@ -590,7 +599,7 @@ def validate(setup):
     try:
         core.check_path("run.output", run.output, dict(D.names(setup), run="run001"), problems, warnings)
         if run.output and output_dir(setup) == base:
-            problems.append(Issue("run.output", "run.output is the run directory itself"))
+            problems.append(Issue("run.output", "run.output is the EMIR folder itself"))
     except FlowError:
         pass                                                  # reported by check_path
     try:
@@ -651,9 +660,9 @@ def prepare(setup, force=False):
     asked = confirmations(setup)
     if asked and not force:
         raise ForeignFileError("; ".join(str(i) for i in asked))
-    base, path = D.rundir(setup), D.deck_path(setup)
+    path = D.deck_path(setup)
     data = D.deck_text(setup).encode("utf-8")
-    core.write_owned(base, path, data, force)
+    core.write_owned(setup.extraction.workdir, path, data, force)
     notes, windows = ["deck: %s" % path], None
     if edits_windows(setup):
         ratcl = D.resolve(setup, "ratcl")
@@ -728,7 +737,7 @@ def build_job(setup, start, setup_path=""):
     env = dict(os.environ, **start.env)
     job = Job(list(start.argv), base, "xa", os.path.join(directory, "xa.console.log"), env=env,
               setting_hint="the xa command (setup field run.xa)")
-    record = core.Record(directory, base, [job], setup_path, [
+    record = core.Record(directory, setup.extraction.workdir, [job], setup_path, [
         ("lib", setup.extraction.lib), ("cell", setup.extraction.cell), ("mode", setup.run.mode),
         ("deck", OrderedDict([("path", start.deck_path), ("sha256", start.deck_sha256)])), ("output", start.output),
         ("env_set", list(start.env)), (XA.SSL2_VARIABLE, env.get(XA.SSL2_VARIABLE, "unset")),
