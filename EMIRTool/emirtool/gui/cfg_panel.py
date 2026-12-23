@@ -265,7 +265,7 @@ class CfgPanel(QtWidgets.QGroupBox):
         try:
             self.path.set_full_text(E.cfg_path(self.ex))
             text = CFG_STATE_TEXT[E.cfg_state(self.ex)]
-            self.state.setText(text if self.ex.power_extract else text.partition(":")[0])
+            self.state.setText(text if self.ex.target_pwra else text.partition(":")[0])
         except (E.ExtractError, ValueError) as e:
             self.path.set_full_text(str(e))
             self.state.setText("")

@@ -72,7 +72,7 @@ def selected_steps(setup, steps=None):
 
 def uses_cfg(setup, steps=None):
     """The run writes the config file and passes it to the extraction."""
-    return "lpe" in selected_steps(setup, steps) and setup.extraction.power_extract
+    return "lpe" in selected_steps(setup, steps) and setup.extraction.target_pwra
 
 
 def supply_nets(setup):
@@ -299,7 +299,7 @@ def _validate_subckt(setup, steps, problems, warnings):
                 if "lpe" in steps:
                     warnings.append(Issue("spf_file", "spf_file: the extraction of this run writes no power SPF file "
                                                       "(%s is not YES), step subckt uses the existing one %s" % (
-                                                          X.POWER_KEY, chosen.text())))
+                                                          X.PWRA_KEY, chosen.text())))
             except FlowError as e:
                 problems.append(Issue("spf_file", "%s%s" % (e, "" if "lpe" in steps else "; step lpe is not selected")))
     elif not ex.spf_file:

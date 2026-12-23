@@ -48,7 +48,7 @@ class Area(WorkDir):
             os.environ[name] = value                          # restored by the patch of WorkDir
         self.s = s = Setup(Extraction(workdir=self.area, xcalibre=FAKE_CMD, lib="mylib", cell="mycell"),
                            os.path.join(self.area, "emirtool.json"))
-        s.extraction.power_extract = True                     # the EM/IR flow; test_power.py has the default
+        s.extraction.target_pwra = True                     # the EM/IR flow; test_cfg_switch.py has the default
         s.sig.vih, s.sig.voh, s.sig.scope = "0.9", "0.9", "tb.dut.u1"
         s.vec.vcd2vec, s.vec.vcd_file = FAKE_VCD2VEC, "{cell}.vcd"
         r = s.run
@@ -181,14 +181,14 @@ class Defaults(WorkDir):
             self.assertEqual((p.returncode, p.stderr), (0, ""), p.stdout)
             return p.stdout.splitlines()
         names = ["--lib", "mylib", "--cell", "mycell"]
-        names += ["--power-extract", "yes"]
+        names += ["--target-pwra", "yes"]
         out = emir_py("--print", *names)
         for step in ("cdl", "gds", "lpe"):
             start = "%s (in %s): xcalibre -%s " % (step, verif, step)
             self.assertEqual(len([x for x in out if x.startswith(start)]), 1, out)
         self.assertEqual(os.listdir(area), ["verification"])               # --print writes nothing
         s = Setup(Extraction(workdir=area, lib="mylib", cell="mycell"))
-        s.extraction.power_extract = True
+        s.extraction.target_pwra = True
         s.save(os.path.join(area, "emirtool.json"))
         for args in (names, ["--overwrite"]):                              # with and without the names on the command
             self.assertEqual(emir_py("--prep", *args)[-1], "PREP PASS: 3 of 3 steps ok")
@@ -418,11 +418,11 @@ class Version1(WorkDir):
             self.write("top/work/" + name, b".SUBCKT mycell A B VDD VSS\n.ENDS\n")
         return D.deck_text(s)
 
-    def test_saved_as_version_3(self):
+    def test_saved_as_version_4(self):
         s = self.load("work", rundir="sim")
         s.save()
         d = json.loads(self.read("top/emirtool.json"))
-        self.assertEqual((d["version"], d["extraction"]["workdir"], d["extraction"]["verif_dir"]), (3, "work", "."))
+        self.assertEqual((d["version"], d["extraction"]["workdir"], d["extraction"]["verif_dir"]), (4, "work", "."))
         back = Setup.load(s.path)
         for name in ("extraction", "subckt", "sig", "vec", "run"):
             self.assertEqual(getattr(back, name), getattr(s, name), name)

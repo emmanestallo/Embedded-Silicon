@@ -16,13 +16,13 @@ class Commands(WorkDir):
             "xcalibre -gds -lib mylib -cell mycell -view layout -l ./STREAMOUT/mycell.gds",
             "xcalibre -lpe -cell mycell -mode ronly -s ./CDLOUT/mycell.cdl -l ./STREAMOUT/mycell.gds -res 10 "
             "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn"])
-        ex.power_extract = True
+        ex.target_pwra = True
         self.assertTrue(E.command_line(E.step_command(ex, "lpe")).endswith(" -inc lvs_vconn -cfg emir.cfg"))
 
     def test_optional_switches_wrapper_and_extra_arguments(self):
         ex = Extraction(workdir=self.d, xcalibre="'/opt/my tools/xcalibre' -q", cell="c", res="", cap="", inc="",
                         cdl_file="a b/{cell}.cdl")
-        ex.extra_args["lpe"], ex.power_extract = "-x 'y z'", True
+        ex.extra_args["lpe"], ex.target_pwra = "-x 'y z'", True
         argv = E.step_command(ex, "lpe")
         self.assertEqual(argv, ["/opt/my tools/xcalibre", "-q", "-lpe", "-cell", "c", "-mode", "ronly", "-s",
                                 "a b/c.cdl", "-l", "./STREAMOUT/c.gds", "-corner", "rcbest", "-temp", "125", "-cfg",
@@ -187,7 +187,7 @@ class Validation(WorkDir):
 
     def test_cfg_rules(self):
         def cfg(*pairs):
-            return [list(p) for p in pairs + (("POWER_EXTRACT", "YES"),)]        # else the table is not used
+            return [list(p) for p in pairs + (("TARGET_PWRA", "YES"),)]        # else the table is not used
         for pair in (("1A", "x"), ("A B", "x"), ("", "x"), ("A\n", "x"), ("A", ""), ("A", " "), ("A", " x"),
                      ("A", "x "), ("A", "x\ny"), ("SHORT_PINS", "yes"), ("NUM_CORES", "0"), ("NUM_CORES", "1.5"),
                      ("NUM_CORES", "-1"), ("NUM_CORES", "\u0663"), ("NETLIST_PRECISION", "0"),

@@ -26,7 +26,7 @@ PY = shlex.quote(sys.executable) + " "
 FAKE_VCD2VEC = PY + shlex.quote(os.path.join(HERE, "fake_vcd2vec.py"))
 FAKE_XA = PY + shlex.quote(os.path.join(HERE, "fake_xa.py"))
 OUT_FOLDERS = ("CDLOUT", "STREAMOUT")                # neither the tool nor the stub makes them
-GOLDEN = os.path.join(HERE, "golden", "emir.cfg")    # with POWER_EXTRACT: YES, as the EM/IR flow needs it
+GOLDEN = os.path.join(HERE, "golden", "emir.cfg")    # with TARGET_PWRA: YES, as the EM/IR flow needs it
 
 
 def alive(pid):
@@ -74,7 +74,7 @@ class WorkDir(unittest.TestCase):
         self.addCleanup(env.stop)
         self.ex = Extraction(workdir=self.d, verif_dir=".", xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
                              spf_file="{cell}.spf")
-        self.ex.power_extract = True                          # the EM/IR flow; test_power.py has the default
+        self.ex.target_pwra = True                          # the EM/IR flow; test_cfg_switch.py has the default
 
     def install(self, name="xcalibre"):
         """The stub as an executable of that name, first on PATH."""

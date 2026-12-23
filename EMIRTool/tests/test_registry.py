@@ -134,6 +134,19 @@ class Registry(unittest.TestCase):
         self.assertIn("`xcalibre -config` makes it and is run outside EMIRTool", X.NO_VERIF)
         self.assertEqual([t for t in X.unchecked_report() if "echnology" in t or "-config" in t], [])
 
+    def test_switch_of_the_config_file(self):
+        """Its key is spelled in one line of the code, and nothing is named after the one of 0.8.0."""
+        lines = []
+        for d, _, names in os.walk(os.path.join(ROOT, "emirtool")):
+            for path in (os.path.join(d, n) for n in names if n.endswith(".py")):
+                with open(path, encoding="utf-8") as fh:
+                    lines += [line.rstrip() for line in fh]
+        self.assertEqual([x for x in lines if X.PWRA_KEY in x], ['PWRA_KEY = "TARGET_PWRA"'])
+        self.assertEqual([x.split("  ")[0] for x in lines if X.OLD_CFG_KEY in x], ['OLD_CFG_KEY = "POWER_EXTRACT"'])
+        self.assertEqual([x for x in lines if re.search(r"power[_ -]extract|POWER_KEY", x, re.I)
+                          and X.OLD_CFG_KEY not in x], [])
+        self.assertEqual(len([x for x in X.unchecked_report() if "TARGET_PWRA: YES with POWER_EXTRACT: NO" in x]), 1)
+
     def test_name_of_the_libraries_folder(self):
         """The default is the only place of the code that names it."""
         found = []

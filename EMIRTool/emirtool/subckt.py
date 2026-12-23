@@ -15,7 +15,7 @@ import re
 
 from . import core
 from .core import FlowError, check
-from .xcalibre import POWER_KEY, SPF_EXACT
+from .xcalibre import PWRA_KEY, SPF_EXACT
 
 __all__ = ["cdl_pins", "spf_definition", "spf_quick", "compare_pins", "instance_text", "instance_words", "make",
            "preview"]
@@ -171,7 +171,7 @@ def make(cell, cdl, spf, instance, out, force=False, base="."):
         checks.append(check("subckt.cdl", False, e, "one definition %s" % want))
     try:
         chosen = core.pick(base, spf, "power SPF file", "the step Parasitic extraction writes it with %s "
-                                                              "set to YES in the config table" % POWER_KEY)
+                                                              "set to YES in the config table" % PWRA_KEY)
         notes.append("power SPF file: %s" % chosen.text())
         if chosen.beside:
             notes.append("warning: power SPF file: %s. %s" % (chosen.warning(base), SPF_EXACT % "Power SPF file"))

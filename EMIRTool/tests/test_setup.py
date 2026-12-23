@@ -148,7 +148,7 @@ class SetupFile(WorkDir):
                                                 "verification folder is expected to exist" % path] * notes)
                 s.save()
                 d = json.loads(self.read("emirtool.json"))
-                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (3, False, False, "x"))
+                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (4, False, False, "x"))
                 self.assertEqual(Setup.load(path).notes, [])
 
     def test_save_makes_no_folder_in_the_verification_folder(self):
@@ -177,7 +177,7 @@ class SetupFile(WorkDir):
         path = self.path("bad.json")
         with self.assertRaisesRegex(SetupError, "bad.json"):
             Setup.load(path)                                                           # missing
-        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 4}', b'{"version": "1"}', b'{"extraction": 3}',
+        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 5}', b'{"version": "1"}', b'{"extraction": 3}',
                      b'{"extraction": {"cell": ["a"]}}', b'{"extraction": {"res": true}}',
                      b'{"extraction": {"steps": {"cdl": "yes"}}}', b'{"extraction": {"steps": {"drc": true}}}',
                      b'{"extraction": {"extra_args": "x"}}', b'{"extraction": {"cfg": {"A": "1"}}}',

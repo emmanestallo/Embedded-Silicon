@@ -25,7 +25,7 @@ ABOUT = {
     "cdl": "Exports the netlist of the schematic. Needs the library and the cell.",
     "gds": "Exports the layout. Needs the library and the cell.",
     "lpe": "Extracts the parasitics into the SPF file, or with %s: YES in the config table into the power SPF file. "
-           "Needs the CDL and GDS files." % X.POWER_KEY,
+           "Needs the CDL and GDS files." % X.PWRA_KEY,
     "subckt": "Writes the line that places the cell at the top level of the simulation. Needs the CDL file and the "
               "power SPF file, with the same pins in the same order.",
     "sig": "Writes the signal file for the vector conversion. Needs the raw pin file from Virtuoso.",
@@ -355,7 +355,7 @@ class PrepTab(QtWidgets.QWidget):
             self.select(next(s for s in P.selected_steps(self.setup) + ["cdl"] if s in X.STEPS))
         ex = self.setup.extraction
         if field in E.RESULTS and field != E.result_field(ex):          # not on screen: the row that changes it
-            self.cfg.select(next((n for n, pair in enumerate(ex.cfg) if pair[0] == X.POWER_KEY), 0))
+            self.cfg.select(next((n for n, pair in enumerate(ex.cfg) if pair[0] == X.PWRA_KEY), 0))
             self.cfg.table.setFocus()
         elif field == "cfg" or field.startswith("cfg:"):
             self.cfg.select(int(field.split(":")[1]) if ":" in field else 0)

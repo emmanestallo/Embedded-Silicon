@@ -7,15 +7,15 @@ and comes from the registry xcalibre.py. Nothing here starts a process.
 
 The three commands start in the verification folder and every path here is seen from it. That folder and the folders in
 it are made outside this tool and must exist: nothing here creates a folder (no_new_folder is the rule for the others).
-The LPE step gets the config file only with power extraction (ex.power_extract: the row X.POWER_KEY of the config
-table); without it a run neither writes nor checks emir.cfg. With it emir.cfg is written before the run:
-write_cfg(ex, force) raises CfgForeignError for a file the tool did not write; save the setup after it (ownership hash).
+The LPE step gets the config file only with ex.target_pwra (the row X.PWRA_KEY of the config table is YES); without it
+a run neither writes nor checks emir.cfg. With it emir.cfg is written before the run: write_cfg(ex, force)
+raises CfgForeignError for a file the tool did not write; save the setup after it (ownership hash).
 A step is judged from the files it leaves, not from its exit code alone and never from console messages: before a
 step starts, the signature of its outputs is recorded (modification time, size, inode, change time); an output is
 fresh when the signature changed. No wall clock is involved (the folder may be on a file server with another
 clock).
 
-The LPE step writes the power SPF file (field spf_file) with power extraction and the SPF file (spf_plain_file) without
+The LPE step writes the power SPF file (field spf_file) with the config file and the SPF file (spf_plain_file) without
 it: result_fields(). The later steps read only the power SPF file. Both lie in a folder that the wrapper names after the
 cell and the run date. So these fields are patterns and match the files of earlier dates as well: core.newest() is the
 one rule for the file that is meant, and spf_pick() applies it for every reader. Files of other corners and temperatures
@@ -57,7 +57,7 @@ _CFG_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9_]*):[ \t]+(\S(?:.*\S)?)[ \t]*
 GDS_HEADER = b"\x00\x06\x00\x02"              # record length 6, record type HEADER, data type 2-byte integer
 
 
-# ======================================================================== power extraction and its config file
+# ======================================================================== the config file and its switch
 def cfg_given(ex):
     """The extra arguments of the LPE step give a config file."""
     try:
@@ -68,30 +68,30 @@ def cfg_given(ex):
 
 def result_field(ex):
     """The field with the file the LPE step writes."""
-    return "spf_file" if ex.power_extract else "spf_plain_file"
+    return "spf_file" if ex.target_pwra else "spf_plain_file"
 
 
 def result_fields(ex):
     """The fields a result of the LPE step may match: both when the extra arguments give a config file, because which
     file the wrapper then writes is not known."""
-    return tuple(RESULTS) if cfg_given(ex) and not ex.power_extract else (result_field(ex),)
+    return tuple(RESULTS) if cfg_given(ex) and not ex.target_pwra else (result_field(ex),)
 
 
 def cfg_use(ex):
     """Whether a run writes the config file and passes it to the extraction, and why not; one short line."""
-    if ex.power_extract:
+    if ex.target_pwra:
         return "passed in the run: %s %s" % (X.CFG_SWITCH, ex.cfg_file)
     if cfg_given(ex):
         return "not written: %s is in Extra arguments" % X.CFG_SWITCH
-    values = [value for key, value in ex.cfg if key == X.POWER_KEY]
+    values = [value for key, value in ex.cfg if key == X.PWRA_KEY]
     if not values:
-        return "not passed: there is no row %s: YES" % X.POWER_KEY
-    return "not passed: %s is %s" % (X.POWER_KEY, "NO" if values == ["NO"] else "not YES")
+        return "not passed: there is no row %s: YES" % X.PWRA_KEY
+    return "not passed: %s is %s" % (X.PWRA_KEY, "NO" if values == ["NO"] else "not YES")
 
 
 def step_switches(ex, step):
-    """X.switches() without the one of the config file when power extraction is off."""
-    return [s for s in X.switches(step) if s.role != "cfg" or ex.power_extract]
+    """X.switches() without the one of the config file when the run does not pass it."""
+    return [s for s in X.switches(step) if s.role != "cfg" or ex.target_pwra]
 
 
 def no_spf(field):
@@ -192,8 +192,8 @@ def spf_pick(ex, field="spf_file"):
         raise FlowError(no_spf(field))
     hint = ""
     if field == "spf_file":
-        hint = "run the step Parasitic extraction with %s: YES" % X.POWER_KEY if ex.power_extract else \
-            "%s and run the step Parasitic extraction" % X.power_on_text(ex.cfg)
+        hint = "run the step Parasitic extraction with %s: YES" % X.PWRA_KEY if ex.target_pwra else \
+            "%s and run the step Parasitic extraction" % X.pwra_on_text(ex.cfg)
     return core.pick(verif_dir(ex), spf_pattern(ex, field), field, hint)
 
 
@@ -575,8 +575,8 @@ def validate(ex, steps=None):
             _check_cfg_folder(ex, problems)
         _check_results(ex, paths, problems, warnings)
         p, w = _check_pairs(ex.cfg)
-        if not ex.power_extract:                              # the file is not used: only the row of the switch counts
-            rows = ["cfg:%d" % i for i, (key, _) in enumerate(ex.cfg) if key == X.POWER_KEY]
+        if not ex.target_pwra:                              # the file is not used: only the row of the switch counts
+            rows = ["cfg:%d" % i for i, (key, _) in enumerate(ex.cfg) if key == X.PWRA_KEY]
             p, w = [i for i in p if i.field in rows], []
         problems += p
         warnings += w
@@ -599,10 +599,10 @@ def _check_results(ex, paths, problems, warnings):
         check_spf(ex, warnings, field)
         if glob.has_magic(getattr(ex, field)) and not cfg_given(ex):
             warnings.append(Issue(field, "%s holds a wildcard: %s" % (field, unknown)))
-    if cfg_given(ex) and ex.power_extract:
+    if cfg_given(ex) and ex.target_pwra:
         problems.append(Issue("extra_args:lpe", "%s would be given twice: it is in the extra arguments of step lpe, "
                               "and %s: YES adds it. Remove it from the extra arguments, or set %s to NO in the config "
-                              "table (--power-extract no)" % (X.CFG_SWITCH, X.POWER_KEY, X.POWER_KEY)))
+                              "table (--target-pwra no)" % (X.CFG_SWITCH, X.PWRA_KEY, X.PWRA_KEY)))
     elif cfg_given(ex):
         warnings.append(Issue("extra_args:lpe", "the extra arguments of step lpe hold %s: %s" % (
             X.CFG_SWITCH, unknown)))
@@ -646,7 +646,7 @@ class Judge(object):
 
     def before(self):
         """Right before the process starts: nothing is deleted for a step that is not going to start."""
-        if self.step == "lpe" and self.ex.power_extract:
+        if self.step == "lpe" and self.ex.target_pwra:
             try:
                 with open(cfg_path(self.ex), "rb") as fh:
                     self.cfg_sha = sha256(fh.read())
@@ -710,7 +710,7 @@ class Judge(object):
 
     def _lpe(self):
         checks, fields = [], [f for f in result_fields(self.ex) if getattr(self.ex, f)]
-        if self.ex.power_extract:
+        if self.ex.target_pwra:
             want = cfg_sha256(self.ex)
             checks.append(self._check("cfg", self.cfg_sha == want, self._short(), want[:12]))
         if not fields:

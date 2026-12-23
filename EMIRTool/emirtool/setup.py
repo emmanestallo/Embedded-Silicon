@@ -5,9 +5,11 @@ One JSON file, by default `emirtool.json` in the current directory. The top-leve
 the folders and the CDL, GDS and LPE steps; `subckt`, `sig` and `vec` the other preprocessing steps; `run` the XA run.
 A missing section or key gets its default. Keys this version does not know, at the top level and inside a section, are
 kept and written back. The section of a removed step (REMOVED_STEP) is dropped, with a line in Setup.notes when the step
-was selected; the former default of spf_file is replaced, with a line as well. A file of version 1 or 2 is loaded with
-power extraction off, with a line (OLD_POWER_TEXT): up to 0.7.0 every extraction got the config file, and YES was only
-the default. Saving is atomic (temporary file and rename).
+was selected; the former default of spf_file is replaced, with a line as well. The switch of the config file is a
+row of its table (Extraction.target_pwra). A file of version 1 or 2 is loaded with the switch off, with a line
+(OLD_YES_TEXT): up to 0.7.0 every extraction got the config file, and YES was only the default. In a file of version 3
+(0.8.0) another row was the switch: its state is carried over, with a line (OLD_SWITCH_TEXT). Saving is atomic
+(temporary file and rename).
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
 lies under its directory. extraction.verif_dir (the extraction commands), extraction.lib_dir (the libraries that are
@@ -29,13 +31,15 @@ from . import xcalibre as X
 __all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "REMOVED_STEP", "REMOVED_TEXT", "Extraction", "Subckt", "Sig",
            "Vec", "Run", "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SETUP_NAME = "emirtool.json"
 OLD_SPF_KEY = "lpe_output"                                    # name of extraction.spf_file in version 0.1.0
 OLD_SPF_DEFAULT = "{cell}.pwr.spf"                            # its default, a guess, up to version 0.5.0
 OLD_SPF_TEXT = "spf_file was the former default %s, a guess, and is now %s" % (OLD_SPF_DEFAULT, X.SPF_DEFAULT)
-OLD_POWER_TEXT = "since 0.8.0 the config file is passed only for a power extraction, which is off after this update. " \
-                 "To get the power SPF file, %s"
+OLD_YES_TEXT = "the config file is passed only with %s: YES, which was only the default until now: it is off after " \
+               "this update. To get the power SPF file, %%s" % X.PWRA_KEY
+OLD_SWITCH_TEXT = "the switch of the config file is now the row %s, no longer %s. Its state is carried over: %%s" % (
+    X.PWRA_KEY, X.OLD_CFG_KEY)
 REMOVED_STEP = "config"                                       # step and section of the versions 0.2.0 to 0.3.4
 REMOVED_TEXT = "the step %s was removed in version 0.4.0: the verification folder is expected to exist" % REMOVED_STEP
 _tmp_ids = itertools.count(1)
@@ -140,26 +144,26 @@ class Extraction:
     temp: str = X.field_default("temp")
     inc: str = X.field_default("inc")
     cfg_file: str = X.field_default("cfg_file")
-    spf_file: str = X.SPF_DEFAULT                         # result of the LPE with power extraction: path or glob
-    spf_plain_file: str = X.SPF_PLAIN_DEFAULT             # the same without power extraction
+    spf_file: str = X.SPF_DEFAULT                         # result of the LPE with the config file: path or glob
+    spf_plain_file: str = X.SPF_PLAIN_DEFAULT             # the same without it
     extra_args: dict = field(default_factory=_all_steps(""))      # step -> further arguments (shlex)
     steps: dict = field(default_factory=_all_steps(True))         # step -> selected
     cfg: list = field(default_factory=X.cfg_defaults)             # [[key, value], ...] in file order
     cfg_written_sha256: str = ""                          # of the last cfg text this tool wrote
 
     @property
-    def power_extract(self):
-        """Power extraction: on exactly when the config table holds the key with YES. Nothing else is stored."""
-        return any(k == X.POWER_KEY and v == "YES" for k, v in self.cfg)
+    def target_pwra(self):
+        """The LPE step gets the config file: exactly when its table holds the key with YES. Nothing else is stored."""
+        return any(k == X.PWRA_KEY and v == "YES" for k, v in self.cfg)
 
-    @power_extract.setter
-    def power_extract(self, on):
+    @target_pwra.setter
+    def target_pwra(self, on):
         """Set the row of the key (command line, older setup files); a missing row is added when it has to be YES."""
-        rows = [pair for pair in self.cfg if pair[0] == X.POWER_KEY]
+        rows = [pair for pair in self.cfg if pair[0] == X.PWRA_KEY]
         for pair in rows:
             pair[1] = "YES" if on else "NO"
         if on and not rows:
-            self.cfg.append([X.POWER_KEY, "YES"])
+            self.cfg.append([X.PWRA_KEY, "YES"])
 
     def to_json(self, base_dir):
         d = OrderedDict()
@@ -332,7 +336,7 @@ class Setup:
 
     def apply(self, overrides):
         """Set fields: {'cell': ..., 'run.mode': ..., 'extra_args:cdl': ...}; a bare name is a field of
-        `extraction`, or its property power_extract (a bool)."""
+        `extraction`, or its property target_pwra (a bool)."""
         for key, value in (overrides or {}).items():
             if key.startswith("extra_args:"):
                 self.extraction.extra_args[key.split(":")[1]] = value
@@ -349,6 +353,16 @@ class Setup:
             return self.extraction.extra_args.get(key.split(":")[1], "")
         section, _, name = key.rpartition(".")
         return getattr(getattr(self, section or "extraction"), name)
+
+    def _carry_switch(self, has_table):
+        """A file of version 3: X.OLD_CFG_KEY was the switch. X.PWRA_KEY takes its state, and the old row becomes YES,
+        because its NO was only the switch. A file without a table had the default, which was off."""
+        old = [pair for pair in self.extraction.cfg if pair[0] == X.OLD_CFG_KEY]
+        on = has_table and any(pair[1] == "YES" for pair in old)
+        for pair in old:
+            pair[1] = "YES"
+        self.extraction.target_pwra = on
+        return on
 
     def _upgrade(self, d, base):
         """A file of version 1 had one work directory: every preprocessing command started there and every path was
@@ -424,8 +438,12 @@ class Setup:
             s.extraction.spf_file = X.SPF_DEFAULT
             s.notes.append("setup %s: %s" % (path, OLD_SPF_TEXT))
         if ver < 3:
-            s.extraction.power_extract = False
-            s.notes.append("setup %s: %s" % (path, OLD_POWER_TEXT % X.power_on_text(s.extraction.cfg)))
+            s.extraction.target_pwra = False
+            s.notes.append("setup %s: %s" % (path, OLD_YES_TEXT % X.pwra_on_text(s.extraction.cfg)))
+        elif ver == 3:
+            on = s._carry_switch((d.get("extraction") or {}).get("cfg") is not None)
+            s.notes.append("setup %s: %s" % (path, OLD_SWITCH_TEXT % (
+                "YES, the config file is passed" if on else "NO, the config file is not passed")))
         if ver == 1:
             s._upgrade(d, base)
         s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction") + tuple(SECTIONS))

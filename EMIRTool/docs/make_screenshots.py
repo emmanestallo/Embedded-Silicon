@@ -50,7 +50,7 @@ FILES = {
     "work/emir_mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
 }
 SETUP = {
-    "version": 3,
+    "version": 4,
     "extraction": {"lib": "mylib", "cell": "mycell"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
@@ -147,23 +147,23 @@ def shoot(out):
                 save(NAMES[2], box)
                 box.reject()
 
-        def power_row(state):
-            """The row of the config table that switches the power extraction, set as a click on it does."""
+        def pwra_row(state):
+            """The row of the config table that switches the config file on, set as a click on it does."""
             table = win.prep.cfg.table
-            row = [k for k, _ in setup.extraction.cfg].index(xcalibre.POWER_KEY)
+            row = [k for k, _ in setup.extraction.cfg].index(xcalibre.PWRA_KEY)
             table.item(row, 1).setCheckState(state)
             table.setCurrentCell(row, 1)
             win.refresh()
         checked = QtCore.Qt.CheckState
         win.prep.select("lpe")                    # as the tool starts: the three extraction steps, no config file
-        power_row(checked.Unchecked)
+        pwra_row(checked.Unchecked)
         if passes("PREP PASS"):
             save(NAMES[0])
         for name in ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds"):
             os.unlink(os.path.join(top, "work", "verification", name))
         for row in range(len(prep.STEPS)):
             win.prep.table.item(row, 0).setCheckState(checked.Checked)
-        power_row(checked.Checked)
+        pwra_row(checked.Checked)
         good = passes("PREP PASS")
         win.prep.select("lpe")
         if good:

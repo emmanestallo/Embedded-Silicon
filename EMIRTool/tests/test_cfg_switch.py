@@ -1,6 +1,6 @@
-"""The power extraction: the row POWER_EXTRACT of the config table is its only switch. Off, which is the default, the
-extraction runs without the config file and writes the SPF file; on, as before 0.8.0, the config file is written
-and passed and the result is the power SPF file (engineer's statements of 2026-12-23; the stub follows them)."""
+"""The switch of the config file: the row TARGET_PWRA of the config table. Off, which is the default, the extraction
+runs without the config file and writes the SPF file; on, the config file is written and passed and the result is the
+power SPF file (engineer's statements of 2026-12-23; the stub follows them)."""
 import json
 import os
 import sys
@@ -20,8 +20,8 @@ from emirtool.setup import Extraction, Setup  # noqa: E402
 THREE = ["cdl", "gds", "lpe"]
 PLAIN = SPF.replace(".pwr.spf", ".spf")
 MINE = b"X_MINE: 1\n"
-SET_ROW = "set POWER_EXTRACT to YES in the config table (--power-extract yes)"
-ADD_ROW = "add the row POWER_EXTRACT: YES to the config table (--power-extract yes)"
+SET_ROW = "set TARGET_PWRA to YES in the config table (--target-pwra yes)"
+ADD_ROW = "add the row TARGET_PWRA: YES to the config table (--target-pwra yes)"
 
 
 class Base(Area):
@@ -36,11 +36,11 @@ class Base(Area):
 
     def row(self, value):
         """Set the row in the table, None removes it."""
-        self.ex.cfg = [[k, v if k != X.POWER_KEY else value] for k, v in X.cfg_defaults()
-                       if k != X.POWER_KEY or value is not None]
+        self.ex.cfg = [[k, v if k != X.PWRA_KEY else value] for k, v in X.cfg_defaults()
+                       if k != X.PWRA_KEY or value is not None]
 
     def go(self, steps):
-        if self.ex.power_extract:
+        if self.ex.target_pwra:
             return super(Base, self).go(steps)
         jobs = P.build_run(self.s, steps, overwrite=P.targets(self.s, steps))
         self.results = R.JobRunner(output_events=False).run_all(jobs, chain=True)
@@ -59,10 +59,11 @@ class Base(Area):
 class Off(Base):
     def test_default(self):
         """No -cfg, no config file, the SPF file is checked."""
-        self.assertFalse(Extraction().power_extract)
+        self.assertFalse(Extraction().target_pwra)
         self.s.save()
         rc, out = self.emir_py("--prep")
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
+        self.assertEqual(dict(self.ex.cfg)["POWER_EXTRACT"], "YES")       # it does not switch the file on
         self.assertNotIn("-cfg", self.trace()[-1]["argv"])
         self.assertEqual(self.verif_files(), sorted(["CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds", PLAIN]))
         self.assertEqual([x.split(" got ")[0] for x in out if " lpe." in x],
@@ -75,7 +76,7 @@ class Off(Base):
         rc, out = self.emir_py("--print")
         self.assertEqual(rc, 0)
         self.assertTrue([x for x in out if x.startswith("lpe (in ")][0].endswith("-temp 125 -inc lvs_vconn"), out)
-        self.assertEqual([x for x in out if x.startswith("cfg file")], ["cfg file not passed: POWER_EXTRACT is NO"])
+        self.assertEqual([x for x in out if x.startswith("cfg file")], ["cfg file not passed: TARGET_PWRA is NO"])
         self.assertEqual(len([x for x in out if x.startswith("SPF file: spf_plain_file: no file matches")]), 1)
         self.assertFalse([x for x in out if x.startswith(("power SPF file", "NUM_CORES"))])
 
@@ -93,14 +94,14 @@ class Off(Base):
         self.assertEqual(self.go(THREE), "PREP PASS: 3 of 3 steps ok")
 
     def test_other_rows_are_not_checked(self):
-        self.ex.cfg = [["NUM_CORES", "many"], ["X", ""], [X.POWER_KEY, "NO"]]
+        self.ex.cfg = [["NUM_CORES", "many"], ["X", ""], [X.PWRA_KEY, "NO"]]
         self.assertEqual(P.validate(self.s, THREE)[0], [])
         self.ex.cfg[2][1] = "YES"
         self.assertEqual([p.field for p in P.validate(self.s, THREE)[0]], ["cfg:0", "cfg:1"])
 
     def test_missing_row(self):
         self.row(None)
-        self.assertEqual(E.cfg_use(self.ex), "not passed: there is no row POWER_EXTRACT: YES")
+        self.assertEqual(E.cfg_use(self.ex), "not passed: there is no row TARGET_PWRA: YES")
         self.assertEqual(self.go(THREE), "PREP PASS: 3 of 3 steps ok")
         self.assertEqual(len(self.ex.cfg), 15)                # nothing adds it
         self.assertIn(ADD_ROW, self.texts("spf_file", P.validate(self.s, ["subckt"])[0])[0])
@@ -109,13 +110,13 @@ class Off(Base):
         """Only YES and NO are read; any other spelling blocks the run in place of being taken for one of them."""
         for value in ("yes", "Yes", "no", "YES ", "1", ""):
             self.row(value)
-            self.assertFalse(self.ex.power_extract)
+            self.assertFalse(self.ex.target_pwra)
             text, = [p.text for p in P.validate(self.s, THREE)[0]]
-            self.assertTrue(text.startswith("cfg: POWER_EXTRACT "), text)
-            self.assertEqual(E.cfg_use(self.ex), "not passed: POWER_EXTRACT is not YES")
+            self.assertTrue(text.startswith("cfg: TARGET_PWRA "), text)
+            self.assertEqual(E.cfg_use(self.ex), "not passed: TARGET_PWRA is not YES")
             with self.assertRaises(E.ExtractError):           # nor is it written
                 E.write_cfg(self.ex)
-        self.ex.cfg = X.cfg_defaults() + [[X.POWER_KEY, "YES"]]
+        self.ex.cfg = X.cfg_defaults() + [[X.PWRA_KEY, "YES"]]
         self.assertEqual([p.field for p in P.validate(self.s, THREE)[0]], ["cfg"])        # given twice
 
     def test_result_field(self):
@@ -141,12 +142,36 @@ class Off(Base):
 
 
 class On(Base):
+    def test_defaults(self):
+        """The default table with nothing but the switch changed is the engineer's file, byte for byte."""
+        table = dict(X.cfg_defaults())
+        self.assertEqual((table[X.PWRA_KEY], table["POWER_EXTRACT"]), ("NO", "YES"))
+        self.ex.target_pwra = True
+        with open(GOLDEN) as fh:
+            text = fh.read()
+        self.assertEqual((E.cfg_text(self.ex), len(text.splitlines())), (text, 16))
+        self.assertIn("\nTARGET_PWRA: YES\nPOWER_EXTRACT: YES\n", text)
+
+    def test_the_other_key_decides_nothing(self):
+        """POWER_EXTRACT, the switch of 0.8.0, is written as it stands; no combination gives a warning."""
+        self.ex.cfg = [[k, {X.PWRA_KEY: "YES", "POWER_EXTRACT": "NO"}.get(k, v)] for k, v in X.cfg_defaults()]
+        problems, warnings = P.validate(self.s, THREE)
+        self.assertEqual((problems, [w for w in warnings if w.field.startswith(("cfg", "spf"))]), ([], []))
+        self.assertEqual(self.go(THREE), "PREP PASS: 3 of 3 steps ok")
+        self.assertEqual(self.trace()[-1]["argv"][-2:], ["-cfg", "emir.cfg"])
+        self.assertIn("\nTARGET_PWRA: YES\nPOWER_EXTRACT: NO\n", self.trace()[-1]["cfg"])
+
+    def test_former_option(self):
+        self.s.save()
+        self.assertEqual(self.emir_py("--print", "--power-extract", "yes"), (2, []))            # usage error
+        self.assertEqual(self.emir_py("--print", "--target-pwra", "yes")[0], 0)
+
     def test_row_and_option(self):
         self.s.save()
-        rc, out = self.emir_py("--prep", "--power-extract", "yes")
+        rc, out = self.emir_py("--prep", "--target-pwra", "yes")
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
         self.assertIn("PASS lpe.cfg", "\n".join(out))
-        self.assertFalse(Setup.load(self.s.path).extraction.power_extract)              # an override is not saved
+        self.assertFalse(Setup.load(self.s.path).extraction.target_pwra)              # an override is not saved
         self.row("YES")
         self.assertEqual(self.go(THREE), "PREP PASS: 3 of 3 steps ok")
         for call in (self.trace()[2], self.trace()[5]):
@@ -156,39 +181,39 @@ class On(Base):
         self.assertEqual(self.verif_files(), sorted(["CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds", SPF, "emir.cfg"]))
         self.assertEqual([n for n, _ in self.lpe()], ["lpe.exit", "lpe.cfg", "lpe.output", "lpe.fresh"])
         self.s.save()
-        rc, out = self.emir_py("--print", "--power-extract", "no")
-        self.assertIn("cfg file not passed: POWER_EXTRACT is NO", out)
+        rc, out = self.emir_py("--print", "--target-pwra", "no")
+        self.assertIn("cfg file not passed: TARGET_PWRA is NO", out)
         rc, out = self.emir_py("--print")
         self.assertIn("cfg file passed in the run: -cfg emir.cfg", out)
 
     def test_option_on_a_table_without_the_row(self):
         self.row(None)
         self.s.save()
-        rc, out = self.emir_py("--print", "--power-extract", "yes")
-        self.assertEqual((rc, out[-1]), (0, "POWER_EXTRACT: YES"), out)
-        rc, out = self.emir_py("--print", "--power-extract", "no")
-        self.assertIn("cfg file not passed: there is no row POWER_EXTRACT: YES", out)
+        rc, out = self.emir_py("--print", "--target-pwra", "yes")
+        self.assertEqual((rc, out[-1]), (0, "TARGET_PWRA: YES"), out)
+        rc, out = self.emir_py("--print", "--target-pwra", "no")
+        self.assertIn("cfg file not passed: there is no row TARGET_PWRA: YES", out)
 
     def test_hand_made_config_file(self):
         self.put("verification/emir.cfg", MINE)
         self.s.save()
-        rc, out = self.emir_py("--prep", "--power-extract", "yes")
+        rc, out = self.emir_py("--prep", "--target-pwra", "yes")
         self.assertEqual((rc, self.trace()), (1, []))
         self.assertTrue([x for x in out if x.startswith("needs --force: ")][0].endswith("without confirmation"))
         self.assertEqual(self.read("workareas/me/verification/emir.cfg"), MINE)
 
     def test_write_cfg_in_either_state(self):
         self.s.save()
-        for option, value in ((["--power-extract", "yes"], "YES"), ([], "NO")):
+        for option, value in ((["--target-pwra", "yes"], "YES"), ([], "NO")):
             rc, out = self.emir_py("--write-cfg", *option)
             self.assertEqual((rc, out[-1]), (0, "CFG PASS: 16 keys in " + os.path.join(self.verif, "emir.cfg")))
             with open(GOLDEN) as fh:
                 self.assertEqual(self.read("workareas/me/verification/emir.cfg").decode(),
-                                 fh.read().replace("POWER_EXTRACT: YES", "POWER_EXTRACT: " + value))
+                                 fh.read().replace("TARGET_PWRA: YES", "TARGET_PWRA: " + value))
 
     def test_registry(self):
         self.assertEqual([k.name for k in X.CFG_KEYS if k.default == "NO"],
-                         [X.POWER_KEY, "POWER_REDUCTION", "SHORT_PINS", "REDUCTION", "MERGE_VIA_NODES"])
+                         [X.PWRA_KEY, "POWER_REDUCTION", "SHORT_PINS", "REDUCTION", "MERGE_VIA_NODES"])
 
 
 class CfgAmongTheExtraArguments(Base):
@@ -202,7 +227,7 @@ class CfgAmongTheExtraArguments(Base):
         self.s.save()
         text, = self.texts("extra_args:lpe", P.validate(self.s, THREE)[0])
         self.assertIn("-cfg would be given twice", text)
-        self.assertIn("Remove it from the extra arguments, or set POWER_EXTRACT to NO in the config table", text)
+        self.assertIn("Remove it from the extra arguments, or set TARGET_PWRA to NO in the config table", text)
         rc, out = self.emir_py("--prep")
         self.assertEqual((rc, out[-1], self.trace()), (1, "PREP FAIL: not started, 1 problem(s)", []))
 
@@ -288,25 +313,58 @@ class OlderSetup(Base):
         self.put("emirtool.json", json.dumps(d).encode())
 
     def test_versions_1_and_2(self):
-        full = [[k, "YES" if k == X.POWER_KEY else v] for k, v in X.cfg_defaults()]
+        full = [[k, "YES" if k == X.PWRA_KEY else v] for k, v in X.cfg_defaults()]
         for version in (1, 2):
             for cfg, want, how in ((full, X.cfg_defaults(), SET_ROW), (None, X.cfg_defaults(), SET_ROW),
                                    ([["NUM_CORES", "8"]], [["NUM_CORES", "8"]], ADD_ROW)):
                 self.write_old(version, cfg)
                 s = Setup.load(self.s.path)
-                self.assertEqual((s.extraction.cfg, s.extraction.power_extract), (want, False))
-                self.assertEqual(s.notes, ["setup %s: since 0.8.0 the config file is passed only for a power "
-                                           "extraction, which is off after this update. To get the power SPF file, "
-                                           "%s" % (self.s.path, how)])
-                s.save()
-                self.assertEqual(json.loads(self.read("workareas/me/emirtool.json"))["version"], 3)
-                self.assertEqual(Setup.load(self.s.path).notes, [])
+                self.assertEqual((s.extraction.cfg, s.extraction.target_pwra), (want, False))
+                self.saved_with(s, "the config file is passed only with TARGET_PWRA: YES, which was only the default "
+                                   "until now: it is off after this update. To get the power SPF file, " + how)
 
-    def test_version_3_keeps_its_value(self):
-        self.row("YES")
-        self.s.save()
-        s = Setup.load(self.s.path)
-        self.assertEqual((s.extraction.power_extract, s.notes), (True, []))
+    def saved_with(self, s, note):
+        """One note, again at the next load, until the file is saved with the new version."""
+        self.assertEqual(s.notes, ["setup %s: %s" % (self.s.path, note)])
+        self.assertEqual(Setup.load(self.s.path).notes, s.notes)
+        s.save()
+        self.assertEqual(json.loads(self.read("workareas/me/emirtool.json"))["version"], 4)
+        again = Setup.load(self.s.path)
+        self.assertEqual((again.extraction.cfg, again.notes), (s.extraction.cfg, []))
+
+    def test_other_key_of_versions_1_and_2_is_left(self):
+        for version in (1, 2):
+            self.write_old(version, [["TARGET_PWRA", "YES"], ["POWER_EXTRACT", "NO"]])
+            self.assertEqual(Setup.load(self.s.path).extraction.cfg, [["TARGET_PWRA", "NO"], ["POWER_EXTRACT", "NO"]])
+
+    def test_version_3(self):
+        """0.8.0: POWER_EXTRACT was the switch. Its state goes to TARGET_PWRA, and its row becomes YES."""
+        pwra, old, cores = "TARGET_PWRA", "POWER_EXTRACT", ["NUM_CORES", "8"]
+        both = [cores, [pwra, "YES"], [old, "YES"]]
+        off = [cores, [pwra, "NO"], [old, "YES"]]
+        for cfg, want in ((both, both),                                                 # on
+                          ([cores, [pwra, "YES"], [old, "NO"]], off),                   # the default of 0.8.0
+                          ([cores, [pwra, "NO"], [old, "YES"]], both),
+                          ([cores, [pwra, "NO"], [old, "NO"]], off),
+                          ([cores, [old, "YES"]], [cores, [old, "YES"], [pwra, "YES"]]),       # the row is added
+                          ([cores, [old, "NO"]], [cores, [old, "YES"]]),                       # not needed: off
+                          ([cores, [pwra, "YES"]], [cores, [pwra, "NO"]]),                     # no row was off
+                          ([cores, [pwra, "YES"], [old, "yes"]], off),                         # a problem in 0.8.0
+                          (None, X.cfg_defaults())):                                           # no table: its default
+            self.write_old(3, cfg)
+            s, on = Setup.load(self.s.path), [pwra, "YES"] in want
+            self.assertEqual((s.extraction.cfg, s.extraction.target_pwra), (want, on), cfg)
+            self.saved_with(s, "the switch of the config file is now the row TARGET_PWRA, no longer POWER_EXTRACT. Its "
+                               "state is carried over: %s" % ("YES, the config file is passed" if on else
+                                                              "NO, the config file is not passed"))
+
+    def test_version_4_is_kept(self):
+        for pwra in ("YES", "NO"):
+            for old in ("YES", "NO"):
+                cfg = [["TARGET_PWRA", pwra], ["POWER_EXTRACT", old]]
+                self.write_old(4, cfg)
+                s = Setup.load(self.s.path)
+                self.assertEqual((s.extraction.cfg, s.notes), (cfg, []))
 
     def test_file_that_was_written_before_is_known(self):
         """The emir.cfg of an older version is the text of the table again after the row is set back to YES."""
@@ -315,7 +373,7 @@ class OlderSetup(Base):
         self.write_old(2, self.ex.cfg)
         s = Setup.load(self.s.path)
         self.assertEqual(E.cfg_state(s.extraction), "owned")
-        s.extraction.power_extract = True
+        s.extraction.target_pwra = True
         self.assertEqual((E.cfg_state(s.extraction), P.confirmations(s, THREE)), ("same", []))
 
 

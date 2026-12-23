@@ -19,11 +19,11 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
 Overrides for all modes: --workarea (or --workdir) --verif-dir --lib-dir --rundir --lib --cell --xcalibre
---power-extract yes|no (one row of the cfg table) --spf --mode (saved only by an edit in the GUI). --workarea is seen
+--target-pwra yes|no (one row of the cfg table) --spf --mode (saved only by an edit in the GUI). --workarea is seen
 from the current directory, the other folders from the work area.
 SETUP is by default emirtool.json in the current directory; without that file the registry defaults are used.
 
---prep writes the cfg file and passes it to the extraction only with power extraction; --write-cfg writes it in any
+--prep writes the cfg file and passes it to the extraction only when that row is YES; --write-cfg writes it in any
 case. Both store the hash of the cfg file they wrote in the setup file (nothing else changes in it), so that the tool
 recognizes its own file the next time.
 --prep starts nothing when a result file of a selected extraction step exists, because the wrapper would leave it as it
@@ -52,7 +52,7 @@ __all__ = ["main", "build_parser"]
 # option dest -> setup field
 _OVERRIDES = {"workdir": "workdir", "verif_dir": "verif_dir", "lib_dir": "lib_dir", "lib": "lib",
               "cell": "cell", "xcalibre": "xcalibre", "spf": "spf_file",
-              "power_extract": "power_extract", "rundir": "run.rundir", "mode": "run.mode"}
+              "target_pwra": "target_pwra", "rundir": "run.rundir", "mode": "run.mode"}
 
 
 def _steps(text):
@@ -108,12 +108,12 @@ def build_parser():
     o.add_argument("--lib", metavar="NAME", help="library")
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
-    o.add_argument("--power-extract", choices=("yes", "no"),
+    o.add_argument("--target-pwra", choices=("yes", "no"),
                    help="row %s of the cfg table: with yes the extraction gets the cfg file and writes the power SPF "
-                        "file, with no it runs without it and writes the SPF file" % X.POWER_KEY)
+                        "file, with no it runs without it and writes the SPF file" % X.PWRA_KEY)
     o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
-                   help="power SPF file the power extraction writes (path or glob; {date} is a run date, eight "
-                        "digits); of several matches the one modified last is used")
+                   help="power SPF file the extraction writes with the cfg file (path or glob; {date} is a run date, "
+                        "eight digits); of several matches the one modified last is used")
     o.add_argument("--rundir", metavar="DIR", help="EMIR folder, in which xa is started, seen from the work area")
     o.add_argument("--mode", choices=XA.MODES, help="deck of the XA run")
     p.add_argument("--version", action="version", version="EMIRTool %s" % __version__)
@@ -124,8 +124,8 @@ def _overrides(args):
     out = dict((k, getattr(args, o)) for o, k in _OVERRIDES.items() if getattr(args, o) is not None)
     if out.get("workdir"):
         out["workdir"] = os.path.abspath(os.path.expanduser(out["workdir"]))
-    if "power_extract" in out:
-        out["power_extract"] = out["power_extract"] == "yes"
+    if "target_pwra" in out:
+        out["target_pwra"] = out["target_pwra"] == "yes"
     return out
 
 

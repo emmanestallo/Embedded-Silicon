@@ -85,7 +85,7 @@ OWN = {
 OWN.update((field, (label, "Path or pattern (* and ?) of the %s this step writes %s the config file (%s in the config "
                     "table). %s {date} is any run date, eight digits; {corner}, {temp} (-40 is m40) and {mode} are the "
                     "values of this form. Of several matches the one modified last is used. Empty: the step ends "
-                    "'unverified'." % (label.replace("Power", "power"), use, X.POWER_KEY, _NAMES),
+                    "'unverified'." % (label.replace("Power", "power"), use, X.PWRA_KEY, _NAMES),
                     "path or pattern of the file this step writes"))
            for (field, label), use in zip(E.RESULTS.items(), ("with", "without")))
 OWN.update(("extra_args:" + s, ("Extra arguments", _EXTRA, "")) for s in X.STEPS)

@@ -113,7 +113,7 @@ class Rule(SpfArea):
     def test_no_file(self):
         self.assertEqual(self.state(), ("LPE_RUNS/mycell_<yyyymmdd>/mycell_rcbest_125C.pwr.spf", "not there yet"))
         self.assertIn("no file matches LPE_RUNS/mycell_<yyyymmdd>/mycell_rcbest_125C.pwr.spf; run the step Parasitic "
-                      "extraction with POWER_EXTRACT: YES; step lpe is not selected",
+                      "extraction with TARGET_PWRA: YES; step lpe is not selected",
                       "\n".join(p.text for p in P.validate(self.s, ["subckt"])[0]))
         self.assertTrue(D.spf_file(self.s).endswith(
             "/verification/LPE_RUNS/mycell_<yyyymmdd>/mycell_rcbest_125C.pwr.spf"))
@@ -245,7 +245,7 @@ class Readers(SpfArea):
         line = "power SPF file: " + os.path.join(self.verif, "%s") + " (exists, modified "
         rc, out = self.emir_py("--print", *steps)
         self.assertIn("power SPF file: spf_file: no file matches LPE_RUNS/mycell_<yyyymmdd>/"
-                      "mycell_rcbest_125C.pwr.spf; run the step Parasitic extraction with POWER_EXTRACT: YES", out)
+                      "mycell_rcbest_125C.pwr.spf; run the step Parasitic extraction with TARGET_PWRA: YES", out)
         os.environ["FAKE_XCALIBRE"] = "swap-pins"             # the older file has another pin order
         self.date("20261201")
         rc, out = self.emir_py("--prep", *steps)
