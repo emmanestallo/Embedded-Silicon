@@ -214,7 +214,7 @@ class Form(GuiBase):
         w = self.open()
         ex = w.setup.extraction
         self.assertEqual([w.tabs.tabText(k) for k in range(w.tabs.count())], ["Preprocessing", "Run",
-                                                                                  "Results", "Files"])
+                                                                                  "Waves", "Results", "Files"])
         t = w.prep.table
         self.assertEqual([t.item(r, 0).text() for r in range(t.rowCount())], [P.TITLES[s] for s in P.STEPS])
         self.assertEqual([s for r, s in enumerate(P.STEPS) if t.item(r, 0).checkState()
@@ -270,7 +270,7 @@ class Form(GuiBase):
                     self.assertTrue(os.path.isabs(got), key)
                     got = os.path.basename(got)
                 self.assertEqual(got, "x_" + key.replace(":", "").replace(".", "_"), key)
-        self.assertEqual(kinds, {"FieldEdit": len(want) - 15, "PickEdit": 3, "TextBox": 6, "CheckField": 2,
+        self.assertEqual(kinds, {"FieldEdit": len(want) - 16, "PickEdit": 3, "TextBox": 6, "CheckField": 3,
                                  "ChoiceField": 1,
                                  "RadioField": 1, "RowsField": 2})      # the last four: below and in RunTab
         w.jump("run.temp")

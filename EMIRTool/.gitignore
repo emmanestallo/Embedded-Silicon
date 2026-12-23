@@ -39,4 +39,6 @@ STREAMOUT/
 !tests/golden/*.sp
 *.log
 *.rasim*
+*.out
+*.out.*
 *.emirtool.bak

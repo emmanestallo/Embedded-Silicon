@@ -93,6 +93,7 @@ class RunTab(QtWidgets.QWidget):
         f.grid.addWidget(mode, f.row, 3)
         f.row += 1
         self.vector_file = f.info("Vector file", FileState(), "Set in the step Vector file of the preprocessing.")
+        self.wave_text = f.wide(self.binder.check("run.wave_text"))
         self.states.update(f.states)
 
     def _supplies(self):

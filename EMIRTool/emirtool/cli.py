@@ -15,7 +15,11 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py [SETUP] --cells LIB            print the cells of a library with their views, and their number
   emir.py [SETUP] --results [DIR]        read the EM/IR result tables of a folder (default: the output folder of the
                                          last run): columns, rows, notes and summary of each, then RESULTS PASS | FAIL
-  emir.py --unchecked                    list every switch, command, key and column title that is not confirmed
+  emir.py [SETUP] --waves [PATH]         read a text waveform file (.out), or the newest one of a folder (default: the
+                                         output folder of the last run), and check its header, times and units against
+                                         the setup; ends with WAVES PASS | FAIL
+  emir.py --describe FILE                print the shape of the first lines of a file; its first line says what is shown in full
+  emir.py --unchecked                    list every switch, command, key, column title and file layout that is not confirmed
   emir.py --qt-report                    why Qt starts or does not start on this machine (gui/qtreport.py)
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
@@ -47,6 +51,7 @@ from . import xa as XA
 from . import xcalibre as X
 from .gui import qtreport
 from .setup import REMOVED_STEP, REMOVED_TEXT, Run
+from .waveshape import SHOWN
 
 __all__ = ["main", "build_parser"]
 
@@ -88,6 +93,11 @@ def build_parser():
     mode.add_argument("--results", nargs="?", const="", metavar="DIR",
                       help="read the EM/IR result tables (.ascii) of a folder and print a summary of each; without DIR "
                            "the output folder of the last run of the setup")
+    mode.add_argument("--waves", nargs="?", const="", metavar="PATH",
+                      help="check a text waveform file (.out), or the newest one of a folder, against the setup; without "
+                           "PATH that of the last run")
+    mode.add_argument("--describe", metavar="FILE",
+                      help="print the shape of the first lines of a file. " + SHOWN)
     mode.add_argument("--unchecked", action="store_true", help="list what is not confirmed about the tools")
     mode.add_argument("--qt-report", action="store_true",
                       help="print why the window opens or does not open on this machine; needs no display")
@@ -358,6 +368,33 @@ def _cmd_last_results(setup):
     return _cmd_results(folder)
 
 
+def _cmd_waves(setup, path):
+    """--waves: of a file, a folder or, with an empty path, the last run."""
+    from . import waves
+    from .core import FlowError
+
+    def out(line):
+        print(line)
+        sys.stdout.flush()
+    try:
+        path = path or waves.last_files(setup)[0]
+    except FlowError as e:
+        print("WAVES FAIL: %s" % e)
+        return 1
+    return 0 if waves.check(setup, path, out) else 1
+
+
+def _cmd_describe(path):
+    from .core import FlowError
+    from .waveshape import describe
+    try:
+        print("\n".join(describe(path)))
+    except FlowError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
 def _cmd_gui(args):
     from .gui.app import main as gui_main             # imports Qt only when it is called
     from .setup import default_setup_path
@@ -432,20 +469,24 @@ def _main(argv):
     if args.steps and not (args.prep or args.show):
         parser.error("--steps applies to --prep and --print")
     if args.unchecked:
-        from .asciimap import unchecked_report
+        from . import asciimap, wavefile
         for line in (X.unchecked_report() + [""] + V.unchecked_report() + [""] + XA.unchecked_report() + [""]
-                     + S.unchecked_report() + [""] + unchecked_report()):
+                     + S.unchecked_report() + [""] + asciimap.unchecked_report() + [""]
+                     + wavefile.unchecked_report()):
             print(line)
         return 0
     if args.qt_report:
         return qtreport.report()
     if args.scopes is not None:
         return _cmd_scopes(args.scopes)
+    if args.describe is not None:
+        return _cmd_describe(args.describe)
     listing = args.libs or args.cells is not None
     if args.results:
         return _cmd_results(args.results)
     results = args.results is not None                # of the last run: needs the setup
-    if not (args.show or args.prep or args.print_run or args.run or listing or results):
+    waves = args.waves is not None
+    if not (args.show or args.prep or args.print_run or args.run or listing or results or waves):
         return _cmd_gui(args)
     if args.setup and not os.path.isfile(args.setup):
         parser.error("setup file not found: %s" % os.path.abspath(args.setup))
@@ -459,6 +500,8 @@ def _main(argv):
         return _cmd_list(args, setup)
     if results:
         return _cmd_last_results(setup)
+    if waves:
+        return _cmd_waves(setup, args.waves)
     if args.show:
         return _cmd_print(args, setup)
     if args.print_run:

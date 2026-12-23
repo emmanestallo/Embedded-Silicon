@@ -70,6 +70,9 @@ OWN = {
     "run.model_syntax": ("Models syntax", "Language of the models file: spectre, or spice for a plain include line.",
                          ""),
     "run.use_vec": ("Vector stimulus", "Drive the inputs with the vector file of the preprocessing.", ""),
+    "run.wave_text": ("Text waveform file (.out) for the tab Waves", "The deck gets the line %s, so that xa writes "
+                      "the waveforms as text in place of the binary file. Meant for the initial run." % XA.deck_command(
+                          XA.WAVE_FORMAT, XA.WAVE_TEXT), ""),
     "run.vec_mode": ("Vector mode", XA.VECTOR_MODE.note[0].upper() + XA.VECTOR_MODE.note[1:] + ".", ""),
     "run.netlist": ("Netlist", "Netlist of the cell. " + _RUN_NAMES + " Empty: the CDL file of the extraction.", ""),
     "run.supplies": ("Supplies", "One voltage source per row. The nets marked here are analysed for EM and IR drop.",

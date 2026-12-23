@@ -22,7 +22,7 @@ from emirtool.setup import Setup
 
 DEFAULT = "emir_runs/{cell}"
 NO_CELL = "run.rundir: {cell} has no value: choose the cell (--cell NAME)"
-RUN, RESULTS, FILES = 1, 2, 3
+RUN, RESULTS, FILES = 1, 3, 4
 IN_FOLDER = ("subckt", "sig", "vec")                  # the steps with files in the EMIR folder
 
 

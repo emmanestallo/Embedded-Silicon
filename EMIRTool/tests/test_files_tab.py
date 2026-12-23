@@ -19,8 +19,8 @@ except Exception:                                     # setUpModule skips the te
     pass
 
 RA = b"# setup\ntemp 125\nsource rules.tcl\n  swin 1n 2n\nlast 1\n"
-RUN, FILES = 1, 3
-OTHER_TABS = (0, 1, 2)
+RUN, FILES = 1, 4
+OTHER_TABS = (0, 1, 2, 3)
 
 
 def setUpModule():
@@ -89,10 +89,10 @@ class Window(Tab):
     def test_tab_and_key(self):
         w = self.ready(cell="")
         self.assertTrue(w.problems)
-        self.assertEqual((w.tabs.tabText(FILES), w.tabs.tabToolTip(FILES)), ("Files", "Ctrl+4"))
+        self.assertEqual((w.tabs.tabText(FILES), w.tabs.tabToolTip(FILES)), ("Files", "Ctrl+5"))
         w.activateWindow()
         w.prep.table.setFocus()
-        QtTest.QTest.keyClick(w.prep.table, KEY.Key_4, CTRL)
+        QtTest.QTest.keyClick(w.prep.table, KEY.Key_5, CTRL)
         self.assertEqual((w.current(), w.tabs.currentWidget()), ("files", w.files))
         self.assertEqual((w.panel.isVisible(), w.badge.text()), (False, "No problems"))
         QtTest.QTest.keyClick(w.files.tree, KEY.Key_R, CTRL)

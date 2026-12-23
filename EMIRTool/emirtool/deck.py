@@ -139,6 +139,9 @@ def deck_text(setup):
     models = [XA.include(file("models"), run.model_syntax == "spectre")]
     if run.model_syntax == "spectre":
         models = [XA.LANG_SPECTRE] + models + [XA.LANG_SPICE]
+    # behind the header with its `.options POST=1`: of several settings in the deck the last one is in force.
+    # xarun.validate() refuses one in run.extra_lines
+    wave = [XA.deck_command(XA.WAVE_FORMAT, XA.WAVE_TEXT)] if run.wave_text else []
     blocks = [
         ["* EMIRTool %s, %s deck of %s" % (__version__, run.mode, setup.extraction.cell)] + _lines(run.header),
         [XA.temperature(run.temp), XA.transient(run.tran_step, run.tran_stop)],
@@ -147,6 +150,7 @@ def deck_text(setup):
         [XA.include(file("netlist")), XA.include(file("instance"))],
         [XA.dc_source(net, voltage) for net, voltage, _ in run.supplies],
         _lines(run.probes) + [XA.supply_probe(node) for node in nodes],
+        wave,
         _lines(run.extra_lines)]
     return "\n\n".join("\n".join(b) for b in blocks if b) + "\n"
 

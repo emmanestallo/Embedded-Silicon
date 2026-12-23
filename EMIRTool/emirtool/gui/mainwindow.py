@@ -1,6 +1,6 @@
 """
-mainwindow.py -- the window: header, design block, the tabs Preprocessing, Run, Results and Files, run
-panel, status bar.
+mainwindow.py -- the window: header, design block, the tabs Preprocessing, Run, Waves, Results and
+Files, run panel, status bar.
 
 The window holds one Setup object (self.setup), the single source of truth: forms.Binder and the tabs edit it and call
 changed(), which saves it (debounced 500 ms, atomic) and refreshes the window (debounced 150 ms, because validation and
@@ -11,7 +11,7 @@ The lists of Library and Cell are read (libscan.py) when their folder changes an
 thread: one list of 5000 folders takes about 10 ms on a local disk.
 Nothing here composes a command, a file text or a verdict: they come from prep.py and xarun.py. The jobs run in
 runner.JobRunner, one chain at a time, whose event queue a QTimer polls; the tab Results reads and draws in threads of
-background.py; every other action is short and runs in the GUI thread.
+background.py, the tab Waves reads in one; every other action is short and runs in the GUI thread.
 
 ask, choose_file, show_text and pick_scope are plain attributes, so that tests and scripts can replace the dialogs.
 """
@@ -38,6 +38,7 @@ from .qt import QtCore, QtGui, QtWidgets
 from .results_tab import ResultsTab
 from .run_tab import RunTab
 from .runpanel import STATUS_COLOR, STATUS_TEXT, ProblemsDialog, RunPanel, tail_text
+from .waves_tab import WavesTab
 from .widgets import ElidedLabel, TextDialog, exec_, flag, shortcut, tool_button
 
 Qt = QtCore.Qt
@@ -47,8 +48,9 @@ __all__ = ["MainWindow"]
 AUTOSAVE_MS = 500
 REFRESH_MS = 150
 POLL_MS = 100
-TITLES = {"prep": "Preprocessing", "run": "Run", "results": "Results", "files": "Files"}      # in the order of the tabs
-NO_RUN = ("results", "files")             # tabs that run nothing: no problems, no run panel
+TITLES = {"prep": "Preprocessing", "run": "Run", "waves": "Waves", "results": "Results",
+          "files": "Files"}               # in the order of the tabs
+NO_RUN = ("waves", "results", "files")             # tabs that run nothing: no problems, no run panel
 # design fields in the order of the Tab key -> (row, column of the label, columns of the field)
 DESIGN = {"workdir": (0, 0, 3), "lib_dir": (0, 4, 3), "verif_dir": (2, 0, 1), "run.rundir": (2, 2, 1), "lib": (2, 4, 1),
           "cell": (2, 6, 1)}
@@ -134,11 +136,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs = QtWidgets.QTabWidget()
         self.prep = PrepTab(self.setup, self.binder, self)
         self.run_tab = RunTab(self.setup, self.binder, self)
+        self.waves = WavesTab(self.setup, self)
         self.results = ResultsTab(self.setup, self)
         self.files = EditorTab(self)
         self.files.saved.connect(lambda path, size: self.log("saved %s, %d bytes" % (F.printable(path), size)))
         self.files.settled.connect(lambda: self._refresh_timer.start())       # the tab follows the work area now
-        pages = (self.prep, self.run_tab, self.results, self.files)
+        pages = (self.prep, self.run_tab, self.waves, self.results, self.files)
         for k, (page, title) in enumerate(zip(pages, TITLES.values())):
             self.tabs.addTab(page, title)
             self.tabs.setTabToolTip(k, "Ctrl+%d" % (k + 1))
@@ -230,8 +233,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _tab_changed(self, _index):
         which = self.current()
         self.panel.setVisible(which not in NO_RUN)    # the room is for the map and the text
-        if which == "results":
-            self.results.shown()
+        if which in ("waves", "results"):
+            (self.waves if which == "waves" else self.results).shown()
         elif which not in NO_RUN:
             self.panel.show_tab(which)
         self.refresh(front=True)
@@ -624,6 +627,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.panel.recolor()
         for step in self.entries["prep"]:
             self._step_status(step, self.panel.tables["prep"].state[step])
+        self.waves.recolor()
         self.results.recolor()
         self.refresh()
 
@@ -664,6 +668,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not leave:
             ev.ignore()
             return
+        self.waves.stop()
         self.results.stop()
         self._poll.stop()
         self._save_timer.stop()

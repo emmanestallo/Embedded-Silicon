@@ -313,6 +313,7 @@ class Run:
     netlist: str = ""                                     # '' = the CDL file of the extraction
     probes: str = XA.DEFAULT_PROBES
     extra_lines: str = ""
+    wave_text: bool = False                               # the deck asks for the text waveform file, for the tab Waves
     extra_args: str = ""
     env: str = ""                                         # NAME=VALUE lines
     done_text: str = ""                                   # text of the log that marks a complete run

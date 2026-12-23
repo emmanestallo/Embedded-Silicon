@@ -9,7 +9,7 @@ import unittest
 
 from common import CFG, FAKE_CMD, OUT_FOLDERS, ROOT, FlowDir, WorkDir, alive, wait_for
 
-from emirtool import __version__, asciimap
+from emirtool import __version__, asciimap, wavefile
 from emirtool import libscan as S
 from emirtool import vcd2vec as V
 from emirtool import xa as XA
@@ -54,7 +54,8 @@ class Cli(WorkDir):
         rc, out, _ = self.emir("--unchecked")
         self.assertEqual((rc, out), (0, X.unchecked_report() + [""]
                                      + V.unchecked_report() + [""] + XA.unchecked_report() + [""]
-                                     + S.unchecked_report() + [""] + asciimap.unchecked_report()))
+                                     + S.unchecked_report() + [""] + asciimap.unchecked_report() + [""]
+                                     + wavefile.unchecked_report()))
         self.assertEqual(self.emir("--version")[:2], (0, ["EMIRTool %s" % __version__]))
 
     def test_usage_errors(self):

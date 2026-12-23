@@ -23,7 +23,7 @@ except Exception:                                     # setUpModule skips the te
 
 LINES = [("M1", 10, 10, 90, 10, 4, 3), ("M1", 10, 30, 90, 30, 4, 10), ("M10", 20, 0, 20, 60, 6, 6),
          ("M2", 60, 0, 60, 60, 6, 9), ("V1", 60, 30, 60, 30, 2, 8)]
-TAB = 2
+TAB = 3
 
 
 def setUpModule():
@@ -983,7 +983,7 @@ from emirtool.gui.mainwindow import MainWindow
 app = QtWidgets.QApplication(["x"])
 w = MainWindow(open_setup("new.json"))
 w.show()
-w.tabs.setCurrentIndex(2)
+w.tabs.setCurrentIndex(3)
 w.results._fill("out")
 w.results.load()
 end = time.time() + 20

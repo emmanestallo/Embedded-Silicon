@@ -3,9 +3,11 @@ xa.py -- registry of the PrimeSim XA run: switches of `xa`, the XA commands of t
 its layout, and the names read from the engineer's command file (xa.cfg) and RA Tcl file (ra.ratcl).
 
 Version assumed: W-2024.09. An entry is verified when it is described in the PrimeSim XA Command Reference (CR) or
-User Guide (UG) of that version, cited by page; the rest comes from the engineer's description and is unchecked.
+User Guide (UG) of that version, cited by page, or of a newer one, which the citation then names; the rest comes from
+the engineer's description and is unchecked.
 This is the only place where these switches, commands and names are spelled.
 """
+import re
 from dataclasses import dataclass
 
 from .xcalibre import SOURCE
@@ -49,7 +51,15 @@ SUPPLY_NODE = Entry("set_powernet_option -supply_node", "supply node of the powe
 SELECT_NET = Entry("set_ra_net -selectnet", "nets of the reliability analysis", True, "CR p. 218", True)
 POWER_NET = Entry("set_ra_net_type -pwnet", "power nets; switches the automatic net typing off", True,
                   "CR p. 219-220", True)
-COMMANDS = (VECTOR_FILE, VECTOR_MODE, BACK_ANNOTATION, POWERNET_REPORT, SUPPLY_NODE, SELECT_NET, POWER_NET)
+WAVE_FORMAT = Entry("set_waveform_option -format", "format of the waveform file", True, "CR Y-2026.03 p. 271-272")
+WAVE_TEXT = "out"                             # its text format, UG X-2025.06-SP2 p. 44-45; the others are binary
+COMMANDS = (VECTOR_FILE, VECTOR_MODE, BACK_ANNOTATION, POWERNET_REPORT, SUPPLY_NODE, SELECT_NET, POWER_NET, WAVE_FORMAT)
+
+# ---- what else sets the format of the waveform file. In force is, in this order (CR Y-2026.03 p. 273): the switch of
+# the command line, the command in the command file (-c), the last one of the netlist, there also as `.opt post=...`
+WAVE_SWITCH = Entry("-wavefmt", "format of the waveform file on the command line", True, "CR Y-2026.03 p. 273")
+_POST = re.compile(r"\.opt[a-z]*\s(?:.*[\s,])?post(?![\w.])", re.I)
+_WAVE = re.compile(r"\b%s\b([^\"';]*)" % WAVE_FORMAT.command)          # with its arguments
 
 # ---- names read from the command file
 RA_COMMAND = "set_ra_option"
@@ -84,6 +94,31 @@ def deck_command(entry, value):
     return '.option xa_cmd="%s %s"' % (entry.name, value)
 
 
+def wave_settings(text):
+    """[(line number, line, format)] of what decides on the format of the waveform file in SPICE text, in its order.
+    format: the value of -format; None for the command without -format, which may leave the format as it is; `post` for
+    `.opt post`. `+` lines continue a statement."""
+    statements, out = [], []                                  # [text, [(where it begins in the text, number, line)]]
+    for n, line in enumerate(text.split("\n"), 1):
+        bare = re.sub(r"\s\$.*", "", line).strip()
+        if not bare or bare.startswith(("*", "$")):
+            continue
+        if not bare.startswith("+") or not statements:
+            statements.append(["", []])
+        joined, parts = statements[-1]
+        parts.append((len(joined), n, line.strip()))
+        statements[-1][0] = joined + bare.lstrip("+") + " "
+    for joined, parts in statements:
+        found = [(m.end() - 1, "post") for m in [_POST.search(joined)] if m]
+        for m in _WAVE.finditer(joined):
+            given = re.findall(r"(?<!\S)%s(?!\S)\s*(\S*)" % WAVE_FORMAT.option, m.group(1))
+            found.append((m.start(), given[-1] if given else None))
+        for at, value in sorted(found, key=lambda x: x[0]):
+            _, n, line = [p for p in parts if p[0] <= at][-1]
+            out.append((n, line, value))
+    return out
+
+
 def temperature(value):
     return ".temp " + value
 
@@ -109,7 +144,7 @@ def supply_probe(node):
 
 
 def unchecked_report():
-    known = SWITCHES + COMMANDS + RA_OPTIONS + RATCL + (XA_CMD, LAYOUT)
+    known = SWITCHES + COMMANDS + (WAVE_SWITCH,) + RA_OPTIONS + RATCL + (XA_CMD, LAYOUT)
     left = [e for e in known if not e.verified]
     out = ["Unchecked: %d of %d switches, commands and names of PrimeSim XA (W-2024.09 assumed, `xa -v` shows the "
            "installed one)." % (len(left), len(known)), "XA run:"]
@@ -117,5 +152,7 @@ def unchecked_report():
     out += ["not known about the run:",
             "  whether several %s lines accumulate" % SUPPLY_NODE.name,
             "  the text of the log that marks a complete run (setup field run.done_text)",
-            "  names of the result files (setup field run.expect_emir)"]
+            "  names of the result files (setup field run.expect_emir)",
+            "  whether the installed version follows `%s %s` in the deck, and the name of the file it then writes" % (
+                WAVE_FORMAT.name, WAVE_TEXT)]
     return out

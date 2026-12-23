@@ -1,29 +1,31 @@
 # EMIRTool
 
-EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has four parts:
+EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has five parts:
 
 - **Preprocessing:** CDL netlist, GDS stream, parasitic extraction, instance file, signal file and vector file, up to six steps in one chain.
 - **XA run:** the simulation deck, the time windows in the RA Tcl file, the start of `xa` and the check of what it leaves.
+- **Waves:** a plot of the supply currents of the initial run, to choose the time windows.
 - **Results:** a map of the EM and IR-drop violations of a run, with the metal layers to highlight.
 - **Files:** an editor for the text files of the blocks, such as stimulus, SPICE deck and `ra.ratcl`.
 
 By default the parasitic extraction is a plain one, without a config file. The EM/IR flow needs the power SPF file: [switch the config file on](#switch-of-the-config-file). The config file `emir.cfg` is made by the engineer and is expected at the top of the work area; EMIRTool [never writes it](#the-config-file).
 
-The window has one tab for each part. The command line runs the steps of the first two from the same setup file and checks the result files of the third; it has nothing for the fourth. Every step is judged from the files it leaves.
+The window has one tab for each part. The command line runs the steps of the first two from the same setup file and checks the files that **Waves** and **Results** read; it has nothing for **Files**. Every step is judged from the files it leaves.
 
 **Workflow in the window**
 
 1. Start `python3 emir.py` in the work area and select library and cell; the EMIR folder [follows the cell](#directories). For the EM/IR flow, check the box **Give the config file (power SPF file)** in the step **Parasitic extraction**.
 2. On the tab **Preprocessing**, check the steps to run, fill in their forms and press **Run steps**. The verdict is `PREP PASS`, `PREP FAIL` or `PREP UNVERIFIED`.
-3. On the tab **Run**, fill in the form and start the **Initial run**. Find the time windows of the peak supply current in its result.
-4. Enter the time windows, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
-5. On the tab **Results**, select a result file of the run and press **Load**. Click a layer to highlight it.
+3. On the tab **Run**, fill in the form, check **Text waveform file** and start the **Initial run**.
+4. On the tab **Waves**, press **Load**, drag across the peak of the supply current and press **Add window to Time windows**.
+5. On the tab **Run**, uncheck **Text waveform file**, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
+6. On the tab **Results**, select a result file of the run and press **Load**. Click a layer to highlight it.
 
 The tab **Files** is for the input files of the blocks at any time in between: select a file, edit it, press **Save**.
 
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.14.0 has not run there yet, the tab **Results** has never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches of `xcalibre`, the switches and parameters of `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.15.0 has not run there yet, the tab **Waves** has never read a waveform file of `xa` and its layout is [not confirmed](#the-waveforms), the tab **Results** has never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches of `xcalibre`, the switches and parameters of `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -34,6 +36,7 @@ The tab **Files** is for the input files of the blocks at any time in between: s
 - [The preprocessing steps](#the-preprocessing-steps)
 - [The config file](#the-config-file)
 - [The XA run](#the-xa-run)
+- [The waveforms](#the-waveforms)
 - [The results](#the-results)
 - [The files of the blocks](#the-files-of-the-blocks)
 - [Checks and step statuses](#checks-and-step-statuses)
@@ -91,7 +94,7 @@ EMIRTool works with the work area and three folders, by default all in the work 
 - **Paths in the deck and in the `xa` command** are relative to the EMIR folder, for example `../../verification/CDLOUT/mycell.cdl` from `emir_runs/mycell`. A file outside the work area is named by its absolute path. So is every file outside the EMIR folder when the verification folder is the work area itself.
 - **Verification folder:** it must exist with the folders in it. The engineer runs the technology config (`xcalibre -config`) by hand, once per work area, outside EMIRTool (engineer's decision of 2026-12-23). EMIRTool creates neither this folder nor a folder in it.
 - **Block folders:** each block to run has a folder `emir_runs/<block>/` with the stimulus, the SPICE deck, `ra.ratcl` and every other input of that block or run. "yes, each block folder is named after its cell": `<block>` is the name of the cell (engineer's statements of 2026-12-23). The tab [Files](#the-files-of-the-blocks) shows and edits these files. The name `emir_runs` is fixed.
-- **Placeholders of the EMIR folder:** `{cell}` and `{lib}` are replaced by the names above the tabs; the field and the setup file keep the text as typed. The run folder, all paths seen from it, **Last run** in the tab **Results** and the block selected in the tab **Files** then follow the cell. One setup file serves every block. Selecting a block in the tab **Files** does not change the cell.
+- **Placeholders of the EMIR folder:** `{cell}` and `{lib}` are replaced by the names above the tabs; the field and the setup file keep the text as typed. The run folder, all paths seen from it, **Last run** in the tabs **Waves** and **Results** and the block selected in the tab **Files** then follow the cell. One setup file serves every block. Selecting a block in the tab **Files** does not change the cell.
 - **Empty cell:** with `{cell}` in the field there is no EMIR folder until a cell is selected. This is a problem of the XA run and of the last three steps; `emir_runs` itself is never used. The same holds for `{lib}` and the library. A name that is `.`, `..` or holds a `/` is a problem too.
 - **Rule file not found:** the field **RA Tcl file** gets, in the mode EM/IR run, the warning "run.ratcl: the sourced file … is not found from the EMIR folder". The warning does not block the run. A name with `$` or `[` is not checked.
 - **Missing EMIR folder:** the last three preprocessing steps create it with the first file they write, so a wrong cell name makes a folder `emir_runs/<that name>`. The XA run needs the folder to exist and makes none.
@@ -106,9 +109,9 @@ EMIRTool works with the work area and three folders, by default all in the work 
 | Component | Requirement |
 |---|---|
 | System | Linux, with `bash` for the setup script |
-| Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation). Use 3.9 to 3.12 for the tab **Results**: `numpy` 2.0.2 has wheels for these versions only. With 3.8 the installation of the packages fails, above 3.12 pip has to compile numpy |
+| Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation). Use 3.9 to 3.12 for the tabs **Waves** and **Results**: `numpy` 2.0.2 has wheels for these versions only. With 3.8 the installation of the packages fails, above 3.12 pip has to compile numpy |
 | Packages for the window | `PyQt5==5.15.11` and `PyQt5-Qt5==5.15.19` (`requirements.txt`). The versions are exact because PyQt5 5.15.12 does not find its own Qt plugins and must not be installed |
-| Package for the results | `numpy==2.0.2`: the last version for Python 3.9, with a wheel for Python 3.10 on Linux too. Only the tab **Results** and `--results` use it; without it everything else works |
+| Package for waveforms and results | `numpy==2.0.2`: the last version for Python 3.9, with a wheel for Python 3.10 on Linux too. Only the tabs **Waves** and **Results** with `--waves` and `--results` use it; without it everything else works |
 | Packages for the other modes of the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
@@ -152,7 +155,7 @@ Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. T
 | `pip.check` | `pip check` reports no broken requirement |
 | `import.PyQt5` | the package can be imported, and its version, shown in the line, is the one of `requirements.txt` |
 | `package.PyQt5-Qt5` | the installed version is the one of `requirements.txt`. The package holds the Qt libraries and has no module to import |
-| `import.numpy` | the same for numpy, which reads the result files |
+| `import.numpy` | the same for numpy, which reads the waveform and result files |
 | `qt.plugins` | Qt looks for its plugins inside the PyQt5 package, and the folder `platforms` there holds a file; the line shows the path |
 | `qt.offscreen` | a Qt application starts without a display |
 | `qt.display` | a Qt application starts on the display of the shell; `SKIP` when `DISPLAY` is not set |
@@ -264,11 +267,13 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 **Tab Run.** The form is on the left. The right side shows the deck, the command and the notes of the run as it would start now.
 
-**Tab Results.** The files are on the left, the map is in the middle, the layers and the colours are on the right: see [The results](#the-results). The run bar and the log below the tabs are hidden here to give the map their room; a run that is active goes on, and Ctrl+. stops it.
+**Tab Waves.** The files and their signals are on the left, the plot with two cursors and the values are on the right: see [The waveforms](#the-waveforms). The run bar and the log below the tabs are hidden here and on the next two tabs to give the pictures their room; a run that is active goes on, and Ctrl+. stops it.
 
-**Tab Files.** The blocks and their files are on the left, the text is on the right: see [The files of the blocks](#the-files-of-the-blocks). The run bar and the log are hidden here too.
+**Tab Results.** The files are on the left, the map is in the middle, the layers and the colours are on the right: see [The results](#the-results).
 
-**Problems.** The badge in the top right corner counts the problems and warnings of the current tab (the tabs **Results** and **Files** have none), and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
+**Tab Files.** The blocks and their files are on the left, the text is on the right: see [The files of the blocks](#the-files-of-the-blocks).
+
+**Problems.** The badge in the top right corner counts the problems and warnings of the current tab (the tabs **Waves**, **Results** and **Files** have none), and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
 
 | Control | Tab Preprocessing | Tab Run |
 |---|---|---|
@@ -283,7 +288,7 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 - **Log:** commands, console output with the step as prefix, check lines and verdicts of all tabs, and every file saved from the tab **Files**; the last 5000 lines. It is shown on the first two tabs.
 - **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. Result files of the extraction that exist already are shown in [a second one](#existing-result-files). An unsaved text in the tab **Files** is [asked about](#questions-about-unsaved-text) before both. **Cancel** starts nothing.
 - **File states:** the lines under the file fields are updated 150 ms after an edit, when a tab is shown, when the window is activated and after a run.
-- **Further keys:** Ctrl+1 to Ctrl+4 select the tab, Ctrl+S saves the setup now (on the tab **Files** the [open file](#editing) too), Ctrl+Q closes. The theme button switches between dark and light.
+- **Further keys:** Ctrl+1 to Ctrl+5 select the tab, Ctrl+S saves the setup now (on the tab **Files** the [open file](#editing) too), Ctrl+Q closes. The theme button switches between dark and light.
 
 ### Confirmations
 
@@ -522,6 +527,7 @@ The deck is written by EMIRTool; the XA command file and the RA Tcl file are the
 | Models file, Models syntax | `models`, `model_syntax` | empty (required), `spectre` | model include file; `spice` writes a plain `.include` |
 | Netlist | `netlist` | empty | netlist of the cell; empty means the CDL file of the extraction |
 | Vector stimulus, Vector mode | `use_vec`, `vec_mode` | off, `hsim` | load the vector file of the preprocessing |
+| Text waveform file (.out) for the tab Waves | `wave_text` | off | one line at the end of the deck: `xa` writes its waveforms as text, for [the tab Waves](#the-waveforms). For the initial run; in an EM/IR run it gives a warning |
 | **Supplies** | `supplies` | `VDD` analysed, `VSS` at `0` | net, voltage, analysed or not |
 | **Control files:** XA command file, RA Tcl file | `xa_cfg`, `ratcl` | `xa.cfg`, `ra.ratcl` | files of the engineer; what they have in force is shown |
 | **Time windows** | `windows` | empty | start and stop of each window; **From file** loads the line of the RA Tcl file |
@@ -550,6 +556,100 @@ The deck is written by EMIRTool; the XA command file and the RA Tcl file are the
 
 The last line is `RUN PASS`, `RUN FAIL` with the first failed check, or `RUN UNVERIFIED`. `RUN PASS` states that the run ended and left its files. It does not state that the results are correct or cover all nets.
 
+## The waveforms
+
+The tab **Waves** plots the signals of a transient, first of all the supply currents of the initial run. Two cursors mark the peak, and one button makes them a row of **Time windows**. The tab writes nothing else.
+
+![Waves tab with a synthetic supply current, the cursors around its first peak](docs/screenshots/waves_tab.png)
+
+**The text waveform file.** `xa` writes a binary `.fsdb` file by default, which Python cannot read here. The check box **Text waveform file (.out) for the tab Waves** on the tab **Run** adds one line at the end of the deck:
+
+```text
+.option xa_cmd="set_waveform_option -format out"
+```
+
+- **In place of the binary file:** expected from the manuals, not tried: the run then writes no `.fsdb`. Uncheck the box when you need one for another viewer.
+- **Off by default.** Without it the deck is the same as before.
+- **Which setting wins,** from high to low (Command Reference Y-2026.03, p. 273):
+
+| Setting | What EMIRTool does with the box on |
+|---|---|
+| `-wavefmt` in **xa command** or **Extra arguments** | warning |
+| `set_waveform_option -format` with another format than `out` in `xa.cfg` | warning |
+| the last setting in the deck: `.options post=...` or `set_waveform_option -format` | writes its line behind the header lines with `.options POST=1`. `post`, or another format than `out`, in **Additional lines** comes later and would win: problem, the run is not started |
+| `set_waveform_option` without `-format`, for example with `-size`, in `xa.cfg` or **Additional lines** | warning. The manual does not say whether the format of the deck line stays in force: look for the `.out` file after the run |
+
+**The layout is not confirmed.** The manuals call `.out` "an ASCII waveform file" and do not describe it. EMIRTool reads the layout that is expected: comments with `;`, three resolutions, one `.index` line per signal, then times and changed values. An unknown keyword with one number is skipped and named below **Load**. Any other line ends the reading with file, line and reason, and nothing is drawn.
+
+### Choosing a time window
+
+1. Tab **Run**: select **Initial run**, check **Text waveform file**, press **Run XA**.
+2. Tab **Waves** (Ctrl+3): the folder of the last run and its files are there, the newest first. **Last run** looks again.
+3. Press **Load**. The currents of the supplies are plotted: `i(v<net>)` and `isub(<instance>.<net>)`.
+4. Read the text below the buttons. It must say `Time in …, from the stop time of the run`.
+5. Press **Peak**: cursor 1 goes to the largest absolute current in view.
+6. Drag across the peak: both cursors are set.
+7. Press **Add window to Time windows**. The status bar names the row, and the tab **Run** has it.
+8. Next peak: zoom, repeat 5 to 7.
+9. Tab **Run**: uncheck **Text waveform file**, select **EM/IR run**.
+
+| Action in the plot | Effect |
+|---|---|
+| Click | move the nearer cursor; the first two clicks set cursor 1 and 2 |
+| Drag | set both cursors, or move the one under the pointer |
+| Mouse wheel, **+**, **−** | zoom in time |
+| Shift+drag | zoom to the range |
+| Ctrl+drag, drag with the middle button | move |
+| **Fit**, F | whole transient |
+
+- **Other signals:** type in **Signals** to filter (`*` and `?` are wildcards), check them, press **Plot**. Up to 8 at once. Voltages and currents have their own panels.
+- **Value axis:** always fits what is in view.
+- **Every pixel column** shows the lowest and the highest value in it. A peak of one point is visible at every zoom.
+- **Table below the plot:** value at each cursor, then minimum, maximum, average and RMS between them. Average and RMS are weighted by time: integral of x, and of x², over the straight lines between the points, divided by t2 − t1.
+- **Straight lines between the points** are an assumption (question 23).
+- **Rounding:** the times of a window are rounded to 1/1000 of its length or finer.
+
+### Units
+
+The file gives numbers and resolutions; its units are not known. EMIRTool compares them with the run and never assumes one.
+
+| Quantity | Compared with | When it does not fit exactly one unit |
+|---|---|---|
+| Time: s, ms, us, ns, ps, fs | the last time in the file with the stop time of the run, within 1 % | axis in "units of the file", **Add window** is refused with the reason |
+| Voltage: V, mV, uV | `v(<supply net>)` with the voltage in **Supplies**, within 1 % | values as in the file × resolution |
+| Current | nothing to compare with | always "unit not confirmed" |
+
+The time unit also needs a complete file: a run that ended with exit code 0, and a last line with an end. Without a record of the run, the stop time of the setup is used, and the text says so. The position of a peak does not depend on the unit of the current.
+
+### Check and description of the file
+
+- **Check waveform file** reads the selected file and prints one line per check. The last line is `WAVES PASS` or `WAVES FAIL` with the first failed check. `python3 emir.py --waves` prints the same text.
+
+| Check | Passes when |
+|---|---|
+| `waves.header`, `waves.signals` | the resolutions and at least one signal are there |
+| `waves.times` | two or more times, each larger than the one before |
+| `waves.index` | every entry has a declared index |
+| `waves.complete` | the last line has an end, the file did not change while it was read, the run has ended with exit code 0 |
+| `waves.stop` | the last time is the stop time of the run in exactly one unit |
+| `waves.voltage` | the supply voltage fits in exactly one unit; skipped without such a signal |
+| `waves.supply` | the currents of the supplies are there; skipped without them |
+
+- **Describe file** shows what kinds of lines the first 2000 lines are, for example `3 x keyword .index + text + integer + letter`. It works on every file. `python3 emir.py --describe FILE` prints the same text.
+  - **Shown in full:** keyword lines with one number (`.word 0.001`), such as the resolutions. Of other keyword lines the keyword.
+  - **Nothing else of the text,** only kinds of words and counts.
+  - **Read it before you pass it on:** a name that looks like a keyword, `.name 5`, is shown too.
+- **To report a file that does not fit,** pass on the text of **Describe file** and the name of the failed check with its line number, for example `waves.read`, line 12. Not the `FAIL` line itself: it quotes the line of the file. The text of **Check waveform file** has paths, signal names and values; it is for your own screen.
+
+### Limits of the waveforms
+
+- **Text files only:** `.fsdb`, `.wdf`, `.tr0` and `.psf` are binary and are not read. A `.out` file packed with gzip is.
+- **Split files:** `xa` can split a large file (`set_waveform_option -size`). The parts are listed and not put together. A part does not end at the stop time, or does not start with a header: no time window from it.
+- **During a run** the file is not complete. Load it after the end.
+- **Size of the file:** a text file can be much larger than the binary one. How large is not known; watch the first run.
+- **Load time and memory,** measured on synthetic files on the development machine: 11 s and 1.5 GB for a file of 429 MB with 10 million times and 4 signals, all plotted. Memory is needed for the plotted signals only, up to about 40 bytes per entry.
+- **Drawing:** about 25 ms for these 40 million points.
+
 ## The results
 
 Phase II of an EM/IR run writes one text table per net and analysis into the output directory: `xa-<net>_<analysis>.ascii`. The tab **Results** reads these tables and draws each resistor in the colour of its violation level. A second table of the same net can add the shapes that the first one lacks: see [Partner file](#partner-file). The tab writes no file and needs no other output of the run.
@@ -558,7 +658,7 @@ Phase II of an EM/IR run writes one text table per net and analysis into the out
 
 **Steps in the window**
 
-1. Open the tab **Results** (Ctrl+3). **Result folder** is filled with the output directory of the last run, and the table below it lists the files. **Last run** does the same again later: after a change of the cell, the folder shown stays until it is pressed. **Browse…** chooses another folder, and **Read folder** or Return reads a path that was typed.
+1. Open the tab **Results** (Ctrl+4). **Result folder** is filled with the output directory of the last run, and the table below it lists the files. **Last run** does the same again later: after a change of the cell, the folder shown stays until it is pressed. **Browse…** chooses another folder, and **Read folder** or Return reads a path that was typed.
 2. Select a file. **Partner file** below the table is filled in with the file that fits it. Press **Load**, or double-click the file. **Cancel** stops the reading. The window stays usable meanwhile.
 3. Read the text below the buttons: number of rows and nets, the largest value, the rows with I/Imax >= 1, and [notices](#notices).
 4. Click a layer in the list **Layers** to highlight it.
@@ -672,7 +772,7 @@ The tab **Files** shows the text files of the blocks, to edit them without anoth
 
 **Steps in the window**
 
-1. Open the tab **Files** (Ctrl+4). The list on the left shows every folder in `emir_runs` as a block, with the number of its text files. The block with the name in the field **Cell** is open and selected, if there is one.
+1. Open the tab **Files** (Ctrl+5). The list on the left shows every folder in `emir_runs` as a block, with the number of its text files. The block with the name in the field **Cell** is open and selected, if there is one.
 2. Click a file, or press Return on it. The arrow keys only move in the list.
 3. Edit the text. **modified** appears above it.
 4. Press **Save** (Ctrl+S). The status bar at the bottom of the window says `saved <block>/<file>, <n> bytes`.
@@ -766,7 +866,9 @@ python3 emir.py --scopes VCD                   list the scope paths of a VCD fil
 python3 emir.py [SETUP] --libs                 list the libraries of the libraries folder and their number
 python3 emir.py [SETUP] --cells LIB            list the cells of a library with their views, and their number
 python3 emir.py [SETUP] --results [DIR]        read the EM/IR result files of a folder and report on them
-python3 emir.py --unchecked                    list every switch, command, key and column title that is not confirmed
+python3 emir.py [SETUP] --waves [PATH]         check a text waveform file, or the newest one of a folder
+python3 emir.py --describe FILE                print the shape of a file; the first line says what is shown in full
+python3 emir.py --unchecked                    list every switch, command, key, title and file layout that is not confirmed
 python3 emir.py --qt-report                    why the window opens or does not open on this machine
 python3 emir.py make-subckt --help             the steps subckt and sig (make-sig) by hand
 ```
@@ -786,6 +888,8 @@ python3 emir.py make-subckt --help             the steps subckt and sig (make-si
 | `--xcalibre "COMMAND"`, `--spf PATTERN` | override the setup; `PATTERN` is the field **Power SPF file** and takes [its placeholders](#power-spf-file) |
 | `--mode initial\|emir` | override the setup of the XA run |
 | `--results [DIR]` | the text of [Check of the result files](#check-of-the-result-files); without `DIR` the output directory of the last run, which `--mode` selects |
+| `--waves [PATH]` | the text of [Check waveform file](#check-and-description-of-the-file); without `PATH` the output directory of the last run, in the mode of the setup first |
+| `--describe FILE` | the text of **Describe file**; needs no setup and no numpy |
 | `--theme dark\|light` | colour theme of the window |
 | `--version` | version of EMIRTool |
 
@@ -793,8 +897,8 @@ The former names `--extract` for `--prep` and `--lpe-output` for `--spf` still w
 
 | Exit code | Meaning |
 |---|---|
-| 0 | success; with `--prep` and `--run`: every selected step is `ok`; with `--results`: `RESULTS PASS` |
-| 1 | problems in the setup, or a step that is not `ok` (also `unverified`); with `--libs` and `--cells`: the folder or the library is missing; with `--results`: `RESULTS FAIL`; with `--qt-report`: Qt does not start; for the window: a release of PyQt5 that is known to be unusable |
+| 0 | success; with `--prep` and `--run`: every selected step is `ok`; with `--results`: `RESULTS PASS`; with `--waves`: `WAVES PASS` |
+| 1 | problems in the setup, or a step that is not `ok` (also `unverified`); with `--libs` and `--cells`: the folder or the library is missing; with `--results`: `RESULTS FAIL`; with `--waves`: `WAVES FAIL`; with `--describe`: the file cannot be read; with `--qt-report`: Qt does not start; for the window: a release of PyQt5 that is known to be unusable |
 | 2 | usage error; for the window: Qt packages missing or setup file not readable |
 
 `--print` names the folder each command is started in, for example `cdl (in <work area>/verification): xcalibre -cdl …`. `--print` and `--print-run` show the SPF file in use with its modification time, or the pattern that matches no file; `--print` also has one line on the config file: whether it is passed, its text, its full path and its state.
@@ -825,6 +929,9 @@ python3 emir.py emirtool.json --prep --steps lpe --overwrite
 python3 emir.py --print-run --mode emir
 python3 emir.py --run --mode emir
 
+# the waveform file of the last initial run
+python3 emir.py --waves
+
 # deck of another cell, in its own block folder
 python3 emir.py --print-run --mode emir --cell blk_a --rundir 'emir_runs/{cell}'
 ```
@@ -839,7 +946,7 @@ Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` wi
 | `emirtool.json.before-0.14.0` | copy of a setup file with the table of the config file, made once by the first save: see [Change in 0.14.0](#change-in-0140-for-users-of-older-versions) |
 | `<work area>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, deleted result files, path and SHA-256 of the config file |
 | `<work area>/emirtool_runs/prep/<cell>/<step>.console.log` | console output of each step of the last run |
-| `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
+| `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, stop time, whether the text waveform file was asked for, checks |
 | `<work area>/emirtool_runs/written.json` | hashes of the files EMIRTool wrote |
 | instance file, signal file, deck, output directory | in the EMIR folder, paths from the setup |
 | `<work area>/emir_runs/<block>/<file>` | the text files saved with **Save** in the tab **Files** |
@@ -849,6 +956,16 @@ The config file `emir.cfg` is not among them: EMIRTool never writes it. Missing 
 ## Verification status and limitations
 
 **Verified on synthetic data.** Unit tests cover the commands, the checks of the config file, every validation rule, the checks, stop and close, the command line and the window. Stubs in `tests/` take the place of `xcalibre`, `vcd2vec` and `xa`. The commands are compared with the engineer's description character by character; the path of the GDS file and the name of the power SPF file follow the engineer's statements of 2026-12-23. The libraries folder is tested on synthetic folder trees.
+
+**Waves: synthetic files only.** The reader was tested on files written for the tests in the expected layout, against a second, slow reader and calculation. That proves the arithmetic, not the layout: no file of `xa` has been read.
+
+| Statement | Basis |
+|---|---|
+| the line in the deck, its place, what wins over it | manuals, by page: Command Reference Y-2026.03 p. 271-273, User Guide X-2025.06-SP2 p. 44-45. Not tried with the installed version |
+| layout of the `.out` file | expected, not confirmed; listed by `--unchecked` |
+| name of the file, names of the parts of a split file | not known; the tab lists `*.out` and `*.out.*` |
+| unit of the time and of the voltage | found by comparison with the run, see [Units](#units) |
+| unit of the current | not known |
 
 **Results: synthetic files only.** The reader of the result files and the map were tested on files written for the tests, and the map against a second, slow calculation of each pixel. The join with a partner file was compared with a slow join, name by name. No file of a real run has been read yet. The engineer's report of 2026-12-23 shows the header of one EM table and one IR-drop table:
 
@@ -861,7 +978,7 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 
 **Files: synthetic folders only.** The tab **Files** was tested on macOS with Python 3.9 on folders written for the tests. It has not run on the server, on Linux or on a network file system.
 
-**Not verified.** The engineer has tested an earlier version on the server; version 0.14.0 has not been run with the real tools. That `xcalibre` reads the `emir.cfg` at the top of the work area is the engineer's description. The stub models it: in the tests it reads the file from a folder they name. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
+**Not verified.** The engineer has tested an earlier version on the server; version 0.15.0 has not been run with the real tools. That `xcalibre` reads the `emir.cfg` at the top of the work area is the engineer's description. The stub models it: in the tests it reads the file from a folder they name. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
 
 **Open questions for the engineer**
 
@@ -885,6 +1002,10 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 18. **Resistor names:** does a resistor have the same name in the EM files and in the `vmax` file of a run? The partner file depends on it. Assumed: yes.
 19. **Net line:** does the `vmax` file of a real run have the line `Processing net:`, with the net spelled as in the EM files? Only the files of all nets depend on it.
 20. **Titles of `x2 y2`:** which titles do these columns have in the header of a real file? `X2` and `Y2` are still a guess.
+21. **Text waveform file:** does the installed `xa` write a `.out` file with the line of the check box? What is its name: `xa.out`?
+22. **Layout and units:** does **Check waveform file** end with `WAVES PASS`? If not, what does **Describe file** show? Do `waves.stop` and `waves.voltage` pass?
+23. **Peak:** is the peak at the same time, with the same value, as in your own waveform viewer? This answers the unit of the current too, and whether a value holds or runs in a straight line until the next one.
+24. **Split and size:** how large is the `.out` file next to the `.fsdb`, and does `xa` split it?
 
 **Limitations**
 
@@ -892,6 +1013,7 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 - **Setup file open twice:** the window keeps its setup in memory and overwrites changes made to the file by another program.
 - **Braces in the EMIR folder:** a folder whose name holds `{` or `}` cannot be entered, because braces mark the placeholders.
 - **Processes outside the group:** **Stop** reaches the process group of the step. A process that starts a session of its own, or a job on another host, is not stopped.
+- **Waves:** see [Limits of the waveforms](#limits-of-the-waveforms).
 - **Results:** see [Limits of the map](#limits-of-the-map).
 - **Files:** see [Limits of the editor](#limits-of-the-editor).
 - **Process left behind:** a step ends with the process EMIRTool started. A helper process that outlives it is left running and is not waited for.
@@ -916,7 +1038,10 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | 12. Partner file | tab **Results**, **Last run**, select the `vmax` file of a net, check that **Partner file** names an EM file such as `imax (EM)`, **Load** | the IR-drop map shows wires. The text below **Load** gives the number of resistors drawn with the shape of the EM row; the resistors without an IR-drop row and the IR-drop rows without an EM row are a small part of it. Report the three numbers. When the first one is 0, the names differ in the two files (question 18) |
 | 13. Files of a block | tab **Files**, click a file of a block, add a comment line, **Save** | the status bar at the bottom of the window reads `saved <block>/<file>, <n> bytes`, and the log on the tab **Run** ends with the same line with the full path. In a terminal the file shows the new line and no other change, and `ls -l` shows the same permissions as before |
 | 14. Change of the cell | in the window, with `emir_runs/{cell}` in **EMIR folder**, select a cell that has a block folder, then on the tab **Run** a second one. Open **Files**, then **Results** and press **Last run**. At the end clear **Cell** on the tab **Run** | the text in **EMIR folder** stays, the line under it reads `exists`, and its tool tip ends with `emir_runs/` and the selected cell. On the tab **Run**, the paths of the deck, the output directory and the RA Tcl file lie in the folder of the second cell. **Files** selects its block. **Last run** shows a folder in that block, or the text "there is no run folder" names it. Without a cell the line begins with `not named`, and **Run XA** is disabled |
+| 15. Text waveform file | tab **Run**, **Initial run**, check **Text waveform file**, **Run XA**. Then tab **Waves**, **Last run**, **Check waveform file** | the output folder has a `.out` file, the list shows it, and the last line of the dialog is `WAVES PASS`. Otherwise press **Describe file** and report its text and the name of the failed check with its line number, not the `FAIL` line itself |
+| 16. Time window | tab **Waves**, **Load**, **Peak**, drag across the peak, **Add window to Time windows** | the text below **Load** reads `Time in …, from the stop time of the run`. The peak is at the time your own waveform viewer shows. The status bar reads `Time windows on the tab Run: row … added`, and the row is in the table on the tab **Run** |
 
+- **Step 15:** one more initial run, without the binary waveform file. For the comparison in step 16, use the `.fsdb` of the run of step 8.
 - **Wires in step 12:** with `x2 y2` in the line `asciicols em` they have the drawn shape. Without, they run between the two ends in the `vmax` file, and a resistor with one end there is a square.
 - **Tests alone:** `python3 -m unittest discover -s tests` in `EMIRTool/`. The last line is `OK`, or `OK` with a number of skipped tests when the Qt packages or a shell are missing.
 - **Layout tests in step 1:** `test_forms_fit_the_default_size` and `test_room_for_names_and_commands` measure the forms with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the forms allow at 1200 x 820; the environment and the tool work in spite of `SETUP FAIL: emirtool.tests`, and steps 2 to 5 can go on. Report the two names.
@@ -982,7 +1107,14 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `SETUP FAIL: pip.install` | the lines above it are the end of the output of pip. Without network access, use `--wheels DIR` |
 | `import.PyQt5` passes, `qt.offscreen` or `qt.display` fails | read the Qt report below the check; the rows above explain its lines |
 | "the results need numpy, which cannot be imported" on the tab **Results** | numpy is missing or does not fit this Python. Run `setup_emirpy.sh` again and read the line `import.numpy`. The other tabs work without it |
-| "there is no run folder …" on the tab **Results** | there is no run of this cell in the mode selected on the tab **Run**. Select the cell and the mode, or enter the **Result folder** |
+| "the waveforms need numpy, which cannot be imported" on the tab **Waves** | as in the row above |
+| "No text waveform file (…) in …" on the tab **Waves** | the run was made without the check box **Text waveform file**, or another setting won: `-wavefmt`, or `set_waveform_option` in `xa.cfg`. If neither, report the names of the new files in the output folder by their endings |
+| "… line …: a line that is not known", or another error with a line after **Load** on the tab **Waves** | the layout differs from the expected one. Press **Describe file** and report its text and the line number, not the message: it quotes the line |
+| "Time unit not confirmed: no time window can be added" | the line `FAIL waves.stop` or `FAIL waves.complete` above it says why: the run was stopped, the file is one part of several, or its unit is not known. Type the window on the tab **Run** by hand |
+| The plot shows no supply current after **Load** | the names in the file differ from `i(v<net>)` and `isub(<instance>.<net>)`. Find them with the filter **Signals**, check them, press **Plot** |
+| Problem "run.extra_lines: line … sets the waveform format …" | remove that line from **Additional lines**, or uncheck **Text waveform file** |
+| Warning "… it wins over `set_waveform_option -format out` in the deck" | remove the setting it names, or the run writes no text file |
+| "there is no run folder …" on the tabs **Waves** and **Results** | there is no run of this cell in the mode selected on the tab **Run**. Select the cell and the mode, or enter the **Result folder** |
 | The folder is read, but no file is listed | the run has not reached phase II, or `raformat` in the RA Tcl file does not name `ascii` |
 | "… line …: … fields, expected …" after **Load** | the row does not fit the titles. The run may still have been writing: load the file again after its end. Otherwise report the line in own words |
 | "changed after it was read: load it again" | the file was written again since **Load**; the fields of a row are read from the file when it is selected |
@@ -1010,17 +1142,19 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `emirtool/libscan.py` | libraries, cells and views of the libraries folder; warnings of the selection |
 | `emirtool/deck.py`, `xarun.py` | deck; checks, start and judge of the XA run |
 | `emirtool/runner.py` | processes: chain, console log, stop |
-| `emirtool/results.py`, `asciimap.py` | names of the result files and their check; reader of the tables with the list of the column titles (the only import of numpy) |
+| `emirtool/results.py`, `asciimap.py` | names of the result files and their check; reader of the tables with the list of the column titles (imports numpy) |
 | `emirtool/mapgeom.py`, `mapdata.py`, `mapview.py` | shapes, picture and selection; data of the tab; colours and view |
 | `emirtool/mapjoin.py` | join of an EM and an IR-drop table by resistor name |
-| `emirtool/background.py` | threads of the tab **Results** |
+| `emirtool/wavefile.py` | reader of the text waveform file, arithmetic of the curves (imports numpy; no module besides this one and `asciimap.py` does) |
+| `emirtool/waves.py`, `waveshape.py` | files, units, check and window row of the tab **Waves**; **Describe file** |
+| `emirtool/background.py` | threads of the tabs **Waves** and **Results** |
 | `emirtool/blockfiles.py` | text files of the block folders: list, reading, writing, the name `emir_runs` |
 | `emirtool/cli.py` | command line |
-| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py`, `results_tab.py` and `editor_tab.py` (tab **Files**), `mapwidget.py` (map), `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
-| `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `mapfiles.py` (synthetic result files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected decks |
+| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py`, `waves_tab.py`, `results_tab.py` and `editor_tab.py` (tab **Files**), `plotwidget.py` (plot), `mapwidget.py` (map), `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
+| `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `mapfiles.py` and `wavefiles.py` (synthetic result and waveform files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (643 tests, about 245 s):
+**Tests** (720 tests, about 310 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests
@@ -1034,4 +1168,4 @@ QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py
 
 **Confirming a switch or key.** Set `verified=True`, the source and the note of its entry in the registry of the tool. The form, the validation and `--unchecked` follow; the tables above are kept by hand and checked by `tests/test_registry.py`.
 
-**Version control policy.** Netlists, layouts, extraction results, setup files, config files and logs are design data or tool output and are never committed; `.gitignore` excludes them. The screenshots show synthetic data only.
+**Version control policy.** Netlists, layouts, extraction results, waveforms, setup files, config files and logs are design data or tool output and are never committed; `.gitignore` excludes them. The screenshots show synthetic data only.

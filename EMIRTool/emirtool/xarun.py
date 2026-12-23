@@ -30,7 +30,7 @@ from .runner import Job
 from .setup import atomic_write_bytes
 
 __all__ = ["RaTcl", "Plan", "Start", "read_ratcl", "windows_line", "edit_windows", "read_xa_cfg", "environment",
-           "windows_in", "window_change", "notes", "in_force", "expect_patterns",
+           "cfg_wave_formats", "windows_in", "window_change", "window_faults", "notes", "in_force", "expect_patterns",
            "output_dir", "command", "plan", "validate", "confirmations", "prepare", "build_job",
            "run_dir", "summary"]
 
@@ -149,14 +149,19 @@ def edit_windows(path, windows):
 
 
 # ======================================================================== XA command file
-def read_xa_cfg(path):
-    """{option: value in force} of the reliability options (names as in xa.RA_OPTIONS) set in the command file. `#`
-    comments are dropped, a backslash joins lines, the last value wins. Files it loads are not followed."""
+def _cfg_commands(path):
+    """The words of every line of the command file. `#` comments are dropped, a backslash joins lines. Files it loads
+    are not followed."""
     text = _read(path, "XA command file").decode("utf-8", "replace")
-    known, out = set(e.option for e in XA.RA_OPTIONS), {}
     lines = [re.sub(r"(^|\s)#.*", "", line) for line in text.splitlines()]
-    for line in re.sub(r"\\\n", " ", "\n".join(lines)).split("\n"):
-        words = line.split()
+    return [line.split() for line in re.sub(r"\\\n", " ", "\n".join(lines)).split("\n")]
+
+
+def read_xa_cfg(path):
+    """{option: value in force} of the reliability options (names as in xa.RA_OPTIONS) set in the command file; the last
+    value wins."""
+    known, out = set(e.option for e in XA.RA_OPTIONS), {}
+    for words in _cfg_commands(path):
         if words[:1] != [XA.RA_COMMAND]:
             continue
         for k, w in enumerate(words):
@@ -166,6 +171,20 @@ def read_xa_cfg(path):
                 if w != XA.RA_TCL.option:                     # that one may name several files
                     rest = rest[:1]
                 out[w] = " ".join(rest).strip('"{} ')
+    return out
+
+
+def cfg_wave_formats(path):
+    """The waveform format of each set_waveform_option of the command file, in its order; None for one without
+    -format."""
+    out = []
+    for words in _cfg_commands(path):
+        if words[:1] == [XA.WAVE_FORMAT.command]:
+            found = None
+            for option, value in zip(words, words[1:] + [""]):
+                if option == XA.WAVE_FORMAT.option:
+                    found = value.strip('"{}')
+            out.append(found)
     return out
 
 
@@ -456,22 +475,28 @@ def _check_times(setup, problems, warnings):
         problems.append(Issue("run.tran_stop", "run.tran_stop is below run.tran_step"))
     if run.mode != "emir":
         return
-    before = None
-    for k, pair in enumerate(run.windows):
-        where, (a, b) = "run.windows:%d" % k, [core.spice_number(t) for t in pair]
-        if a is None or b is None or a < 0:
-            problems.append(Issue(where, "run.windows: row %d is not a pair of times: %s" % (k + 1, " ".join(pair))))
-            continue
-        if b <= a:
-            problems.append(Issue(where, "run.windows: row %d stops at %s, not after its start %s" % (
-                k + 1, pair[1], pair[0])))
-            continue
-        if before is not None and a < before:
-            warnings.append(Issue(where, "run.windows: row %d starts before the end of an earlier one" % (k + 1)))
-        if stop and b > stop:
-            warnings.append(Issue(where, "run.windows: row %d ends at %s, after run.tran_stop %s" % (
-                k + 1, pair[1], run.tran_stop)))
-        before = max(b, before if before is not None else b)
+    for k in range(len(run.windows)):
+        problem, doubts = window_faults(run, k)
+        if problem:
+            problems.append(Issue("run.windows:%d" % k, "run.windows: " + problem))
+        warnings += [Issue("run.windows:%d" % k, "run.windows: " + text) for text in doubts]
+
+
+def window_faults(run, k):
+    """(problem or '', warnings) of row k of the time windows, as texts."""
+    pair = run.windows[k]
+    a, b = [core.spice_number(t) for t in pair]
+    if a is None or b is None or a < 0:
+        return "row %d is not a pair of times: %s" % (k + 1, " ".join(pair)), []
+    if b <= a:
+        return "row %d stops at %s, not after its start %s" % (k + 1, pair[1], pair[0]), []
+    out, stop = [], core.spice_number(run.tran_stop)
+    earlier = [[core.spice_number(t) for t in row] for row in run.windows[:k]]
+    if any(None not in (c, d) and 0 <= c < d and a < d for c, d in earlier):
+        out.append("row %d starts before the end of an earlier one" % (k + 1))
+    if stop and b > stop:
+        out.append("row %d ends at %s, after run.tran_stop %s" % (k + 1, pair[1], run.tran_stop))
+    return "", out
 
 
 def _check_ratcl(setup, path, problems, warnings):
@@ -537,6 +562,43 @@ def _check_xa_cfg(setup, path, problems, warnings):
             warnings.append(Issue("run.ratcl", "run.ratcl is %s, but %s reads %s" % (run.ratcl, path, given)))
 
 
+def _check_wave_text(setup, cfg, problems, warnings):
+    """run.wave_text: what else decides on the format of the waveform file. cfg: the XA command file or None."""
+    run, line = setup.run, "`%s %s`" % (XA.WAVE_FORMAT.name, XA.WAVE_TEXT)
+    open_text = ("holds %s without %s. The manual does not say whether the format of the deck line, %s, then stays in "
+                 "force: look for the .%s file after the run" % (XA.WAVE_FORMAT.command, XA.WAVE_FORMAT.option,
+                                                                 XA.WAVE_TEXT, XA.WAVE_TEXT))
+    if not run.wave_text:
+        return
+    for n, text, value in XA.wave_settings(run.extra_lines):
+        if value is None:
+            warnings.append(Issue("run.extra_lines", "run.extra_lines: line %d %s" % (n, open_text)))
+        elif value != XA.WAVE_TEXT:
+            problems.append(Issue("run.extra_lines", "run.extra_lines: line %d sets the waveform format behind the line "
+                                  "of run.wave_text and would win over it: %s" % (n, text)))
+    if run.mode == "emir":
+        warnings.append(Issue("run.wave_text", "run.wave_text is on in an EM/IR run: it is meant for the initial run, "
+                                               "the text waveform file can be large"))
+    for name, what in (("xa", "xa command"), ("extra_args", "extra arguments of xa")):
+        try:
+            words = core.split_args(getattr(run, name), what)
+        except FlowError:                                     # a problem of its own
+            continue
+        if any(w.split("=")[0] == XA.WAVE_SWITCH.name for w in words):
+            warnings.append(Issue("run." + name, "run.%s holds %s: it wins over %s in the deck" % (
+                name, XA.WAVE_SWITCH.name, line)))
+    try:
+        there = cfg_wave_formats(cfg) if cfg else []
+    except FlowError:
+        return
+    named = [value for value in there if value is not None]                 # the last one is in force
+    if named and named[-1] != XA.WAVE_TEXT:
+        warnings.append(Issue("run.xa_cfg", "run.xa_cfg: %s sets `%s %s`: it wins over %s in the deck, no text waveform "
+                              "file is written" % (cfg, XA.WAVE_FORMAT.name, named[-1], line)))
+    elif None in there:
+        warnings.append(Issue("run.xa_cfg", "run.xa_cfg: %s %s" % (cfg, open_text)))
+
+
 def _check_deck_texts(setup, problems):
     run = setup.run
     for name in ("header", "probes", "extra_lines"):
@@ -590,6 +652,7 @@ def validate(setup):
     if why:
         problems.append(Issue("run.deck_file", "run.deck_file: " + why))
     cfg = _file(setup, "xa_cfg", problems, warnings)
+    _check_wave_text(setup, cfg, problems, warnings)
     if cfg:
         _check_xa_cfg(setup, cfg, problems, warnings)
         files["run.xa_cfg"] = cfg
@@ -748,7 +811,7 @@ def build_job(setup, start, setup_path=""):
         ("lib", setup.extraction.lib), ("cell", setup.extraction.cell), ("mode", setup.run.mode),
         ("deck", OrderedDict([("path", start.deck_path), ("sha256", start.deck_sha256)])), ("output", start.output),
         ("env_set", list(start.env)), (XA.SSL2_VARIABLE, env.get(XA.SSL2_VARIABLE, "unset")),
-        ("windows", start.windows)])
+        ("windows", start.windows), ("tran_stop", setup.run.tran_stop), ("wave_text", setup.run.wave_text)])
     core.attach(job, _Judge(setup, start), record)
     return job
 

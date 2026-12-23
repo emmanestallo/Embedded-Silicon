@@ -17,14 +17,16 @@ Output, light theme, window 1200 x 820:
     prep_extraction.png   the same with the config file, after a chain in which every step ended 'ok'
     prep_overwrite.png    the question before a run that finds result files
     prep_signals.png      Preprocessing tab, step Signal file
-    run_setup.png         Run tab in EM/IR mode, before a run
+    waves_tab.png         Waves tab after an initial run with the text waveform file: the first peak of the supply
+                          current between the cursors
+    run_setup.png         Run tab in EM/IR mode, before a run, with the time windows added from the Waves tab
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
     results_map.png       Results tab with an invented power grid that has a hot spot
     results_layer.png     the same with one layer highlighted and the worst row selected
     results_irdrop.png    an IR-drop map of the same grid with an EM file as the partner file
     files_tab.png         Files tab with a modified file of the block of the cell
 Prints one line per image and the final line
-    PASS: 10/10 screenshots written, <total> MB in <dir>
+    PASS: 11/11 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -44,8 +46,8 @@ import mapfiles  # noqa: E402  (tests/, synthetic result files)
 from emirtool import blockfiles  # noqa: E402  (no Qt)
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
-NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result",
-         "results_map", "results_layer", "results_irdrop", "files_tab")
+NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "waves_tab", "run_setup",
+         "run_result", "results_map", "results_layer", "results_irdrop", "files_tab")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: the work area `work` with the config file of the extraction and the
@@ -76,9 +78,8 @@ SETUP = {
     "extraction": {"lib": "mylib", "cell": "mycell"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
-    "run": {"rundir": "emir_runs/{cell}", "mode": "emir", "tran_step": "10n", "tran_stop": "2.5u",
+    "run": {"rundir": "emir_runs/{cell}", "mode": "initial", "wave_text": True, "tran_step": "10n", "tran_stop": "2.5u",
             "models": "models.list", "use_vec": True, "supplies": [["VSS", "0", False], ["VDD", "0.9", True]],
-            "windows": [["1.2u", "1.3u"], ["1.8u", "1.9u"]],
             "done_text": "run complete"},
 }
 
@@ -190,47 +191,66 @@ def shoot(out):
         win.prep.select("lpe")
         if good:
             save(NAMES[1])
+            win.prep.select("sig")
+            save(NAMES[3])
+            win.prep.select("lpe")                # the question comes last: it leaves its answer in the status bar
             QtCore.QTimer.singleShot(300, question)
             win.run()                             # returns after the question
-        win.prep.select("sig")
-        save(NAMES[3])
+        win.tabs.setCurrentIndex(1)               # the initial run, with the check box of the waveform file on
+        if passes("RUN PASS"):
+            win.tabs.setCurrentIndex(2)           # fills in the folder of that run
+            tab = win.waves
+            tab.load()
+            if spin(app, lambda: tab.data is not None and tab.task is None, 20):
+                tab.plot.set_cursor(0, 540)
+                tab.plot.set_cursor(1, 660)
+                save(NAMES[4])
+                tab.add_window()
+                tab.plot.set_cursor(0, 1640)      # the second peak of fake_xa.py
+                tab.plot.set_cursor(1, 1760)
+                tab.add_window()                  # the status bar names the row
+            else:
+                print("error: the waveforms did not load: %s" % tab.state.text())
         win.tabs.setCurrentIndex(1)
-        save(NAMES[4])
+        for key, value in (("run.mode", "emir"), ("run.wave_text", False)):
+            win.binder.edit(key, value)
+        win.refresh()
+        save(NAMES[5])
         good = passes("RUN PASS")
         bar = win.run_tab.page.verticalScrollBar()
         bar.setValue(bar.maximum())
         if good:
-            save(NAMES[5])
+            save(NAMES[6])
         grid = mapfiles.power_grid()              # all tables of a run list the same resistors
         for name, text in (("irms", grid), ("imax", grid), ("vmax", mapfiles.grid_drops(grid))):
             with open(os.path.join(win.last_output, "xa-NETA_%s.ascii" % name), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        win.tabs.setCurrentIndex(2)               # fills in the folder of the run above
+        win.tabs.setCurrentIndex(3)               # fills in the folder of the run above
         tab = win.results
         tab.files.setCurrentCell(2, 0)
         tab.load()
         if spin(app, lambda: tab.data is not None and not tab.map.busy(), 20):
-            save(NAMES[6])
+            save(NAMES[7])
             tab.layers.selectRow(3)
             tab.worst.setCurrentCell(0, 0)
             spin(app, lambda: not tab.map.busy(), 20)
-            save(NAMES[7])
+            save(NAMES[8])
         else:
             print("error: the map did not load: %s" % tab.state.text())
         chosen = [r.analysis for r in tab.found.files].index("vmax")
         tab.files.setCurrentCell(chosen, 0)       # the partner file is filled in: the first EM file
         tab.load()
         if spin(app, lambda: tab.data is not None and tab.data.partner is not None and not tab.map.busy(), 20):
-            save(NAMES[8])
+            save(NAMES[9])
         else:
             print("error: the map with a partner file did not load: %s" % tab.state.text())
-        win.tabs.setCurrentIndex(3)               # shows the block of the cell
+        win.tabs.setCurrentIndex(4)               # shows the block of the cell
         tab = win.files
         if tab.open_file(os.path.join(tab.root, "mycell", "ra.ratcl")):
             tab.tree.select(tab.tree.files[tab.path])
             tab.edit.go(5, 0, 0)
-            tab.edit.insertPlainText("# second window from the initial run\n")
-            save(NAMES[9])
+            tab.edit.insertPlainText("# read off the initial run on the tab Waves\n")
+            save(NAMES[10])
             tab.save()                            # the window then closes without a question
         else:
             print("error: the file did not open: %s" % tab.last_message)

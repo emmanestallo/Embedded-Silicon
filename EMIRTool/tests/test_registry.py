@@ -66,9 +66,10 @@ class Registry(unittest.TestCase):
         self.assertEqual([d.field for d in V.parameters()],
                          [f.name for f in fields(SECTIONS["sig"]) if f.name in
                           ("vih", "vil", "voh", "vol", "trise", "tfall", "slope", "scope")])
-        entries = XA.SWITCHES + XA.COMMANDS + XA.RA_OPTIONS + XA.RATCL
+        entries = XA.SWITCHES + XA.COMMANDS + (XA.WAVE_SWITCH,) + XA.RA_OPTIONS + XA.RATCL
+        version = r"( [A-Z]-20[0-9]{2}\.[0-9]{2}(-SP[0-9])?)?"             # none: the one the registry assumes
         for e in entries:
-            self.assertEqual(e.verified, bool(re.fullmatch(r"(CR|UG) p\. [0-9]+(-[0-9]+)?", e.source)), e)
+            self.assertEqual(e.verified, bool(re.fullmatch(r"(CR|UG)%s p\. [0-9]+(-[0-9]+)?" % version, e.source)), e)
         self.assertEqual([e.name for e in entries if not e.verified],
                          ["-nspectre", "load_vector_file -file", "set_vector_option -vec_mode",
                           "set_ra_option -static_pwra", "temp", "source"])
@@ -81,12 +82,13 @@ class Registry(unittest.TestCase):
         for e in V.SWITCHES + tuple(V.parameters()) + V.PINS:
             self.assertIn("  %s " % e.name, text)
         text = "\n".join(XA.unchecked_report())
-        for e in XA.SWITCHES + XA.COMMANDS + XA.RA_OPTIONS + XA.RATCL + (XA.XA_CMD, XA.LAYOUT):
+        for e in XA.SWITCHES + XA.COMMANDS + (XA.WAVE_SWITCH,) + XA.RA_OPTIONS + XA.RATCL + (XA.XA_CMD, XA.LAYOUT):
             self.assertEqual("  %s " % e.name in text, not e.verified, e.name)
+        self.assertIn("whether the installed version follows `set_waveform_option -format out` in the deck", text)
 
     def test_packages(self):
-        """PyQt5 with its Qt is imported in gui/qt.py alone and numpy in asciimap.py alone; pyqtgraph needs a
-        Python with ctypes."""
+        """PyQt5 with its Qt is imported in gui/qt.py alone and numpy in asciimap.py and wavefile.py alone;
+        pyqtgraph needs a Python with ctypes."""
         found, files = set(), 0
         for pattern in ("emir.py", "emirtool/*.py", "emirtool/gui/*.py", "docs/*.py"):
             for path in glob.glob(os.path.join(ROOT, pattern)):
@@ -99,7 +101,8 @@ class Registry(unittest.TestCase):
                     found.update((name.split(".")[0], os.path.relpath(path, ROOT)) for name in names)
         self.assertGreater(files, 20)
         self.assertEqual([f for f in sorted(found) if f[0] in ("pyqtgraph", "ctypes", "_ctypes")], [])
-        self.assertEqual([f for name, f in found if name == "numpy"], [os.path.join("emirtool", "asciimap.py")])
+        self.assertEqual(sorted(f for name, f in found if name == "numpy"), [
+            os.path.join("emirtool", "asciimap.py"), os.path.join("emirtool", "wavefile.py")])
         self.assertEqual([f for name, f in found if name == "PyQt5"], [os.path.join("emirtool", "gui", "qt.py")])
         with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
             self.assertEqual([x for x in fh.read().splitlines() if x and not x.startswith("#")], [
@@ -159,7 +162,7 @@ class Registry(unittest.TestCase):
         self.assertTrue(found[0].startswith('lib_dir: str = "versic_libs"'), found)
 
     def test_names_are_spelled_only_in_the_registry(self):
-        exact = set(e.name for e in X.SWITCHES + V.SWITCHES + V.PINS + XA.SWITCHES + tuple(V.parameters())) | {
+        exact = set(e.name for e in X.SWITCHES + V.SWITCHES + V.PINS + XA.SWITCHES + (XA.WAVE_SWITCH,) + tuple(V.parameters())) | {
             X.PWRA_KEY, X.OLD_CFG_KEY}
         inside = set(t for e in XA.COMMANDS + XA.RA_OPTIONS for t in (e.command, e.option)) | {
             XA.RATCL_WINDOWS.name, XA.SSL2_VARIABLE, "xa_cmd=", "simulator lang"}
