@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import FAKE_CMD, FAKE_VCD2VEC, FAKE_XA, HERE, OUT_FOLDERS, ROOT, VCD, WorkDir  # noqa: E402
+from common import CFG, FAKE_CMD, FAKE_VCD2VEC, FAKE_XA, HERE, OUT_FOLDERS, ROOT, VCD, WorkDir  # noqa: E402
 
 from emirtool import core, xarun  # noqa: E402
 from emirtool import deck as D  # noqa: E402
@@ -35,7 +35,7 @@ def golden(name):
 
 class Area(WorkDir):
     """self.area: a work area that holds the verification folder with the folders of the CDL and GDS files; self.s: the
-    setup of the flow in it, EMIR folder `emir_mycell`."""
+    setup of the flow in it, EMIR folder `emir_mycell`. The hand-made emir.cfg is at its top."""
 
     def setUp(self):
         super(Area, self).setUp()
@@ -43,7 +43,9 @@ class Area(WorkDir):
         self.verif, self.emir = os.path.join(self.area, "verification"), os.path.join(self.area, "emir_mycell")
         for name in OUT_FOLDERS:
             os.makedirs(os.path.join(self.verif, name))
-        for name, value in (("FAKE_XCALIBRE_LPE_OUT", ""), ("FAKE_XCALIBRE_LPE_DATE", "20261223"),
+        self.put("emir.cfg", CFG)
+        for name, value in (("FAKE_XCALIBRE_CFG_DIR", self.area), ("FAKE_XCALIBRE_LPE_OUT", ""),
+                            ("FAKE_XCALIBRE_LPE_DATE", "20261223"),
                             ("FAKE_VCD2VEC_TRACE", self.path("vec.jsonl")), ("FAKE_XA_TRACE", self.path("xa.jsonl"))):
             os.environ[name] = value                          # restored by the patch of WorkDir
         self.s = s = Setup(Extraction(workdir=self.area, xcalibre=FAKE_CMD, lib="mylib", cell="mycell"),
@@ -78,7 +80,6 @@ class Area(WorkDir):
 
     def go(self, steps):
         """Summary line of a run of the steps, as the command line does it; self.results: their results."""
-        E.write_cfg(self.s.extraction) if "lpe" in steps else None
         jobs = P.build_run(self.s, steps, overwrite=P.targets(self.s, steps))
         self.results = R.JobRunner(output_events=False).run_all(jobs, chain=True)
         return P.summary(jobs, self.results)[1]
@@ -101,11 +102,11 @@ class Flow(Area):
         self.assertEqual(self.dirs(), sorted(MADE_BY_STUB + list(OUT_FOLDERS)))           # EMIRTool made none
         self.assertEqual([(c["step"], c["cwd"]) for c in self.trace()], [
             ("cdl", self.verif), ("gds", self.verif), ("lpe", self.verif)])
-        self.assertEqual(self.trace()[-1]["cfg"].encode(), golden("emir.cfg"))
+        self.assertEqual(self.trace()[-1]["cfg"].encode(), CFG)
         self.assertFalse(os.path.exists(self.emir))
         self.assertEqual(self.files(), sorted([
-            "emirtool.json", "verification/CDLOUT/mycell.cdl", "verification/STREAMOUT/mycell.gds",
-            "verification/emir.cfg", "verification/" + SPF] + ["emirtool_runs/prep/mycell/" + n for n in (
+            "emir.cfg", "emirtool.json", "verification/CDLOUT/mycell.cdl", "verification/STREAMOUT/mycell.gds",
+            "verification/" + SPF] + ["emirtool_runs/prep/mycell/" + n for n in (
                 "cdl.console.log", "gds.console.log", "lpe.console.log", "run.json")]))
         self.by_hand()
         before = set(self.files())
@@ -130,29 +131,12 @@ class Flow(Area):
         argv = json.loads(self.read("xa.jsonl").decode().splitlines()[-1])["argv"]
         self.assertEqual(argv[-5:], ["mycell_emir.sp", "-o", "emir/mycell/run001/xa", "-c", "xa.cfg"])
 
-    def test_config_file_at_the_top_of_the_work_area(self):
-        """xcalibre is started in the verification folder and emir.cfg stays at the top of the work area (engineer's
-        statement of 2026-12-23): the field Config file is seen from the verification folder."""
-        self.s.extraction.cfg_file = "../emir.cfg"
-        steps = ["cdl", "gds", "lpe"]
-        self.assertEqual(P.validate(self.s, steps)[0], [])
-        self.s.save()
-        rc, out = self.emir_py("--prep", "--steps", ",".join(steps))
-        self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
-        self.assertEqual(self.read("workareas/me/emir.cfg"), golden("emir.cfg"))
-        self.assertEqual([f for f in self.files() if os.path.basename(f) == "emir.cfg"], ["emir.cfg"])
-        calls = self.trace()
-        self.assertEqual([(c["step"], c["cwd"]) for c in calls], [(s, self.verif) for s in steps])
-        self.assertEqual(["-cfg" in c["argv"] for c in calls], [False, False, True])
-        self.assertEqual(calls[-1]["argv"][-2:], ["-cfg", "../emir.cfg"])
-        self.assertEqual(calls[-1]["cfg"].encode(), golden("emir.cfg"))           # the stub found it there
-
     def test_the_six_steps_in_one_chain(self):
         self.by_hand()
         self.assertEqual(P.validate(self.s)[0], [])
         self.assertEqual(self.go(list(P.STEPS)), "PREP PASS: 6 of 6 steps ok")
         self.assertEqual(P.confirmations(self.s), [])         # every file is known as the tool's own
-        self.assertEqual([f.state for f in P.file_texts(self.s)], ["same"] * 3)
+        self.assertEqual([f.state for f in P.file_texts(self.s)], ["same"] * 2)
         self.assertEqual(self.go(list(P.STEPS)), "PREP PASS: 6 of 6 steps ok")
         self.assertEqual(self.dirs(), sorted(MADE_BY_STUB + list(OUT_FOLDERS)))
 
@@ -189,6 +173,8 @@ class Defaults(WorkDir):
         self.install()
         os.environ.update(FAKE_XCALIBRE_LPE_OUT="", FAKE_XCALIBRE_LPE_DATE="20261223")
         area, verif = self.path("area"), self.path("area", "verification")
+        os.environ["FAKE_XCALIBRE_CFG_DIR"] = area
+        self.write("area/emir.cfg", CFG)
         for name in OUT_FOLDERS:
             os.makedirs(os.path.join(verif, name))
 
@@ -203,7 +189,7 @@ class Defaults(WorkDir):
         for step in ("cdl", "gds", "lpe"):
             start = "%s (in %s): xcalibre -%s " % (step, verif, step)
             self.assertEqual(len([x for x in out if x.startswith(start)]), 1, out)
-        self.assertEqual(os.listdir(area), ["verification"])               # --print writes nothing
+        self.assertEqual(sorted(os.listdir(area)), ["emir.cfg", "verification"])               # --print writes nothing
         s = Setup(Extraction(workdir=area, lib="mylib", cell="mycell"))
         s.extraction.target_pwra = True
         s.save(os.path.join(area, "emirtool.json"))
@@ -211,11 +197,11 @@ class Defaults(WorkDir):
             self.assertEqual(emir_py("--prep", *args)[-1], "PREP PASS: 3 of 3 steps ok")
         self.assertEqual([(c["step"], c["cwd"]) for c in self.trace()],
                          [(step, verif) for step in ("cdl", "gds", "lpe")] * 2)
-        self.assertEqual(sorted(os.listdir(area)), ["emirtool.json", "emirtool_runs", "verification"])
+        self.assertEqual(sorted(os.listdir(area)), ["emir.cfg", "emirtool.json", "emirtool_runs", "verification"])
         self.assertEqual(sorted(os.path.relpath(os.path.join(d, n), area) for d, _, found in os.walk(verif)
                                 for n in found),
                          ["verification/CDLOUT/mycell.cdl",
-                          "verification/" + SPF, "verification/STREAMOUT/mycell.gds", "verification/emir.cfg"])
+                          "verification/" + SPF, "verification/STREAMOUT/mycell.gds"])
 
 
 class Rules(Area):
@@ -228,7 +214,6 @@ class Rules(Area):
                              "`xcalibre -config` makes it and is run outside EMIRTool; or correct Work area or "
                              "Verification folder" % self.verif)
         self.assertIn("verif_dir", self.fields(["lpe"]))
-        self.assertIn("verif_dir", [p.field for p in E.validate_cfg(self.s.extraction)[0]])
         self.assertEqual(P.folders(self.s)[1][2], "does not exist")
         self.put("file", b"x")
         for name in ("file", ""):
@@ -238,12 +223,12 @@ class Rules(Area):
     def test_nothing_is_made_without_the_verification_folder(self):
         self.s.save()
         shutil.rmtree(self.verif)
-        for option in ("--print", "--prep", "--write-cfg"):
-            rc, out = self.emir_py(option, *([] if option == "--write-cfg" else ["--steps", "cdl,gds,lpe"]))
+        for option in ("--print", "--prep"):
+            rc, out = self.emir_py(option, "--steps", "cdl,gds,lpe")
             self.assertEqual(rc, 1, out)
             text = "problem: verif_dir: the verification folder %s does not exist: `xcalibre -config` makes it"
             self.assertEqual(len([x for x in out if x.startswith(text % self.verif)]), 1, out)
-            self.assertEqual((self.files(), self.dirs(self.area)), (["emirtool.json"], []), option)
+            self.assertEqual((self.files(), self.dirs(self.area)), (["emir.cfg", "emirtool.json"], []), option)
         self.assertEqual(self.trace(), [])
 
     def test_missing_output_folder_is_a_warning(self):
@@ -267,18 +252,6 @@ class Rules(Area):
         self.assertEqual(warned(["cdl", "gds", "lpe"]), ["cdl_file", "spf_file"])
         self.s.extraction.spf_file = "s*/{cell}.spf"          # which folder is meant is known after the step
         self.assertEqual(warned(["cdl", "gds", "lpe"]), ["cdl_file"])
-
-    def test_missing_folder_of_the_config_file_is_a_problem(self):
-        ex = self.s.extraction
-        ex.cfg_file = "cfg/emir.cfg"
-        for found in (P.validate(self.s, ["cdl", "gds", "lpe"])[0], E.validate_cfg(ex)[0]):
-            self.assertEqual([p.field for p in found], ["cfg_file"])
-            self.assertIn("the folder %s does not exist" % os.path.join(self.verif, "cfg"), found[0].text)
-        with self.assertRaises(core.FlowError):
-            E.write_cfg(ex)
-        self.assertEqual(self.dirs(), sorted(OUT_FOLDERS))
-        os.mkdir(os.path.join(self.verif, "cfg"))
-        self.assertEqual(self.go(["cdl", "gds", "lpe"]), "PREP PASS: 3 of 3 steps ok")
 
     def test_no_file_of_the_tool_makes_a_folder_there(self):
         """The EMIR folder, the files of the internal steps, the vector file, the deck and the output of the run."""
@@ -309,7 +282,7 @@ class Rules(Area):
         self.assertEqual(E.no_new_folder(s.extraction, os.path.join(self.area, "new")), "")
 
     def test_removed_step(self):
-        """--steps with the removed step is a usage error; an old setup file is noted once and saved without it."""
+        """--steps with the removed step is a usage error; an old setup file is noted and saved without it."""
         self.s.save()
         for steps in ("config", "cdl,config"):
             p = subprocess.run(EMIR + ["--prep", "--steps", steps], cwd=self.area, stdout=subprocess.PIPE,
@@ -321,11 +294,13 @@ class Rules(Area):
         self.assertNotIn("config", d)
         d["config"] = {"selected": True, "tech": "mynode"}
         self.put("emirtool.json", json.dumps(d).encode())
-        rc, out = self.emir_py("--prep", "--steps", "cdl,gds,lpe")           # writes the cfg hash: the file is saved
+        rc, out = self.emir_py("--prep", "--steps", "cdl,gds,lpe")
         self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
         self.assertEqual([x for x in out if "removed" in x], [
             "note: setup %s: the step config was removed in version 0.4.0: the verification folder is expected to exist"
             % os.path.join(self.area, "emirtool.json")])
+        self.assertIn("config", json.loads(self.read("workareas/me/emirtool.json")))     # --prep does not save it
+        Setup.load(self.s.path).save()
         self.assertNotIn("config", json.loads(self.read("workareas/me/emirtool.json")))
 
     def test_empty_emir_folder(self):
@@ -435,11 +410,11 @@ class Version1(WorkDir):
             self.write("top/work/" + name, b".SUBCKT mycell A B VDD VSS\n.ENDS\n")
         return D.deck_text(s)
 
-    def test_saved_as_version_4(self):
+    def test_saved_as_version_5(self):
         s = self.load("work", rundir="sim")
         s.save()
         d = json.loads(self.read("top/emirtool.json"))
-        self.assertEqual((d["version"], d["extraction"]["workdir"], d["extraction"]["verif_dir"]), (4, "work", "."))
+        self.assertEqual((d["version"], d["extraction"]["workdir"], d["extraction"]["verif_dir"]), (5, "work", "."))
         back = Setup.load(s.path)
         for name in ("extraction", "subckt", "sig", "vec", "run"):
             self.assertEqual(getattr(back, name), getattr(s, name), name)

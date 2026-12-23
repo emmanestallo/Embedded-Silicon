@@ -136,8 +136,6 @@ class Vcd(WorkDir):
 class Chain(FlowDir):
     def go(self, steps=None, force=False):
         steps = P.selected_steps(self.s, steps)
-        if "lpe" in steps:
-            E.write_cfg(self.ex, force)
         jobs = P.build_run(self.s, steps, "", force, P.targets(self.s, steps))
         self.results = R.JobRunner().run_all(jobs, chain=True)
         return P.summary(jobs, self.results)[1]
@@ -231,8 +229,8 @@ class Chain(FlowDir):
 
     def test_views(self):
         texts = P.file_texts(self.s, ALL)
-        self.assertEqual([(t.step, t.state) for t in texts][::2], [("lpe", "absent"), ("sig", "absent")])
-        self.assertIsNone(texts[1].text)
+        self.assertEqual([t.step for t in texts], ["subckt", "sig"])      # the config file is none of them
+        self.assertEqual((texts[0].text, texts[1].state), (None, "absent"))
         self.extracted()
         self.assertEqual(P.file_texts(self.s, ["subckt"])[0].text, "XI0 A B VDD VSS mycell\n")
         self.assertEqual(P.file_texts(self.s, ["subckt"])[0].state, "same")

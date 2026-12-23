@@ -1,4 +1,5 @@
 """The command line as the engineer uses it: emir.py in a subprocess, the stub as the wrapper."""
+import hashlib
 import json
 import os
 import signal
@@ -6,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from common import FAKE_CMD, GOLDEN, OUT_FOLDERS, ROOT, FlowDir, WorkDir, alive, wait_for
+from common import CFG, FAKE_CMD, OUT_FOLDERS, ROOT, FlowDir, WorkDir, alive, wait_for
 
 from emirtool import __version__, asciimap
 from emirtool import libscan as S
@@ -41,9 +42,9 @@ class Cli(WorkDir):
         self.assertIn("cdl (in %s): xcalibre -cdl -lib mylib -cell mycell -view schematic -s ./CDLOUT/mycell.cdl"
                       % self.d, out)
         self.assertEqual([x[:4] for x in out if ": xcalibre " in x], ["cdl ", "gds ", "lpe "])
-        with open(GOLDEN) as fh:
-            self.assertEqual(out[-16:], fh.read().splitlines())
-        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS + ("bin",)))
+        self.assertEqual(out[-1], "config file: passed; text emir.cfg; path %s (exists); not written by EMIRTool"
+                         % self.path("emir.cfg"))
+        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS + ("bin", "emir.cfg")))
         rc, out, _ = self.emir("--print", "--steps", "gds")
         self.assertEqual(rc, 1)
         self.assertIn("problem: cell is empty", out)
@@ -58,9 +59,9 @@ class Cli(WorkDir):
 
     def test_usage_errors(self):
         for args in (["--print", "--extract"], ["--extract", "--steps", "drc"], ["--extract", "--steps", ""],
-                     ["--print", "--force"], ["--write-cfg", "--steps", "cdl"], ["none.json", "--print"], ["--nope"]):
+                     ["--print", "--force"], ["none.json", "--print"], ["--nope"]):
             self.assertEqual(self.emir(*args)[0], 2, args)
-        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS))
+        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS + ("emir.cfg",)))
 
     def test_libs_and_cells(self):
         folder = self.libs({"lib10": {}, "lib2": {}, "mylib": {"mycell": "schematic layout", "my#2dcell": "symbol",
@@ -95,41 +96,6 @@ class Cli(WorkDir):
         self.assertEqual(rc, 1)
         self.assertIn("emirtool.json is not valid JSON", err)
 
-    def test_write_cfg(self):
-        self.save()
-        self.write("emir.cfg", b"NUM_CORES: 4\n")
-        rc, out, _ = self.emir("--write-cfg")
-        self.assertEqual(rc, 1)
-        self.assertIn("--force", out[-1])
-        self.assertEqual(self.read("emir.cfg"), b"NUM_CORES: 4\n")
-        rc, out, _ = self.emir("--write-cfg", "--force")
-        self.assertEqual((rc, out[-1]), (0, "CFG PASS: 16 keys in " + self.path("emir.cfg")))
-        with open(GOLDEN, "rb") as fh:
-            self.assertEqual(self.read("emir.cfg"), fh.read())
-        # the hash went to the setup file: a changed setup replaces the tool's own file without --force
-        s = Setup.load(self.path("emirtool.json"))
-        s.extraction.cfg[0][1] = "8"
-        s.save()
-        self.assertEqual(self.emir("--write-cfg", "--cell", "other")[0], 0)
-        self.assertTrue(self.read("emir.cfg").startswith(b"NUM_CORES: 8\n"))
-        self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.cell, "mycell")   # override not saved
-        s = json.loads(self.read("emirtool.json"))
-        s["extraction"]["cfg"][0][1] = "0"
-        self.write("emirtool.json", json.dumps(s).encode())
-        rc, out, _ = self.emir("--write-cfg")
-        self.assertEqual((rc, out[-1]), (1, "CFG FAIL: not written, 1 problem(s)"))
-
-    def test_write_cfg_elsewhere_keeps_the_ownership(self):
-        self.save()
-        self.emir("--write-cfg")
-        before = self.read("emirtool.json")
-        os.mkdir(self.path("other"))
-        s = json.loads(before)
-        s["extraction"]["cfg"][0][1] = "8"
-        self.write("emirtool.json", json.dumps(s).encode())
-        self.assertEqual(self.emir("--write-cfg", "--workdir", "other")[0], 0)
-        self.assertEqual(self.emir("--write-cfg")[0], 0)              # emir.cfg here is still known as its own
-
     def test_extract_pass(self):
         rc, out, err = self.emir("--extract", *(STUB + OUT))
         self.assertEqual((rc, out[-1], err), (0, "PREP PASS: 3 of 3 steps ok", ""))
@@ -142,13 +108,15 @@ class Cli(WorkDir):
 
     def test_extract_with_setup_file(self):
         self.save()
+        before = self.read("emirtool.json")
         os.mkdir(self.path("elsewhere"))
         p = subprocess.run(EMIR + [self.path("emirtool.json"), "--extract"], cwd=self.path("elsewhere"),
                            stdout=subprocess.PIPE, universal_newlines=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout)
         run = json.loads(self.read("emirtool_runs/prep/mycell/run.json"))
         self.assertEqual(run["setup"], self.path("emirtool.json"))
-        self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.cfg_written_sha256, run["cfg"]["sha256"])
+        self.assertEqual(run["cfg"], {"path": self.path("emir.cfg"), "sha256": hashlib.sha256(CFG).hexdigest()})
+        self.assertEqual(self.read("emirtool.json"), before)              # only read
 
     def test_extract_fail(self):
         os.environ["FAKE_XCALIBRE"] = "exit-gds=3"
@@ -166,12 +134,6 @@ class Cli(WorkDir):
     def test_extract_not_started(self):
         rc, out, _ = self.emir("--extract", "--cell", "mycell", "--verif-dir", ".", "--xcalibre", FAKE_CMD)
         self.assertEqual((rc, out[-1]), (1, "PREP FAIL: not started, 1 problem(s)"))
-        self.write("emir.cfg", b"mine\n")
-        rc, out, _ = self.emir("--extract", *(STUB + OUT))
-        self.assertEqual(rc, 1)
-        self.assertIn("--force", out[-1])
-        self.assertEqual((self.trace(), self.read("emir.cfg")), ([], b"mine\n"))
-        self.assertEqual(self.emir("--extract", "--force", *(STUB + OUT))[0], 0)
         rc, out, _ = self.emir("--extract", "--xcalibre", "/no/xcalibre", *(NAMES + OUT))
         self.assertEqual(rc, 1)
         self.assertEqual(out[-1], "PREP FAIL: not started, 1 problem(s)")

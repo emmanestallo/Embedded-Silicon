@@ -40,7 +40,6 @@ class Base(Area):
         return json.loads(self.read("workareas/me/emirtool_runs/prep/mycell/run.json"))["steps"]
 
     def jobs(self, steps, overwrite):
-        E.write_cfg(self.s.extraction)
         return P.build_run(self.s, steps, overwrite=overwrite)
 
     def run_jobs(self, jobs):
@@ -96,19 +95,23 @@ class CommandLine(Base):
         self.assertEqual((rc, [x for x in out if x.startswith("warning: ") and "exist" in x]), (0, []))
         self.assertEqual(len([x for x in self.emir_py("--print", "--steps", "gds")[1] if "needs --overwrite" in x]), 1)
 
-    def test_overwrite_does_not_replace_a_config_file(self):
+    def test_force_and_overwrite_do_not_imply_each_other(self):
+        """An instance file of somebody else beside the old results: both are named at once."""
+        P.set_step(self.s, "subckt", True)
+        self.s.save()
         self.old_files()
-        self.put("verification/emir.cfg", b"mine\n")
+        self.put("emir_mycell/I0.subckt", b"mine\n")
         rc, out = self.emir_py("--prep", "--overwrite")
         self.assertEqual((rc, self.is_old(), self.trace()), (1, [True] * 3, []))
         self.assertIn("(--force replaces it)", out[-1])
         self.assertFalse([x for x in out if x.startswith("needs --overwrite")])
-        rc, out = self.emir_py("--prep")                      # both are named at once
-        self.assertEqual(len([x for x in out if x.startswith("needs --")]), 4)
+        rc, out = self.emir_py("--prep")
+        self.assertEqual((rc, len([x for x in out if x.startswith("needs --")])), (1, 4))
+        self.assertEqual(self.read("workareas/me/emir_mycell/I0.subckt"), b"mine\n")
         self.assertEqual(self.emir_py("--prep", "--overwrite", "--force")[0], 0)
 
     def test_usage(self):
-        for args in (["--print"], ["--run"], ["--write-cfg"]):
+        for args in (["--print"], ["--run"], ["--print-run"]):
             self.assertEqual(self.emir_py("--overwrite", *args)[0], 2)
 
     def test_folder_in_the_place_of_a_file(self):
@@ -178,7 +181,7 @@ class Steps(Base):
     def test_nothing_is_deleted_for_a_step_that_does_not_start(self):
         self.old_files()
         jobs = self.jobs(["lpe"], P.targets(self.s, ["lpe"]))
-        self.put("verification/emir.cfg", b"changed meanwhile\n")
+        os.unlink(os.path.join(self.area, "emir.cfg"))        # moved away meanwhile
         self.assertEqual((self.run_jobs(jobs)[0], self.is_old()), (["not_started"], [True] * 3))
 
     def test_next_date(self):

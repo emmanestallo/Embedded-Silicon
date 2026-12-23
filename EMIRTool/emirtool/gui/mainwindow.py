@@ -143,7 +143,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tabs.addTab(page, title)
             self.tabs.setTabToolTip(k, "Ctrl+%d" % (k + 1))
             shortcut("Ctrl+%d" % (k + 1), self, lambda k=k: self.tabs.setCurrentIndex(k))
-        self.prep.cfg.load()
         self.split.addWidget(self.tabs)
         self.panel = RunPanel(lambda token: theme.colors()[token])
         self.split.addWidget(self.panel)
@@ -433,7 +432,6 @@ class MainWindow(QtWidgets.QMainWindow):
     def _commit(self):
         """Take over what is still being typed into a table cell."""
         self.binder.commit()
-        self.prep.commit()
 
     def save_now(self):
         """Ctrl+S: the setup and, on the tab Files, the open file. With the focus in that tab the key goes to the tab,
@@ -529,13 +527,11 @@ class MainWindow(QtWidgets.QMainWindow):
         return False
 
     def _saved(self):
-        self._dirty = True                            # the ownership hash; a run always has its setup on disk
+        self._dirty = True                            # a run always has its setup on disk
         return self.save()
 
     def _prep_jobs(self, force, overwrite):
-        """Config file, setup file, jobs and rows of the checked steps."""
-        if P.uses_cfg(self.setup):
-            self.log("config file: %s" % E.write_cfg(self.setup.extraction, force))
+        """Setup file, jobs and rows of the checked steps."""
         if not self._saved():
             return []
         jobs = P.build_run(self.setup, setup_path=self.setup.path, force=force, overwrite=overwrite)

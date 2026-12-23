@@ -1,5 +1,5 @@
 """
-widgets.py -- small Qt building blocks (no setup, command or cfg logic here).
+widgets.py -- small Qt building blocks (no setup or command logic here).
 
 FieldEdit, PickEdit, TextBox, CheckField, ChoiceField, RadioField, RowsField
                editors of one setup field, all with edited(value), set_value(value) and set_problem(text): the

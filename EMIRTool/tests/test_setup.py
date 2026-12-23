@@ -15,8 +15,7 @@ class SetupFile(WorkDir):
         self.ex.res, self.ex.inc, self.ex.temp = "", "", "-40"
         self.ex.steps["gds"] = False
         self.ex.extra_args["lpe"] = "-x 'a b'"
-        self.ex.cfg = [["B", "x y"], ["A", "\u00b5"]]
-        self.ex.cfg_written_sha256 = "ab" * 32
+        self.ex.cfg_file = "\u00b5/x y.cfg"
         path = s.save(self.path("sub", "my.emirtool.json"))
         self.assertEqual(s.path, path)
         back = Setup.load(path)
@@ -72,7 +71,7 @@ class SetupFile(WorkDir):
             "xcalibre -gds -lib mylib -cell mycell -view layout -l ./STREAMOUT/mycell.gds",
             "xcalibre -lpe -cell mycell -mode ronly -s ./CDLOUT/mycell.cdl -l ./STREAMOUT/mycell.gds -res 10 "
             "-cap 10e-15 -corner rcbest -temp 125 -inc lvs_vconn"])                # no -cfg since 0.8.0
-        self.assertEqual((s.extraction.spf_file, s.extraction.cfg), ("spf/{cell}*.spf", [["NUM_CORES", "8"]]))
+        self.assertEqual((s.extraction.spf_file, s.extraction.target_pwra), ("spf/{cell}*.spf", False))
         new = Setup.new(self.path("x.json"))
         self.assertEqual((s.extraction.verif_dir, s.run.rundir), (".", "."))
         new.run.rundir = "."
@@ -80,8 +79,9 @@ class SetupFile(WorkDir):
         s.save()
         d = json.loads(self.read("emirtool.json"))["extraction"]
         self.assertNotIn("lpe_output", d)
-        for key in set(old["extraction"]) - {"lpe_output"}:
+        for key in set(old["extraction"]) - {"lpe_output", "cfg", "cfg_written_sha256"}:
             self.assertEqual(d[key], old["extraction"][key])
+        self.assertFalse(set(d) & {"cfg", "cfg_written_sha256"})
         old["extraction"]["lpe_output"] = ""                              # its default: the new default applies
         self.write("emirtool.json", json.dumps(old).encode())
         self.assertEqual(Setup.load(self.path("emirtool.json")).extraction.spf_file,
@@ -149,7 +149,7 @@ class SetupFile(WorkDir):
                                                 "verification folder is expected to exist" % path] * notes)
                 s.save()
                 d = json.loads(self.read("emirtool.json"))
-                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (4, False, False, "x"))
+                self.assertEqual((d["version"], "config" in d, "notes" in d, d["note"]), (5, False, False, "x"))
                 self.assertEqual(Setup.load(path).notes, [])
 
     def test_save_makes_no_folder_in_the_verification_folder(self):
@@ -178,11 +178,12 @@ class SetupFile(WorkDir):
         path = self.path("bad.json")
         with self.assertRaisesRegex(SetupError, "bad.json"):
             Setup.load(path)                                                           # missing
-        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 5}', b'{"version": "1"}', b'{"extraction": 3}',
+        for text in (b"{", b"", b"[1]", b"\xff\xfe", b'{"version": 6}', b'{"version": "1"}', b'{"extraction": 3}',
                      b'{"extraction": {"cell": ["a"]}}', b'{"extraction": {"res": true}}',
                      b'{"extraction": {"steps": {"cdl": "yes"}}}', b'{"extraction": {"steps": {"drc": true}}}',
                      b'{"extraction": {"extra_args": "x"}}', b'{"extraction": {"cfg": {"A": "1"}}}',
-                     b'{"extraction": {"cfg": [["A"]]}}', b'{"run": 1}',
+                     b'{"extraction": {"cfg": [["A"]]}}', b'{"version": 4, "extraction": {"cfg": [["A", true]]}}',
+                     b'{"version": 5, "extraction": {"target_pwra": "yes"}}', b'{"run": 1}',
                      b'{"run": {"use_vec": "yes"}}', b'{"run": {"windows": [["1n"]]}}', b'{"run": {"windows": "x"}}',
                      b'{"run": {"supplies": [["VDD", "1", "on"]]}}', b'{"sig": {"vih": []}}'):
             self.write("bad.json", text)

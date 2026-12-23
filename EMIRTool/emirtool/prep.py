@@ -3,11 +3,11 @@ prep.py -- the preprocessing chain: CDL, GDS, LPE, instance file, signal file, v
 
 Folders: cdl, gds and lpe start in the verification folder, which must exist, subckt and sig in the work area, vec in
 the EMIR folder, which is made with the first file written into it. Each file field is seen from one folder (base());
-what this tool owns lies in the work area below emirtool_runs, wherever a step starts.
+what this tool owns lies in the work area below emirtool_runs, wherever a step starts. The config file of the extraction
+is the engineer's and is seen from the work area (extract.cfg_path).
 
 Order of a run (command line and window alike):
     problems, warnings = validate(setup, steps)      any problem blocks the run
-    extract.write_cfg(setup.extraction, force)       only when uses_cfg(setup, steps); save the setup after it
     found = targets(setup, steps)                    result files of the extraction that are in the way: ask first
     runner.submit_chain(build_run(setup, steps, setup_path, force, found))
 A step starts only when the one before it ended 'ok'. The steps `subckt` and `sig` run as child processes of this
@@ -71,7 +71,7 @@ def selected_steps(setup, steps=None):
 
 
 def uses_cfg(setup, steps=None):
-    """The run writes the config file and passes it to the extraction."""
+    """The run passes the config file to the extraction."""
     return "lpe" in selected_steps(setup, steps) and setup.extraction.target_pwra
 
 
@@ -84,7 +84,7 @@ def supply_nets(setup):
 def base(setup, field):
     """The folder a file field (named as Issue.field) is seen from, absolute; FlowError when it has no name."""
     section = field.rpartition(".")[0]
-    if field in ("verif_dir", "lib_dir", "run.rundir"):
+    if field in ("verif_dir", "lib_dir", "run.rundir", "cfg_file"):
         return os.path.abspath(setup.extraction.workdir)
     return E.verif_dir(setup.extraction) if section in ("", "extraction") else D.rundir(setup)
 
@@ -202,13 +202,7 @@ def file_texts(setup, steps=None):
     """FileText of every file this tool generates in the selected steps, as the inputs are now."""
     out = []
     for step in selected_steps(setup, steps):
-        if step == "lpe" and uses_cfg(setup, steps):
-            try:
-                path, state = E.cfg_path(setup.extraction), E.cfg_state(setup.extraction)
-            except FlowError as e:
-                path, state = "", str(e)
-            out.append(FileText(step, path, state, E.cfg_text(setup.extraction)))
-        elif step in INTERNAL:
+        if step in INTERNAL:
             try:
                 path, text = _text(setup, step)
                 out.append(FileText(step, path, core.owned_state(setup.extraction.workdir, path, text.encode("utf-8")),
@@ -239,7 +233,8 @@ def step_files(setup, step):
                 path = _path(setup, section, name)
             else:
                 raise FlowError("%s is empty" % field)
-            out.append(FileInfo(field, role, path, core.file_state(path)))
+            out.append(FileInfo(field, role, path, E.cfg_state(setup.extraction) if name == "cfg_file"
+                                else core.file_state(path)))
         except (FlowError, ValueError) as e:
             out.append(FileInfo(field, role, str(e), ""))
     return out
@@ -299,8 +294,8 @@ def _validate_subckt(setup, steps, problems, warnings):
                 chosen = E.spf_pick(ex)
                 if "lpe" in steps:
                     warnings.append(Issue("spf_file", "spf_file: the extraction of this run writes no power SPF file "
-                                                      "(%s is not YES), step subckt uses the existing one %s" % (
-                                                          X.PWRA_KEY, chosen.text())))
+                                                      "(\"%s\" is off), step subckt uses the existing one %s" % (
+                                                          X.PWRA_LABEL, chosen.text())))
             except FlowError as e:
                 problems.append(Issue("spf_file", "%s%s" % (e, "" if "lpe" in steps else "; step lpe is not selected")))
     elif not ex.spf_file:
@@ -365,7 +360,7 @@ def validate(setup, steps=None):
     _check_new_folders(setup, steps, problems)
     _check_same_file(setup, steps, problems)
     if not problems:
-        warnings += confirmations(setup, [s for s in steps if s != "lpe"])
+        warnings += confirmations(setup, steps)
     return problems, warnings
 
 
@@ -411,8 +406,6 @@ def confirmations(setup, steps=None):
     """Issues for files on disk that a run would replace although this tool did not write them: ask the engineer,
     then run with force. A file whose text will only be known during the run counts by its hash."""
     steps, out, ex = selected_steps(setup, steps), [], setup.extraction
-    if uses_cfg(setup, steps) and E.cfg_state(ex) == "foreign":
-        out.append(Issue("cfg_file", core.foreign_text(E.cfg_path(ex))))
     for step, name in (("subckt", "subckt_file"), ("sig", "sig_file")):
         if step not in steps:
             continue
@@ -499,14 +492,12 @@ def build_run(setup, steps=None, setup_path="", force=False, overwrite=()):
     with any other file in its way is not started.
 
     Nothing is written before the first job starts. The setup is copied: later edits do not reach the run.
-    FlowError when validate() reports a problem or the cfg file is not in place (call extract.write_cfg first)."""
+    FlowError when validate() reports a problem."""
     setup = copy.deepcopy(setup)
     ex, steps = setup.extraction, selected_steps(setup, steps)
     problems, _ = validate(setup, steps)
     if problems:
         raise FlowError("; ".join(str(p) for p in problems))
-    if uses_cfg(setup, steps) and E.cfg_state(ex) != "same":
-        raise FlowError("%s does not hold the config of this setup: write it first" % E.cfg_path(ex))
     directory, jobs, judges = E.run_dir(ex), [], []
     for step in steps:
         report = os.path.join(directory, step + ".report.json") if step in INTERNAL else ""
@@ -516,7 +507,8 @@ def build_run(setup, steps=None, setup_path="", force=False, overwrite=()):
         jobs.append(Job(step_command(setup, step, force, report), step_dir(setup, step), step,
                         os.path.join(directory, step + ".console.log"), setting_hint=hint))
         judges.append(_judge(setup, step, report, tuple(overwrite)))
-    cfg = OrderedDict([("path", E.cfg_path(ex)), ("sha256", E.cfg_sha256(ex))]) if uses_cfg(setup, steps) else None
+    # the SHA-256 is that of the file right before the step lpe: E.Judge.before() enters it
+    cfg = OrderedDict([("path", E.cfg_path(ex)), ("sha256", None)]) if uses_cfg(setup, steps) else None
     record = core.Record(directory, ex.workdir, jobs, setup_path, [("lib", ex.lib), ("cell", ex.cell), ("cfg", cfg)])
     for job, judge in zip(jobs, judges):
         core.attach(job, judge, record)

@@ -11,7 +11,6 @@ from .. import signals
 from .. import vcd2vec as V
 from .. import xcalibre as X
 from . import theme
-from .cfg_panel import CfgPanel
 from .forms import Form, align, texts
 from .qt import QtCore, QtGui, QtWidgets
 from .widgets import ElidedLabel, FileState, Preview, button, exec_, flag, hint, make_table, scroll_page, set_problem, \
@@ -24,8 +23,8 @@ __all__ = ["PrepTab", "ScopeDialog", "ABOUT", "step_of"]
 ABOUT = {
     "cdl": "Exports the netlist of the schematic. Needs the library and the cell.",
     "gds": "Exports the layout. Needs the library and the cell.",
-    "lpe": "Extracts the parasitics into the SPF file, or with %s: YES in the config table into the power SPF file. "
-           "Needs the CDL and GDS files." % X.PWRA_KEY,
+    "lpe": "Extracts the parasitics into the SPF file, or with the config file into the power SPF file. Needs the CDL "
+           "and GDS files.",
     "subckt": "Writes the line that places the cell at the top level of the simulation. Needs the CDL file and the "
               "power SPF file, with the same pins in the same order.",
     "sig": "Writes the signal file for the vector conversion. Needs the raw pin file from Virtuoso.",
@@ -43,7 +42,7 @@ def step_of(field):
         return ""
     if field.startswith("extra_args:"):
         return field.split(":")[1]
-    if field in E.RESULTS or field in ("cfg_file", "cfg") or field.startswith("cfg:"):
+    if field in E.RESULTS or field in ("cfg_file", "target_pwra"):
         return "lpe"
     steps = [s.step for s in X.field_switches(name)] if name else []
     if name in ("lib", "cell") or not steps:
@@ -197,31 +196,18 @@ class PrepTab(QtWidgets.QWidget):
         self._give(form, "gds", 3, "Command")
 
     def _lpe(self, form):
-        inner = Form(self.binder, 2)
-        inner.long("xcalibre")
-        inner.short("mode", ("corner", self.binder.pick("corner")))
-        inner.short("res", "cap")
-        inner.short("temp", "inc")
-        inner.long("cfg_file")
-        inner.exchange(*E.RESULTS)
+        form.long("xcalibre")
+        form.short("mode", ("corner", self.binder.pick("corner")))
+        form.short("res", "cap")
+        form.short("temp", "inc")
+        form.long("cfg_file", state=True, buttons=(self.binder.check("target_pwra"),))
+        form.exchange(*E.RESULTS)
         self.inputs = {}
         for name in [s.field for s in X.switches("lpe") if s.role == "input"]:
             label, tip, _ = texts(name)
-            self.inputs[name] = inner.info(label, FileState(), tip + "\nSet in the form of the step that writes it.")
-        inner.long("extra_args:lpe")
-        prev = self.previews["lpe"] = Preview(4, copy_tip="Copy the command")
-        inner.wide(QtWidgets.QLabel("Command"))
-        inner.wide(prev)
-        inner.end()
-        form.states, self.results = inner.states, inner
-        self.cfg = CfgPanel(self.setup, self.binder.changed, self.services)
-        row = QtWidgets.QWidget()
-        lay = QtWidgets.QHBoxLayout(row)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
-        lay.addWidget(inner, 1)
-        lay.addWidget(self.cfg)
-        form.wide(row, 1)
+            self.inputs[name] = form.info(label, FileState(), tip + "\nSet in the form of the step that writes it.")
+        form.long("extra_args:lpe")
+        self._give(form, "lpe", 4, "Command")
 
     def _subckt(self, form):
         form.long("subckt.instance")
@@ -292,11 +278,8 @@ class PrepTab(QtWidgets.QWidget):
         return dlg.path() if exec_(dlg) == QtWidgets.QDialog.DialogCode.Accepted else ""
 
     # ---- display
-    def commit(self):
-        self.cfg.commit()
-
     def refresh(self, by_field):
-        """Marks of the list and of the config table, and the form on screen; by_field: {Issue.field: text}."""
+        """Marks of the list, and the form on screen; by_field: {Issue.field: text}."""
         why = by_field.get("steps", "")
         set_problem(self.table, why)
         bad = set(step_of(f) or (self.step() if f == "xcalibre" else "") for f in by_field)
@@ -306,7 +289,6 @@ class PrepTab(QtWidgets.QWidget):
             self.table.item(row, 0).setData(Qt.ItemDataRole.ForegroundRole,
                                             QtGui.QBrush(color) if step in bad else None)
         self.table.blockSignals(old)
-        self.cfg.refresh(dict((k, [t]) for k, t in by_field.items()))
         self.refresh_form()
 
     def refresh_form(self):
@@ -314,10 +296,16 @@ class PrepTab(QtWidgets.QWidget):
         step, setup = self.step(), self.setup
         files = dict((f.field, f) for f in P.step_files(setup, step))
         for key, line in self.forms[step].states.items():
-            if key in files:                                  # else the result field that does not apply
+            if key in files:                                  # else a field that does not apply
                 line.show_file(files[key].path, files[key].state)
         if step == "lpe":
-            self.results.show_only(E.result_field(setup.extraction))
+            self.forms[step].show_only(E.result_field(setup.extraction))
+            if not setup.extraction.target_pwra:
+                try:
+                    path = E.cfg_path(setup.extraction)
+                except (core.FlowError, ValueError) as e:
+                    path = str(e)
+                self.forms[step].states["cfg_file"].show_file(path, "not used: the box is off")
             for key, line in self.inputs.items():
                 line.show_file(files[key].path, files[key].state)
         elif step == "vec":
@@ -353,12 +341,6 @@ class PrepTab(QtWidgets.QWidget):
             self.select(step_of(field))
         elif field == "xcalibre" and self.step() not in X.STEPS:
             self.select(next(s for s in P.selected_steps(self.setup) + ["cdl"] if s in X.STEPS))
-        ex = self.setup.extraction
-        if field in E.RESULTS and field != E.result_field(ex):          # not on screen: the row that changes it
-            self.cfg.select(next((n for n, pair in enumerate(ex.cfg) if pair[0] == X.PWRA_KEY), 0))
-            self.cfg.table.setFocus()
-        elif field == "cfg" or field.startswith("cfg:"):
-            self.cfg.select(int(field.split(":")[1]) if ":" in field else 0)
-            self.cfg.table.setFocus()
-        else:
-            self.binder.focus(field, self.pages[self.step()])
+        if field in E.RESULTS and field != E.result_field(self.setup.extraction):
+            field = "target_pwra"                             # the field is not on screen: the box that changes it
+        self.binder.focus(field, self.pages[self.step()])

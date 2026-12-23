@@ -1,4 +1,4 @@
-"""Consistency of the registry and the rule that no switch or cfg key is spelled outside it."""
+"""Consistency of the registry and the rule that no switch is spelled outside it."""
 import ast
 import glob
 import os
@@ -33,18 +33,9 @@ class Registry(unittest.TestCase):
         self.assertEqual([X.output_field(s) for s in X.STEPS], ["cdl_file", "gds_file", ""])
         self.assertEqual([X.producer(f) for f in ("cdl_file", "gds_file", "cfg_file")], ["cdl", "gds", ""])
 
-    def test_cfg_keys(self):
-        self.assertEqual(len(X.CFG_KEYS), 16)
-        self.assertEqual(len(set(k.name for k in X.CFG_KEYS)), 16)
-        self.assertTrue(all(k.kind in ("yesno", "int", "text") for k in X.CFG_KEYS))
-        self.assertEqual(X.cfg_key("NUM_CORES").minimum, 1)
-        self.assertIsNone(X.cfg_key("num_cores"))
-        X.cfg_defaults()[0][1] = "changed"
-        self.assertEqual(X.cfg_defaults()[0], ["NUM_CORES", "16"])        # a new list each time
-
     def test_everything_unchecked_is_listed(self):
         report = X.unchecked_report()
-        known = X.SWITCHES + X.CFG_KEYS
+        known = X.SWITCHES
         checked = [e for e in known if e.verified]
         self.assertEqual([(e.step, e.name, e.default, e.source) for e in checked], [
             ("cdl", "-s", "./CDLOUT/{cell}.cdl", "engineer's statement, 2026-12-23"),
@@ -58,7 +49,7 @@ class Registry(unittest.TestCase):
         self.assertFalse([line for line in report if "confirmed by the engineer" in line or X.CONFIRMED in line])
 
     def test_readme_tables(self):
-        """The tables of the README name every switch with its field label and default, and every key."""
+        """The tables of the README name every switch with its field label and default."""
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             rows = [line for line in fh if line.startswith("|")]
         for s in X.SWITCHES + V.SWITCHES:
@@ -66,12 +57,6 @@ class Registry(unittest.TestCase):
                 head = "| %s | `%s` | " % (s.label, s.name)
                 default = "| %s | " % ("`%s`" % s.default if s.default else "empty")
                 self.assertTrue(any(r.startswith(head) and default in r for r in rows), s)
-        keys = [r.split("`")[1] for r in rows if r.startswith("| `") and r.split("`")[1] in
-                [k.name for k in X.CFG_KEYS]]
-        self.assertEqual(keys, [k.name for k in X.CFG_KEYS])
-        for k in X.CFG_KEYS:
-            self.assertTrue(any(r.startswith("| `%s` |" % k.name) and r.endswith("| `%s` |\n" % k.default)
-                                for r in rows), k.name)
 
     def test_flow_registries(self):
         """The fields of every switch and directive exist in their section; verified entries cite a page."""
@@ -146,7 +131,22 @@ class Registry(unittest.TestCase):
         self.assertEqual([x.split("  ")[0] for x in lines if X.OLD_CFG_KEY in x], ['OLD_CFG_KEY = "POWER_EXTRACT"'])
         self.assertEqual([x for x in lines if re.search(r"power[_ -]extract|POWER_KEY", x, re.I)
                           and X.OLD_CFG_KEY not in x], [])
-        self.assertEqual(len([x for x in X.unchecked_report() if "TARGET_PWRA: YES with POWER_EXTRACT: NO" in x]), 1)
+        report = "\n".join(X.unchecked_report())
+        for text in ("the engineer's file holds TARGET_PWRA: YES", "how the wrapper finds it there is unknown",
+                     "how the wrapper, started in the verification folder, finds the config file at the top"):
+            self.assertIn(text, report)
+
+    def test_no_code_writes_the_config_file(self):
+        """The generator of 0.13.0 is gone, with every name that belonged to it. That a run leaves the file alone is in
+        test_cfg_place.py."""
+        gone = re.compile(r"\b(write_cfg|cfg_text|cfg_sha256|parse_cfg|validate_cfg|cfg_defaults|cfg_key|CFG_KEYS|"
+                          r"CfgKey|CfgPanel|cfg_panel|CfgForeignError)\b|--write-cfg")
+        for d, _, names in os.walk(os.path.join(ROOT, "emirtool")):
+            for path in (os.path.join(d, n) for n in names if n.endswith(".py")):
+                self.assertNotEqual(os.path.basename(path), "cfg_panel.py")
+                with open(path, encoding="utf-8") as fh:
+                    self.assertEqual([line for line in fh if gone.search(line)], [], path)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "tests", "golden", "emir.cfg")))
 
     def test_name_of_the_libraries_folder(self):
         """The default is the only place of the code that names it."""
@@ -159,8 +159,8 @@ class Registry(unittest.TestCase):
         self.assertTrue(found[0].startswith('lib_dir: str = "versic_libs"'), found)
 
     def test_names_are_spelled_only_in_the_registry(self):
-        exact = set(e.name for e in X.SWITCHES + X.CFG_KEYS + V.SWITCHES + V.PINS + XA.SWITCHES
-                    + tuple(V.parameters()))
+        exact = set(e.name for e in X.SWITCHES + V.SWITCHES + V.PINS + XA.SWITCHES + tuple(V.parameters())) | {
+            X.PWRA_KEY, X.OLD_CFG_KEY}
         inside = set(t for e in XA.COMMANDS + XA.RA_OPTIONS for t in (e.command, e.option)) | {
             XA.RATCL_WINDOWS.name, XA.SSL2_VARIABLE, "xa_cmd=", "simulator lang"}
         files = [p for p in glob.glob(os.path.join(ROOT, "emirtool", "*.py"))

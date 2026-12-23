@@ -26,7 +26,7 @@ PY = shlex.quote(sys.executable) + " "
 FAKE_VCD2VEC = PY + shlex.quote(os.path.join(HERE, "fake_vcd2vec.py"))
 FAKE_XA = PY + shlex.quote(os.path.join(HERE, "fake_xa.py"))
 OUT_FOLDERS = ("CDLOUT", "STREAMOUT")                # neither the tool nor the stub makes them
-GOLDEN = os.path.join(HERE, "golden", "emir.cfg")    # with TARGET_PWRA: YES, as the EM/IR flow needs it
+CFG = b"# made by hand\nTARGET_PWRA: YES\nX_KEY: 1\n"  # the engineer's emir.cfg: invented lines
 
 
 def alive(pid):
@@ -57,8 +57,8 @@ def wait_for(condition, timeout=20.0):
 
 class WorkDir(unittest.TestCase):
     """self.d: work area (with a blank) and the folders of the CDL and GDS files; self.ex: a valid setup that uses the
-    stub; self.trace(): its calls. All folders are the work area, as with a setup file of version 1; test_layout.py
-    covers the three folders."""
+    stub, with the config file and a hand-made emir.cfg (CFG); self.trace(): its calls. All folders are the work area,
+    as with a setup file of version 1; test_layout.py covers the three folders."""
 
     def setUp(self):
         td = tempfile.TemporaryDirectory(prefix="emir tool ")
@@ -69,12 +69,14 @@ class WorkDir(unittest.TestCase):
         self.trace_file = os.path.join(self.d, "trace.jsonl")
         env = mock.patch.dict(os.environ, {"FAKE_XCALIBRE_TRACE": self.trace_file, "FAKE_XCALIBRE": "",
                                            "FAKE_XCALIBRE_LPE_OUT": "mycell.spf", "FAKE_XCALIBRE_LPE_DATE": "",
+                                           "FAKE_XCALIBRE_CFG_DIR": self.d,
                                            "_EMIRTOOL_DATE": "20261223", "PYTHONDONTWRITEBYTECODE": "1"})
         env.start()
         self.addCleanup(env.stop)
         self.ex = Extraction(workdir=self.d, verif_dir=".", xcalibre=FAKE_CMD, lib="mylib", cell="mycell",
                              spf_file="{cell}.spf")
         self.ex.target_pwra = True                          # the EM/IR flow; test_cfg_switch.py has the default
+        self.write("emir.cfg", CFG)
 
     def install(self, name="xcalibre"):
         """The stub as an executable of that name, first on PATH."""

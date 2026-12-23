@@ -3,7 +3,6 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
 
   emir.py [SETUP]                        open the GUI
   emir.py [SETUP] --print [--steps LIST] print the commands and file texts of the preprocessing; write nothing
-  emir.py [SETUP] --write-cfg [--force]  write only the cfg file
   emir.py [SETUP] --prep [--steps LIST] [--force] [--overwrite]
                                          run the preprocessing without the GUI: each command when it starts, the
                                          check lines of each step, then one final line (PREP PASS | FAIL | UNVERIFIED);
@@ -21,13 +20,13 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
 Overrides for all modes: --workarea (or --workdir) --verif-dir --lib-dir --rundir --lib --cell --xcalibre
---target-pwra yes|no (one row of the cfg table) --spf --mode (saved only by an edit in the GUI). --workarea is seen
-from the current directory, the other folders from the work area.
+--target-pwra yes|no --spf --mode (saved only by an edit in the GUI). --workarea is seen from the current directory, the
+other folders from the work area.
 SETUP is by default emirtool.json in the current directory; without that file the registry defaults are used.
 
---prep writes the cfg file and passes it to the extraction only when that row is YES; --write-cfg writes it in any
-case. Both store the hash of the cfg file they wrote in the setup file (nothing else changes in it), so that the tool
-recognizes its own file the next time.
+The config file (emir.cfg) is the engineer's and is expected at the top of the work area: no mode writes it. With
+--target-pwra yes --prep passes it to the extraction, and starts nothing when it is not there. The setup file is only
+read.
 --prep starts nothing when a result file of a selected extraction step exists, because the wrapper would leave it as it
 is; with --overwrite each of them is deleted right before its step. --force and --overwrite do not imply each other.
 Exit codes: 0 success (--prep, --run: every step 'ok'), 1 problems or a step that is not 'ok', 2 usage error or no
@@ -80,7 +79,6 @@ def build_parser():
                       help="print the commands and file texts of the preprocessing steps; write nothing")
     mode.add_argument("--print-run", action="store_true",
                       help="print the deck, the xa command and what is read from the control files; write nothing")
-    mode.add_argument("--write-cfg", action="store_true", help="write only the cfg file")
     mode.add_argument("--prep", "--extract", action="store_true", dest="prep",
                       help="run the selected preprocessing steps without the GUI")
     mode.add_argument("--run", action="store_true", help="start the XA run without the GUI")
@@ -97,8 +95,8 @@ def build_parser():
                    help="steps for --prep and --print, of %s (default: the ones selected in the setup)"
                         % ",".join(P.STEPS))
     p.add_argument("--force", action="store_true",
-                   help="--prep, --write-cfg, --run: replace a file that this tool did not write, use an output "
-                        "directory that holds files")
+                   help="--prep, --run: replace a file that this tool did not write, use an output directory that "
+                        "holds files")
     p.add_argument("--overwrite", action="store_true",
                    help="--prep: delete an existing CDL, GDS or power SPF file right before the step that writes it; "
                         "xcalibre does not rewrite an existing file")
@@ -114,11 +112,12 @@ def build_parser():
     o.add_argument("--cell", metavar="NAME", help="cell")
     o.add_argument("--xcalibre", metavar="COMMAND", help="command, full path or wrapper with arguments")
     o.add_argument("--target-pwra", choices=("yes", "no"),
-                   help="row %s of the cfg table: with yes the extraction gets the cfg file and writes the power SPF "
-                        "file, with no it runs without it and writes the SPF file" % X.PWRA_KEY)
+                   help="with yes the extraction gets the config file (%s) and writes the power SPF file, with no it "
+                        "runs without it and writes the SPF file. The config file is expected at the top of the work "
+                        "area and is not written by this tool" % X.CFG_SWITCH)
     o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
-                   help="power SPF file the extraction writes with the cfg file (path or glob; {date} is a run date, "
-                        "eight digits); of several matches the one modified last is used")
+                   help="power SPF file the extraction writes with the config file (path or glob; {date} is a run "
+                        "date, eight digits); of several matches the one modified last is used")
     o.add_argument("--rundir", metavar="DIR",
                    help="EMIR folder, in which xa is started, seen from the work area; {cell} and {lib} are replaced "
                         "(in a shell in quotes: '%s', the value of a new setup)" % Run().rundir)
@@ -137,25 +136,18 @@ def _overrides(args):
 
 
 def _load(args, notes=None):
-    """(setup, cfg path of the setup before the overrides or None); raises SetupError. notes: stream of the notes,
-    default sys.stdout."""
-    from .extract import ExtractError, cfg_path
+    """The setup with the overrides; raises SetupError. notes: stream of the notes, default sys.stdout."""
     from .setup import Setup, default_setup_path
     path = os.path.abspath(args.setup) if args.setup else default_setup_path()
-    own = None
     if os.path.lexists(path):
         setup = Setup.load(path)
         for line in setup.notes:
             print("note: %s" % line, file=notes)
-        try:
-            own = cfg_path(setup.extraction)
-        except ExtractError:
-            pass                                      # reported by the validation
     else:
         print("note: no setup file %s: using the defaults" % path, file=notes)
         setup = Setup.new(path)
     setup.apply(_overrides(args))
-    return setup, own
+    return setup
 
 
 def _report(problems, warnings):
@@ -163,23 +155,6 @@ def _report(problems, warnings):
         print("warning: %s" % w)
     for p in problems:
         print("problem: %s" % p)
-
-
-def _write_cfg(setup, own, force):
-    """extract.write_cfg and the ownership hash into the setup file; returns the path. Raises ExtractError, OSError."""
-    from .extract import write_cfg
-    from .setup import Setup, SetupError
-    path = write_cfg(setup.extraction, force)
-    if own == path:                                   # not for a cfg file that only the overrides point to
-        try:
-            saved = Setup.load(setup.path)            # without the overrides
-            if saved.extraction.cfg_written_sha256 != setup.extraction.cfg_written_sha256:
-                saved.extraction.cfg_written_sha256 = setup.extraction.cfg_written_sha256
-                saved.save()
-        except SetupError as e:
-            print("warning: the hash of the cfg file is not stored, a later change of the cfg will need --force: "
-                  "%s" % e)
-    return path
 
 
 def _print_folders(setup):
@@ -208,10 +183,10 @@ def _cmd_print(args, setup):
         if ("lpe" in steps and field in E.result_fields(ex)) or ("subckt" in steps and field == "spf_file"):
             print("%s: %s" % (label.replace("Power", "power"), E.spf_line(ex, field)))
     if "lpe" in steps:
-        print("cfg file %s" % E.cfg_use(ex))
+        print("config file: %s" % E.cfg_use(ex))
     for item in P.file_texts(setup, args.steps):
-        what = "cfg file" if item.step == "lpe" else P.TITLES[item.step].lower()
-        print("%s: %s" % (what, "%s (%s)" % (item.path, item.state) if item.path else item.state))
+        state = "%s (%s)" % (item.path, item.state) if item.path else item.state
+        print("%s: %s" % (P.TITLES[item.step].lower(), state))
         sys.stdout.write(item.text or "")
     return 1 if problems else 0
 
@@ -245,30 +220,11 @@ def _cmd_print_run(args, setup):
     return 1 if problems or p.errors else 0
 
 
-def _cmd_write_cfg(args, setup, own):
-    from .extract import CfgForeignError, ExtractError, validate_cfg
-    problems, warnings = validate_cfg(setup.extraction)
-    _report(problems, warnings)
-    if problems:
-        print("CFG FAIL: not written, %d problem(s)" % len(problems))
-        return 1
-    try:
-        path = _write_cfg(setup, own, args.force)
-    except CfgForeignError as e:
-        print("CFG FAIL: %s (--force replaces it)" % e)
-        return 1
-    except (ExtractError, OSError) as e:
-        print("CFG FAIL: %s" % e)
-        return 1
-    print("CFG PASS: %d keys in %s" % (len(setup.extraction.cfg), path))
-    return 0
-
-
 def _interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def _cmd_prep(args, setup, own):
+def _cmd_prep(args, setup):
     from .core import FlowError
     try:
         steps = P.selected_steps(setup, args.steps)
@@ -292,8 +248,6 @@ def _cmd_prep(args, setup, own):
         if why:
             print("PREP FAIL: not started, %s" % "; ".join(why))
             return 1
-        if P.uses_cfg(setup, steps):
-            _write_cfg(setup, own, args.force)
         jobs = P.build_run(setup, steps, setup.path if os.path.exists(setup.path) else "", args.force, found)
     except (FlowError, OSError) as e:
         print("PREP FAIL: not started, %s" % e)
@@ -471,8 +425,8 @@ def _main(argv):
         return qtreport.child(argv[1])
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.force and not (args.prep or args.write_cfg or args.run):
-        parser.error("--force applies to --prep, --write-cfg and --run")
+    if args.force and not (args.prep or args.run):
+        parser.error("--force applies to --prep and --run")
     if args.overwrite and not args.prep:
         parser.error("--overwrite applies to --prep")
     if args.steps and not (args.prep or args.show):
@@ -491,13 +445,13 @@ def _main(argv):
     if args.results:
         return _cmd_results(args.results)
     results = args.results is not None                # of the last run: needs the setup
-    if not (args.show or args.write_cfg or args.prep or args.print_run or args.run or listing or results):
+    if not (args.show or args.prep or args.print_run or args.run or listing or results):
         return _cmd_gui(args)
     if args.setup and not os.path.isfile(args.setup):
         parser.error("setup file not found: %s" % os.path.abspath(args.setup))
     from .setup import SetupError
     try:
-        setup, own = _load(args, sys.stderr if listing else None)
+        setup = _load(args, sys.stderr if listing else None)
     except SetupError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
@@ -507,10 +461,8 @@ def _main(argv):
         return _cmd_last_results(setup)
     if args.show:
         return _cmd_print(args, setup)
-    if args.write_cfg:
-        return _cmd_write_cfg(args, setup, own)
     if args.print_run:
         return _cmd_print_run(args, setup)
     if args.run:
         return _cmd_run(args, setup)
-    return _cmd_prep(args, setup, own)
+    return _cmd_prep(args, setup)

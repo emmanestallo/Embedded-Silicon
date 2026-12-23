@@ -1,15 +1,22 @@
 """
-extract.py -- the parasitic extraction of a cell: commands, emir.cfg, validation and judge of the steps cdl, gds and
-lpe (no Qt). The chain with the other preprocessing steps is in prep.py.
+extract.py -- the parasitic extraction of a cell: commands, validation and judge of the steps cdl, gds and lpe (no Qt).
+The chain with the other preprocessing steps is in prep.py.
 
-Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known); every switch and cfg key is unchecked
-and comes from the registry xcalibre.py. Nothing here starts a process.
+Tool assumed: the in-house wrapper `xcalibre` (no manual, no version known); every switch comes from the registry
+xcalibre.py, most of them unchecked. Nothing here starts a process.
 
-The three commands start in the verification folder and every path here is seen from it. That folder and the folders in
-it are made outside this tool and must exist: nothing here creates a folder (no_new_folder is the rule for the others).
-The LPE step gets the config file only with ex.target_pwra (the row X.PWRA_KEY of the config table is YES); without it
-a run neither writes nor checks emir.cfg. With it emir.cfg is written before the run: write_cfg(ex, force)
-raises CfgForeignError for a file the tool did not write; save the setup after it (ownership hash).
+The three commands start in the verification folder and every path here is seen from it, except the config file. That
+folder and the folders in it are made outside this tool and must exist: nothing here creates a folder (no_new_folder is
+the rule for the others).
+
+The config file (emir.cfg) is the engineer's: this tool never writes, changes or deletes it (engineer's decision of
+2026-12-24). The LPE step gets it only with ex.target_pwra; without it the file is neither looked for nor used. The text
+of the field cfg_file goes to X.CFG_SWITCH as typed, only {cell} and {lib} are replaced; the file it names is seen from
+the work area: cfg_path() is the one rule. This follows the engineer: xcalibre is typed in the verification folder as
+`-cfg emir.cfg` and emir.cfg is at the top of the work area. How the wrapper finds it there is not known, so a second
+file of that name, seen from the verification folder, is reported. The validation only asks the file system about the
+file; its bytes are read for their SHA-256 at the start and at the end of the LPE step, and a difference fails the step.
+
 A step is judged from the files it leaves, not from its exit code alone and never from console messages: before a
 step starts, the signature of its outputs is recorded (modification time, size, inode, change time); an output is
 fresh when the signature changed. No wall clock is involved (the folder may be on a file server with another
@@ -34,26 +41,22 @@ from collections import OrderedDict, namedtuple
 
 from . import core
 from . import xcalibre as X
-from .core import GZIP_MAGIC, Check, FlowError, ForeignFileError, Issue, command_line, sha256
-from .setup import atomic_write_text
+from .core import GZIP_MAGIC, Check, FlowError, Issue, command_line, sha256
 
-__all__ = ["ExtractError", "CfgForeignError", "Issue", "Check", "names", "expand", "verif_dir", "area", "resolve",
-           "no_new_folder", "step_command", "command_line", "selected_steps", "cfg_text", "cfg_path", "parse_cfg",
-           "validate", "validate_cfg", "cfg_state", "write_cfg", "run_dir", "RESULTS", "result_field", "result_fields",
+__all__ = ["ExtractError", "Issue", "Check", "names", "expand", "verif_dir", "area", "resolve",
+           "no_new_folder", "step_command", "command_line", "selected_steps", "cfg_path", "file_path", "cfg_state",
+           "validate", "run_dir", "RESULTS", "result_field", "result_fields",
            "cfg_given", "cfg_use", "step_switches", "no_spf", "spf_names", "spf_pattern", "spf_text",
            "spf_files", "spf_pick", "spf_path", "spf_line", "check_spf", "today", "Target",
            "target", "existing", "Judge"]
 
 ExtractError = FlowError
-CfgForeignError = ForeignFileError
 RESULTS = OrderedDict((("spf_file", "Power SPF file"), ("spf_plain_file", "SPF file")))    # of the LPE: field, label
 NO_SPF = "Power SPF file (spf_file, --spf PATTERN) is not set"
 PLACEHOLDERS = ("cell", "lib")                # {cell}, {lib}: attributes of Extraction
 FILE_FIELDS = tuple(OrderedDict.fromkeys(s.field for s in X.SWITCHES if s.kind == "file"))
 DATE_SEAM = "_EMIRTOOL_DATE"                  # environment variable of the tests: yyyymmdd in place of today
 _WHOLE = re.compile(r"-?[0-9]+")
-_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
-_CFG_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9_]*):[ \t]+(\S(?:.*\S)?)[ \t]*")
 GDS_HEADER = b"\x00\x06\x00\x02"              # record length 6, record type HEADER, data type 2-byte integer
 
 
@@ -77,16 +80,36 @@ def result_fields(ex):
     return tuple(RESULTS) if cfg_given(ex) and not ex.target_pwra else (result_field(ex),)
 
 
+def _cfg_fault(path):
+    """Why the wrapper cannot be given the file, '' when it can. Only the file system is asked, nothing is opened."""
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "does not exist"
+    except OSError as e:
+        return "cannot be read (%s)" % (e.strerror or e)
+    if stat.S_ISDIR(mode):
+        return "is a folder"
+    if not stat.S_ISREG(mode):
+        return "is no regular file"
+    return "" if os.access(path, os.R_OK) else "cannot be read (no permission)"
+
+
+def cfg_state(ex):
+    """State of the config file for a view."""
+    why = _cfg_fault(cfg_path(ex))
+    return why + ": EMIRTool does not write it" if why == "does not exist" else why or "exists"
+
+
 def cfg_use(ex):
-    """Whether a run writes the config file and passes it to the extraction, and why not; one short line."""
-    if ex.target_pwra:
-        return "passed in the run: %s %s" % (X.CFG_SWITCH, ex.cfg_file)
-    if cfg_given(ex):
-        return "not written: %s is in Extra arguments" % X.CFG_SWITCH
-    values = [value for key, value in ex.cfg if key == X.PWRA_KEY]
-    if not values:
-        return "not passed: there is no row %s: YES" % X.PWRA_KEY
-    return "not passed: %s is %s" % (X.PWRA_KEY, "NO" if values == ["NO"] else "not YES")
+    """Whether a run passes the config file to the extraction, its text and its path; one line."""
+    try:
+        path = "%s (%s)" % (cfg_path(ex), cfg_state(ex)) if ex.target_pwra else cfg_path(ex)
+    except FlowError as e:
+        path = "none, %s" % e
+    use = "passed" if ex.target_pwra else "not passed, %s is in Extra arguments" % X.CFG_SWITCH if cfg_given(ex) else \
+        "not passed, the switch is off (--target-pwra no)"
+    return "%s; text %s; path %s; not written by EMIRTool" % (use, ex.cfg_file or "empty", path)
 
 
 def step_switches(ex, step):
@@ -144,7 +167,16 @@ def no_new_folder(ex, folder):
 
 
 def cfg_path(ex):
-    return resolve(ex, ex.cfg_file)
+    """Absolute path of the config file, seen from the work area and not from the folder the wrapper is started in.
+    FlowError for an empty field or a wrong placeholder."""
+    if not ex.cfg_file:
+        raise FlowError("cfg_file is empty")
+    return core.join(ex.workdir, expand(ex.cfg_file, ex))
+
+
+def file_path(ex, field):
+    """Absolute path of a file field of the registry, each seen from its own folder."""
+    return cfg_path(ex) if field == "cfg_file" else resolve(ex, getattr(ex, field))
 
 
 def run_dir(ex):
@@ -192,8 +224,8 @@ def spf_pick(ex, field="spf_file"):
         raise FlowError(no_spf(field))
     hint = ""
     if field == "spf_file":
-        hint = "run the step Parasitic extraction with %s: YES" % X.PWRA_KEY if ex.target_pwra else \
-            "%s and run the step Parasitic extraction" % X.pwra_on_text(ex.cfg)
+        hint = "run the step Parasitic extraction, whose config file must hold %s: YES" % X.PWRA_KEY \
+            if ex.target_pwra else "%s and run that step" % X.PWRA_ON
     return core.pick(verif_dir(ex), spf_pattern(ex, field), field, hint)
 
 
@@ -324,132 +356,27 @@ def step_command(ex, step):
     return argv + core.split_args(ex.extra_args.get(step, ""), "extra arguments of step %s" % step)
 
 
-# ======================================================================== emir.cfg
-def cfg_text(ex):
-    """The config file: one `KEY: VALUE` line per pair, no comment line (whether one is accepted is unknown)."""
-    return "".join("%s: %s\n" % (k, v) for k, v in ex.cfg)
-
-
-def cfg_sha256(ex):
-    return sha256(cfg_text(ex).encode("utf-8", "backslashreplace"))
-
-
-def parse_cfg(text):
-    """(pairs, problems) of a config file: blank lines are skipped, every other line must be `KEY: VALUE`.
-    A line that is not gives a problem with the field 'line:<n>'; a repeated key keeps its pair and is reported."""
-    pairs, problems, first = [], [], {}
-    for n, line in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
-        if not line.strip():
-            continue
-        m = _CFG_LINE.fullmatch(line)
-        if not m:
-            problems.append(Issue("line:%d" % n, "line %d is not KEY: VALUE: %s" % (n, line.strip()[:120])))
-            continue
-        key, value = m.groups()
-        if key in first:
-            problems.append(Issue("line:%d" % n, "line %d repeats the key %s of line %d" % (n, key, first[key])))
-        first.setdefault(key, n)
-        pairs.append([key, value])
-    return pairs, problems
-
-
-def _check_pairs(pairs):
-    """(problems, warnings) of the cfg pairs; what a value may be comes from the registry."""
-    problems, warnings, rows = [], [], OrderedDict()
-    for i, (key, value) in enumerate(pairs):
-        where = "cfg:%d" % i
-        if not _KEY.fullmatch(key):
-            problems.append(Issue(where, "cfg: key %r is not a name (a letter, then letters, digits, _)" % key))
-            continue
-        rows.setdefault(key, []).append(i + 1)
-        entry = X.cfg_key(key)
-        bad = ""
-        if not value.strip():
-            bad = "has no value"
-        elif value != value.strip():
-            bad = "has leading or trailing blanks: %r" % value
-        elif core.has_control(value):
-            bad = "holds a line break or control character: %r" % value
-        elif entry is not None and entry.kind == "yesno" and value not in ("YES", "NO"):
-            bad = "wants YES or NO, got %r" % value
-        elif entry is not None and entry.kind == "int" and not (
-                re.fullmatch(r"[0-9]+", value) and (entry.minimum is None or int(value) >= entry.minimum)):
-            bad = "wants a whole number%s, got %r" % (
-                "" if entry.minimum is None else " of at least %d" % entry.minimum, value)
-        if bad:
-            problems.append(Issue(where, "cfg: %s %s" % (key, bad)))
-            continue
-        if entry is None:
-            warnings.append(Issue(where, "cfg: %s is not in the registry: unchecked" % key))
-        elif entry.expected and value != entry.expected:
-            warnings.append(Issue(where, "cfg: %s is %s, not %s: %s" % (key, value, entry.expected,
-                                                                       entry.expected_note)))
-    for key, at in rows.items():
-        if len(at) > 1:
-            problems.append(Issue("cfg", "cfg: key %s is given %d times (rows %s)"
-                                  % (key, len(at), ", ".join(map(str, at)))))
-    if not pairs:
-        warnings.append(Issue("cfg", "cfg: no key is set, the config file will be empty"))
-    return problems, warnings
-
-
-def cfg_state(ex):
-    """Of the cfg file on disk: 'absent', 'same' (the new text), 'owned' (last written by this tool) or 'foreign'
-    (anything else, also a file that cannot be read)."""
-    path = cfg_path(ex)
-    if not os.path.lexists(path):
-        return "absent"
-    try:
-        with open(path, "rb") as fh:
-            sha = sha256(fh.read())
-    except OSError:
-        return "foreign"
-    if sha == cfg_sha256(ex):
-        return "same"
-    return "owned" if ex.cfg_written_sha256 and sha == ex.cfg_written_sha256 else "foreign"
-
-
-def write_cfg(ex, force=False):
-    """Write the cfg file of the setup (atomically) and return its path. Updates ex.cfg_written_sha256: save the
-    setup afterwards. A file this tool did not write is replaced only with force (CfgForeignError otherwise); a file
-    that already holds the text is left alone."""
-    problems, _ = validate_cfg(ex)
-    if problems:
-        raise ExtractError("; ".join(str(p) for p in problems))
-    path = cfg_path(ex)
-    state = cfg_state(ex)
-    if state == "foreign" and not force:
-        raise CfgForeignError(core.foreign_text(path))
-    if state != "same":
-        atomic_write_text(path, cfg_text(ex), make_dir=False)
-    ex.cfg_written_sha256 = cfg_sha256(ex)
-    return path
-
-
 # ======================================================================== validation
 def _uses(text, name):
     return "{%s}" % name in text
 
 
-def validate_cfg(ex):
-    """(problems, warnings) of what write_cfg needs: folders, cfg file field, cfg pairs."""
-    problems, warnings = [], []
-    check_workdir(ex, problems, warnings)
-    there = check_verif_dir(ex, problems, warnings)
-    for name in PLACEHOLDERS:
-        if _uses(ex.cfg_file, name):
-            core.check_name(name, getattr(ex, name), problems)
-    if core.check_path("cfg_file", ex.cfg_file, names(ex), problems, warnings) is not None and there:
-        _check_cfg_folder(ex, problems)
-    p, w = _check_pairs(ex.cfg)
-    return problems + p, warnings + w
-
-
-def _check_cfg_folder(ex, problems):
-    folder = os.path.dirname(cfg_path(ex))
-    if not os.path.isdir(folder):
-        problems.append(Issue("cfg_file", "cfg_file: the folder %s does not exist and EMIRTool does not create it: "
-                                          "make it, or correct the path" % folder))
+def _check_cfg(ex, there, problems, warnings):
+    """Rules of the config file of a run that passes it. there: the verification folder is there."""
+    path, other = cfg_path(ex), resolve(ex, ex.cfg_file) if there else ""
+    why = _cfg_fault(path)
+    if why:
+        problems.append(Issue("cfg_file", "cfg_file: the config file %s %s. EMIRTool does not write this file and "
+                                          "expects it at the top of the work area: put it there, correct the field "
+                                          "Config file, or switch the check box \"%s\" off" % (
+                                              path, why, X.PWRA_LABEL)))
+    # the text given to the wrapper names another file when it is seen from the folder the wrapper is started in
+    if other and os.path.lexists(other) and not os.path.isdir(other) and (
+            os.path.realpath(other) != os.path.realpath(path)):
+        warnings.append(Issue("cfg_file", "cfg_file: another file of this name exists: %s, beside the expected %s. "
+                                          "xcalibre is started in the verification folder; which of the two it reads "
+                                          "is not known. EMIRTool up to version 0.13.0 wrote its own config file "
+                                          "there: remove or rename it if it is not wanted" % (other, path)))
 
 
 def _check_output_folders(ex, steps, paths, warnings):
@@ -546,7 +473,7 @@ def validate(ex, steps=None):
     seen = {}
     for field in FILE_FIELDS:
         try:
-            real = os.path.realpath(resolve(ex, getattr(ex, field))) if getattr(ex, field) else ""
+            real = os.path.realpath(file_path(ex, field)) if getattr(ex, field) else ""
         except (ExtractError, ValueError):
             continue
         if real and real in seen:
@@ -571,15 +498,9 @@ def validate(ex, steps=None):
                 warnings.append(Issue(s.field, "%s: step %s is not selected, the existing file %s of %s is used"
                                       % (s.field, maker, path,
                                          time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)))))
-        if there and "cfg_file" in paths:
-            _check_cfg_folder(ex, problems)
+        if "cfg_file" in paths and os.path.isdir(ex.workdir):              # else reported with the work area
+            _check_cfg(ex, there, problems, warnings)
         _check_results(ex, paths, problems, warnings)
-        p, w = _check_pairs(ex.cfg)
-        if not ex.target_pwra:                              # the file is not used: only the row of the switch counts
-            rows = ["cfg:%d" % i for i, (key, _) in enumerate(ex.cfg) if key == X.PWRA_KEY]
-            p, w = [i for i in p if i.field in rows], []
-        problems += p
-        warnings += w
     if there:
         _check_output_folders(ex, steps, paths, warnings)
     return problems, warnings
@@ -601,8 +522,8 @@ def _check_results(ex, paths, problems, warnings):
             warnings.append(Issue(field, "%s holds a wildcard: %s" % (field, unknown)))
     if cfg_given(ex) and ex.target_pwra:
         problems.append(Issue("extra_args:lpe", "%s would be given twice: it is in the extra arguments of step lpe, "
-                              "and %s: YES adds it. Remove it from the extra arguments, or set %s to NO in the config "
-                              "table (--target-pwra no)" % (X.CFG_SWITCH, X.PWRA_KEY, X.PWRA_KEY)))
+                              "and the check box \"%s\" adds it. Remove it from the extra arguments, or switch the "
+                              "check box off (--target-pwra no)" % (X.CFG_SWITCH, X.PWRA_LABEL)))
     elif cfg_given(ex):
         warnings.append(Issue("extra_args:lpe", "the extra arguments of step lpe hold %s: %s" % (
             X.CFG_SWITCH, unknown)))
@@ -628,6 +549,11 @@ def _scan_subckt(path, cell):
             at_start = chunk.endswith(b"\n")
 
 
+def _sha256_of(path):
+    with open(path, "rb") as fh:
+        return sha256(fh.read())
+
+
 class Judge(object):
     """before() records the outputs of a step, judge() compares them after the step ended."""
 
@@ -638,6 +564,7 @@ class Judge(object):
         self.out = resolve(ex, getattr(ex, field)) if field else ""
         self.old = {}
         self.cfg_sha = ""
+        self.noted = {}                           # entries for the header of the run record, see core.attach
 
     def files(self):
         if self.out:
@@ -647,20 +574,15 @@ class Judge(object):
     def before(self):
         """Right before the process starts: nothing is deleted for a step that is not going to start."""
         if self.step == "lpe" and self.ex.target_pwra:
+            path = cfg_path(self.ex)
             try:
-                with open(cfg_path(self.ex), "rb") as fh:
-                    self.cfg_sha = sha256(fh.read())
+                self.cfg_sha = _sha256_of(path)
             except OSError as e:
-                self.cfg_sha = "unreadable (%s)" % (e.strerror or e)
-            want = cfg_sha256(self.ex)
-            if self.cfg_sha != want:              # a long run whose result would be refused is not started
-                raise ExtractError("%s was changed during the run and does not hold the config of this setup "
-                                   "(SHA-256 on disk %s, expected %s)" % (cfg_path(self.ex), self._short(), want[:12]))
+                raise ExtractError("the config file %s cannot be read (%s) and was there when the run was checked. "
+                                   "EMIRTool does not write it" % (path, e.strerror or e))
+            self.noted = {"cfg": OrderedDict([("path", path), ("sha256", self.cfg_sha)])}
         self.deleted = _make_way(self.ex, self.step, self.overwrite)
         self.old = dict((p, core.signature(p)) for p in self.files())
-
-    def _short(self):
-        return self.cfg_sha[:12] if len(self.cfg_sha) == 64 else self.cfg_sha
 
     def judge(self, returncode):
         """(status, first_error, checks)"""
@@ -711,8 +633,12 @@ class Judge(object):
     def _lpe(self):
         checks, fields = [], [f for f in result_fields(self.ex) if getattr(self.ex, f)]
         if self.ex.target_pwra:
-            want = cfg_sha256(self.ex)
-            checks.append(self._check("cfg", self.cfg_sha == want, self._short(), want[:12]))
+            try:
+                now = _sha256_of(cfg_path(self.ex))
+            except OSError as e:
+                now = "unreadable (%s)" % (e.strerror or e)
+            checks.append(self._check("cfg", now == self.cfg_sha, now[:12] if len(now) == 64 else now,
+                                      "%s, the SHA-256 at the start of the step" % self.cfg_sha[:12]))
         if not fields:
             got = result_field(self.ex) + " not set"
             return checks + [self._check("output", "SKIP", got, "a file with content"),

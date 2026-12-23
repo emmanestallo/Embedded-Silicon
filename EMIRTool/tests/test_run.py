@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 
-from common import WorkDir, alive, wait_for
+from common import CFG, WorkDir, alive, wait_for
 
 from emirtool import __version__
 from emirtool import extract as E
@@ -30,8 +30,6 @@ class RunBase(WorkDir):
 
     def run_steps(self, steps=None, on_event=None):
         """{step: JobResult} of a run as the CLI does it."""
-        if "lpe" in E.selected_steps(self.ex, steps):
-            E.write_cfg(self.ex)
         s = Setup(self.ex)
         jobs = P.build_run(s, steps, self.path("emirtool.json"), overwrite=P.targets(s, steps))
         return dict(zip([j.label for j in jobs], R.JobRunner().run_all(jobs, on_event, chain=True)))
@@ -57,7 +55,7 @@ class Judge(RunBase):
         calls = self.trace()
         self.assertEqual([c["step"] for c in calls], ["cdl", "gds", "lpe"])
         self.assertEqual([c["cwd"] for c in calls], [self.d] * 3)
-        self.assertEqual(calls[2]["cfg"], E.cfg_text(self.ex))
+        self.assertEqual(calls[2]["cfg"].encode(), CFG)
         self.assertEqual(calls[2]["argv"], E.step_command(self.ex, "lpe")[2:])
         self.assertTrue(all(ev.label in res for ev in seen))
         self.assertTrue(any(ev.kind == "output" and "stderr" in ev.text for ev in seen))
@@ -69,7 +67,7 @@ class Judge(RunBase):
         self.assertEqual((d["version"], d["state"], d["result"], d["setup"]),
                          (__version__, "finished", "ok", self.path("emirtool.json")))
         self.assertEqual(d["cfg"]["path"], self.path("emir.cfg"))
-        self.assertEqual(d["cfg"]["sha256"], self.ex.cfg_written_sha256)
+        self.assertEqual(d["cfg"]["sha256"], hashlib.sha256(CFG).hexdigest())
         self.assertEqual([s["step"] for s in d["steps"]], ["cdl", "gds", "lpe"])
         s = d["steps"][0]
         self.assertEqual((s["argv"], s["cwd"], s["returncode"], s["status"], len(s["checks"])),
@@ -107,7 +105,7 @@ class Judge(RunBase):
                 ("empty-gds", "gds", "file"),
                 ("exit-lpe=2", "lpe", "exit"), ("no-output-lpe", "lpe", "output"), ("empty-lpe", "lpe", "output")):
             with self.subTest(scenario):
-                for name in ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds", "mycell.spf", "emir.cfg"):
+                for name in ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds", "mycell.spf"):
                     if os.path.exists(self.path(name)):
                         os.unlink(self.path(name))
                 self.scenario(scenario)
@@ -119,23 +117,41 @@ class Judge(RunBase):
                     self.assertEqual(len(fails), 1, fails)
                 self.assertTrue(res[step].first_error.startswith("%s.%s got " % (step, check)), res[step].first_error)
 
-    def test_config_changed_during_the_run(self):
-        """The LPE is not started with a config that is not the one of the setup."""
+    def test_config_changed_during_the_step(self):
+        """The bytes of the config file at the start and at the end of the LPE step decide."""
         self.scenario("edit-cfg")
         res = self.run_steps()
+        self.assertEqual([res[s].status for s in ("cdl", "gds", "lpe")], ["ok", "ok", "failed"])
+        old, new = (hashlib.sha256(x).hexdigest() for x in (CFG, self.read("emir.cfg")))
+        self.assertEqual(res["lpe"].first_error, "lpe.cfg got %s expected %s, the SHA-256 at the start of the step" % (
+            new[:12], old[:12]))
+        self.assertEqual(self.record()["cfg"], {"path": self.path("emir.cfg"), "sha256": old})
+
+    def test_config_gone_during_the_step(self):
+        self.scenario("remove-cfg")
+        res = self.run_steps()
+        self.assertEqual(res["lpe"].status, "failed")
+        self.assertRegex(res["lpe"].first_error, r"^lpe\.cfg got unreadable \(No such file.*\) expected [0-9a-f]{12}, ")
+
+    def test_config_before_the_step(self):
+        """An edit while the CDL step runs is no fault: the file of the LPE step is recorded. Without the file the step
+        is not started."""
+        self.scenario("edit-cfg=cdl")
+        self.assertEqual(self.run_steps()["lpe"].status, "ok")
+        self.assertEqual(self.record()["cfg"]["sha256"], hashlib.sha256(CFG + b"EDITED: YES\n").hexdigest())
+        self.scenario("remove-cfg=gds")
+        res = self.run_steps()
         self.assertEqual([res[s].status for s in ("cdl", "gds", "lpe")], ["ok", "ok", "not_started"])
-        want = hashlib.sha256(E.cfg_text(self.ex).encode()).hexdigest()[:12]
-        disk = hashlib.sha256(self.read("emir.cfg")).hexdigest()[:12]
-        for text in (self.path("emir.cfg"), "on disk " + disk, "expected " + want):
-            self.assertIn(text, res["lpe"].first_error)
-        self.assertEqual([c["step"] for c in self.trace()], ["cdl", "gds"])
+        self.assertIn("the config file %s cannot be read (No such file" % self.path("emir.cfg"), res["lpe"].first_error)
+        self.assertEqual([c["step"] for c in self.trace()], ["cdl", "gds", "lpe", "cdl", "gds"])
+        self.assertIsNone(self.record()["cfg"]["sha256"])
+        self.assertTrue(os.path.exists(self.path("mycell.spf")))          # not deleted for a step that does not start
 
     def test_signature_sees_a_copy_with_the_old_time(self):
         path = self.write("mycell.spf", b"old")
         os.utime(path, ns=(10 ** 18, 10 ** 18))
         self.ex.spf_file = "{cell}*.spf"                      # with a wildcard: no question, nothing is deleted
         judge = E.Judge(self.ex, "lpe")
-        E.write_cfg(self.ex)
         judge.before()
         self.assertEqual(self.states(_result(judge.judge(0)))["fresh"], "FAIL")
         new = self.write("copy", b"new")
@@ -215,17 +231,16 @@ class Chain(RunBase):
         self.assertEqual([c["step"] for c in self.trace()], ["cdl", "gds", "lpe"])
 
     def test_build_run_refusals(self):
-        with self.assertRaisesRegex(E.ExtractError, "write it first"):
+        os.unlink(self.path("emir.cfg"))
+        with self.assertRaisesRegex(E.ExtractError, "emir.cfg does not exist. EMIRTool does not write this file"):
             P.build_run(Setup(self.ex))
         self.ex.cell = ""
         with self.assertRaisesRegex(E.ExtractError, "cell is empty"):
             P.build_run(Setup(self.ex), ["cdl"])
 
     def test_run_uses_a_copy_of_the_setup(self):
-        E.write_cfg(self.ex)
         jobs = P.build_run(Setup(self.ex))
-        self.ex.cell = "changed"
-        self.ex.cfg[0][1] = "1"
+        self.ex.cell = self.ex.cfg_file = "changed"
         res = R.JobRunner().run_all(jobs, chain=True)
         self.assertEqual([r.status for r in res], ["ok"] * 3)
 
@@ -241,7 +256,6 @@ class Processes(RunBase):
     def test_executable_gone_after_the_validation(self):
         os.chmod(self.write("my xcalibre", b"#!/bin/sh\n"), 0o755)
         self.ex.xcalibre = "'./my xcalibre'"
-        E.write_cfg(self.ex)
         jobs = P.build_run(Setup(self.ex))
         os.unlink(self.path("my xcalibre"))
         res = dict(zip(("cdl", "gds", "lpe"), R.JobRunner().run_all(jobs, chain=True)))
@@ -309,7 +323,6 @@ class Processes(RunBase):
 
     def start(self, scenario, term_timeout):
         self.scenario(scenario)
-        E.write_cfg(self.ex)
         jobs = P.build_run(Setup(self.ex))
         r = R.JobRunner(term_timeout=term_timeout)
         r.submit_chain(jobs)

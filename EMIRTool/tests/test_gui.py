@@ -3,7 +3,7 @@
 Run:  cd EMIRTool && QT_QPA_PLATFORM=offscreen python3 -m unittest tests/test_gui.py
 Asserts on the Setup object, widget state and files, not on pixels. Qt messages, exceptions raised in slots and
 everything written to sys.stderr during a test are collected; a test fails when any appeared. Without a Qt binding
-every test is skipped. test_forms_fit_the_default_size and test_room_for_names_commands_and_keys depend on the fonts.
+every test is skipped. test_forms_fit_the_default_size and test_room_for_names_and_commands depend on the fonts.
 """
 import atexit
 import io
@@ -19,7 +19,7 @@ from contextlib import redirect_stderr
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import FAKE_CMD, GOLDEN, ROOT, FlowDir, alive, wait_for  # noqa: E402
+from common import CFG, FAKE_CMD, ROOT, FlowDir, alive, wait_for  # noqa: E402
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 _CFG = tempfile.TemporaryDirectory(prefix="emir gui cfg ")
@@ -45,7 +45,6 @@ from emirtool.setup import Setup  # noqa: E402
 IGNORED_QT = ("This plugin does not support propagateSizeHints()", "This plugin does not support raise()",
               "This plugin does not support grabbing the keyboard")
 APP = None
-FLOW_CFG = [[k, "YES" if k == X.PWRA_KEY else v] for k, v in X.cfg_defaults()]          # the table of ready()
 
 
 def setUpModule():
@@ -195,29 +194,17 @@ class GuiBase(FlowDir):
         spin(lambda: not self.win._dirty)
         return json.loads(self.read("emirtool.json"))["extraction"]
 
-    def cfg_text(self):
-        """The text the button Text… shows."""
-        self.win.prep.cfg.buttons["Text…"].click()
-        self.assertEqual(self.shown[-1][0], "Config file")
-        return self.shown[-1][1]
-
-    def pwra_row(self, value):
-        """Set TARGET_PWRA with a key on its cell in the config table."""
-        w = self.win
-        w.tabs.setCurrentIndex(0)
-        w.prep.select("lpe")
-        t, row = w.prep.cfg.table, [p[0] for p in w.setup.extraction.cfg].index(X.PWRA_KEY)
-        if t.item(row, 1).text() != value:
-            t.setCurrentCell(row, 1)
-            t.setFocus()
-            QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Space)
+    def switch(self, on):
+        """Set the check box of the config file with a click."""
+        self.win.tabs.setCurrentIndex(0)
+        self.win.prep.select("lpe")
+        APP.processEvents()
+        box = self.field("target_pwra")
+        if box.isChecked() != on:
+            QtTest.QTest.mouseClick(box, QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier,
+                                    QtCore.QPoint(8, box.height() // 2))
             self.settle()
-        self.assertEqual(t.item(row, 1).text(), value)
-
-    def pairs(self):
-        """The cfg table as shown."""
-        t = self.win.prep.cfg.table
-        return [[t.item(r, 0).text(), t.item(r, 1).text()] for r in range(t.rowCount())]
+        self.assertEqual((box.isChecked(), self.win.setup.extraction.target_pwra), (on, on))
 
 
 class Form(GuiBase):
@@ -234,9 +221,7 @@ class Form(GuiBase):
                           == QtCore.Qt.CheckState.Checked], list(X.STEPS))
         for step in X.STEPS:
             self.assertEqual(self.preview(step).text(), E.command_line(E.step_command(ex, step)))
-        with open(GOLDEN) as fh:
-            self.assertEqual(self.cfg_text(), fh.read().replace("TARGET_PWRA: YES", "TARGET_PWRA: NO"))
-        self.assertEqual(self.pairs(), X.cfg_defaults())
+        self.assertFalse(self.field("target_pwra").isChecked())
         self.assertEqual(self.field("workdir").text(), self.d)
         time.sleep(0.6)
         APP.processEvents()
@@ -261,7 +246,7 @@ class Form(GuiBase):
     def test_every_field_has_a_widget_and_writes_its_setting(self):
         w = self.ready()
         d = json.loads(w.setup.dumps(self.d))
-        hidden = {"extraction.steps", "extraction.extra_args", "extraction.cfg", "extraction.cfg_written_sha256"}
+        hidden = {"extraction.steps", "extraction.extra_args"}
         want = set()
         for section in ("extraction", "subckt", "sig", "vec", "run"):
             for name in d[section]:
@@ -273,7 +258,7 @@ class Form(GuiBase):
         w.jump("run.temp")
         self.field("run.use_vec").click()
         self.assertTrue(w.setup.run.use_vec)
-        self.settle()
+        self.switch(False)
         kinds = {}
         for key, widgets in sorted(w.binder.widgets.items()):
             kind = type(widgets[0]).__name__
@@ -285,7 +270,7 @@ class Form(GuiBase):
                     self.assertTrue(os.path.isabs(got), key)
                     got = os.path.basename(got)
                 self.assertEqual(got, "x_" + key.replace(":", "").replace(".", "_"), key)
-        self.assertEqual(kinds, {"FieldEdit": len(want) - 14, "PickEdit": 3, "TextBox": 6, "CheckField": 1,
+        self.assertEqual(kinds, {"FieldEdit": len(want) - 15, "PickEdit": 3, "TextBox": 6, "CheckField": 2,
                                  "ChoiceField": 1,
                                  "RadioField": 1, "RowsField": 2})      # the last four: below and in RunTab
         w.jump("run.temp")
@@ -399,7 +384,7 @@ class Form(GuiBase):
             pages = [(s, w.prep.pages[s]) for s in P.STEPS] + [("run", w.run_tab.page)]
             for step, page in pages + [("lpe", w.prep.pages["lpe"])]:         # the extraction in both states
                 if step == "lpe":
-                    self.pwra_row("NO" if w.setup.extraction.target_pwra else "YES")
+                    self.switch(not w.setup.extraction.target_pwra)
                 w.tabs.setCurrentIndex(step == "run")
                 if step != "run":
                     w.prep.select(step)
@@ -419,10 +404,9 @@ class Form(GuiBase):
         self.assertEqual((w.width(), w.height()), (760, 480))             # the window can be that small
         self.assertTrue(w.panel.run_btn.isVisible() and w.panel.log.height() >= 50)
 
-    def test_room_for_names_commands_and_keys(self):
+    def test_room_for_names_and_commands(self):
         """At 1200 x 820, measured with the fonts in use."""
         w = self.ready(xcalibre="xcalibre")
-        table = w.prep.cfg.table
 
         def shown(field):
             """Characters a line edit shows: its contents without 2 px at each side."""
@@ -440,22 +424,10 @@ class Form(GuiBase):
             edit = self.preview(step).edit
             APP.processEvents()
             self.assertEqual(edit.verticalScrollBar().maximum(), 0, step)            # nothing hidden
-        fm = table.fontMetrics()
-        self.assertGreaterEqual(table.columnWidth(0), max(fm.boundingRect(k.name).width() for k in X.CFG_KEYS) + 6)
-        self.assertGreaterEqual(table.columnWidth(1), fm.boundingRect("RES NODE").width() + 6)
+        w.prep.select("lpe")
+        self.assertGreaterEqual(shown("cfg_file"), 40)                    # beside its check box
         t = w.panel.tables["prep"]
         self.assertGreaterEqual(t.viewport().height(), len(P.STEPS) * t.rowHeight(0))   # all steps without scrolling
-
-    def test_config_text_button(self):
-        os.mkdir(self.path("sub"))
-        w = self.ready(cfg_file="sub/{cell}.cfg")
-        self.assertEqual(self.cfg_text(), E.cfg_text(w.setup.extraction))
-        self.assertIn(self.path("sub/mycell.cfg"), self.notes[-1])
-        w.show_commands()
-        self.assertTrue(self.shown[-1][1].endswith(E.cfg_text(w.setup.extraction)))
-        self.type("cfg_file", "")                                         # still shown, with the reason
-        self.assertEqual(self.cfg_text(), E.cfg_text(w.setup.extraction))
-        self.assertIn("cfg_file is empty", self.notes[-1])
 
     def test_edits_reach_the_setup_and_the_file(self):
         w = self.ready()
@@ -638,13 +610,14 @@ class Form(GuiBase):
     def test_existing_setup_and_overrides(self):
         self.ex.corner = "slow"
         self.ex.steps["cdl"] = False
-        self.ex.cfg = [["NUM_CORES", "4"], ["SHORT_PINS", "YES"]]
+        self.ex.cfg_file = "sub/{cell}.cfg"
         Setup(self.ex).save(self.setup_path)
         before = self.read("emirtool.json")
         w = self.open(cell="from_cli")
         self.assertEqual((self.field("corner").text(), self.field("cell").text()), ("slow", "from_cli"))
         self.assertEqual(w.prep.table.item(0, 0).checkState(), QtCore.Qt.CheckState.Unchecked)
-        self.assertEqual(self.pairs(), [["NUM_CORES", "4"], ["SHORT_PINS", "YES"]])
+        self.assertEqual((self.field("cfg_file").text(), self.field("target_pwra").isChecked()),
+                         ("sub/{cell}.cfg", True))
         self.assertEqual(w.path_label.full_text(), self.setup_path)
         time.sleep(0.6)
         APP.processEvents()
@@ -662,7 +635,7 @@ class Form(GuiBase):
         w = self.open()
         self.type("temp", "25")
         w.refresh()
-        self.assertEqual([x for x in w.panel.log.lines() if "removed" in x], [
+        self.assertEqual([x for x in w.panel.log.lines() if "the step config was removed" in x], [
             "note: setup %s: the step config was removed in version 0.4.0: the verification folder is expected to exist"
             % self.setup_path])
         self.saved()
@@ -707,9 +680,9 @@ class Form(GuiBase):
             self.check_step(step, False)
         self.assertEqual([p.field for p in w.problems], ["steps"])
         self.assertTrue(w.prep.table.property("error"))
-        for field in ("steps", "cfg", "cfg:3", "cell", "extra_args:lpe", "run.supplies:0", "run.windows", "unknown"):
+        for field in ("steps", "cfg_file", "target_pwra", "cell", "extra_args:lpe", "run.supplies:0", "run.windows",
+                      "unknown"):
             w.jump(field)                                                 # every kind of Issue.field is accepted
-        self.assertEqual(w.prep.cfg.table.currentRow(), 3)
         self.field("xcalibre")
         w.prep.select("sig")
         w.jump("xcalibre")
@@ -760,10 +733,10 @@ class Form(GuiBase):
         title, text = self.shown[0]
         ex = w.setup.extraction
         for s in ("cdl", "lpe"):
-            self.assertIn("# %s, started in %s\n%s\n" % (P.TITLES[s], self.d, E.command_line(E.step_command(ex, s))),
+            self.assertIn("# %s, started in %s\n%s" % (P.TITLES[s], self.d, E.command_line(E.step_command(ex, s))),
                           text)
         self.assertNotIn("-gds", text)
-        self.assertTrue(text.endswith(E.cfg_text(ex)))
+        self.assertNotIn(CFG.decode(), text)                              # not a file the tool writes
 
     def test_refresh_follows_the_edits_and_the_files(self):
         w = self.ready()
@@ -810,214 +783,118 @@ class Form(GuiBase):
         self.assertLess(refresh, 0.5)
 
 
-class CfgTable(GuiBase):
-    def press(self, name):
-        self.win.prep.cfg.buttons[name].click()
-        self.settle()
-
-    def commit(self):
-        self.win._commit()
-        self.settle()
-
-    def state(self):
-        return self.win.prep.cfg.state.text()
-
-    def edit_cell(self, row, col, text):
-        """Type into a cell and leave its editor open."""
-        self.win.prep.select("lpe")
-        t = self.win.prep.cfg.table
-        t.setCurrentCell(row, col)
-        t.editItem(t.item(row, col))
-        editor, = t.editors()
-        editor.selectAll()
-        QtTest.QTest.keyClicks(editor, text)
-
-    def test_yes_no_switch(self):
-        w = self.ready()
-        w.prep.select("lpe")
-        t, cfg = w.prep.cfg.table, w.setup.extraction.cfg
-        t.setCurrentCell(1, 1)
-        t.setFocus()
-        QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Space)
-        self.assertEqual((cfg[1], t.item(1, 1).text()), (["TARGET_PWRA", "NO"], "NO"))
-        self.assertIn("TARGET_PWRA: NO\n", self.cfg_text())
-        rect = t.visualItemRect(t.item(1, 1))                             # one click on the box
-        QtTest.QTest.mouseClick(t.viewport(), QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier,
-                                QtCore.QPoint(rect.left() + 9, rect.center().y()))
-        self.assertEqual(cfg[1], ["TARGET_PWRA", "YES"])
-        self.assertEqual(self.saved()["cfg"], FLOW_CFG)
+class ConfigFile(GuiBase):
+    """The field Config file, its check box and its hint line. The file is the engineer's."""
+    ABSENT = "does not exist: EMIRTool does not write it"
+    UNUSED = "not used: the box is off"
 
     def on_screen(self):
-        """(result fields shown, the line on the use of the file, the preview passes it)"""
-        passed = X.CFG_SWITCH in self.preview("lpe").text().split()
-        return [k for k in E.RESULTS if self.field(k).isVisible()], self.win.prep.cfg.use.text(), passed
+        """(result fields shown, the hint, the end of the command)"""
+        line = self.win.prep.forms["lpe"].states["cfg_file"]
+        tail = self.preview("lpe").text().split(" -inc lvs_vconn")[1]
+        self.assertTrue(line.isVisible())
+        return [k for k in E.RESULTS if self.field(k).isVisible()], (line.path.full_text(), line.state.text()), tail
 
-    def test_switch_is_the_row(self):
-        """The row of the table is the only control; the form shows the field that applies and whether the file is
-        passed."""
-        off = (["spf_plain_file"], "not passed: TARGET_PWRA is NO", False)
-        on = (["spf_file"], "passed in the run: -cfg emir.cfg", True)
+    def test_box_command_and_hint(self):
         w = self.ready(target_pwra=False)
+        path = self.path("emir.cfg")
+        off, on = (["spf_plain_file"], (path, self.UNUSED), ""), (["spf_file"], (path, "exists"), " -cfg emir.cfg")
         self.assertEqual(self.on_screen(), off)
-        self.assertEqual(self.state(), "not there yet")
-        form = w.prep.pages["lpe"].findChildren(QtWidgets.QAbstractButton)
-        self.assertEqual([b.text() for b in form if b.isCheckable()], [])
-        self.pwra_row("YES")
+        self.switch(True)
         self.assertEqual(self.on_screen(), on)
-        self.assertEqual(self.saved()["cfg"], FLOW_CFG)
-        self.pwra_row("NO")
-        self.assertEqual(self.on_screen(), off)
+        self.assertTrue(self.saved()["target_pwra"])
+        self.switch(False)
+        self.assertEqual((self.on_screen(), self.field("cfg_file").text(), self.field("cfg_file").isEnabled()),
+                         (off, "emir.cfg", True))
+        self.assertEqual((self.saved()["target_pwra"], self.saved()["cfg_file"]), (False, "emir.cfg"))
         self.type("spf_plain_file", "x/{cell}.spf")
         self.assertEqual((w.setup.extraction.spf_plain_file, w.setup.extraction.spf_file),
                          ("x/{cell}.spf", "./{cell}.pwr.spf"))
         self.type("extra_args:lpe", "-cfg my.cfg")
-        self.assertEqual(self.on_screen(), (off[0], "not written: -cfg is in Extra arguments", True))
-        self.pwra_row("YES")
+        self.assertEqual(self.on_screen(), off[:2] + (" -cfg my.cfg",))
+        self.switch(True)
         self.assertEqual([p.field for p in w.problems], ["extra_args:lpe"])
 
-    def test_row_missing_or_misspelled(self):
-        w = self.ready(target_pwra=False)
-        row = [p[0] for p in w.setup.extraction.cfg].index(X.PWRA_KEY)
-        w.prep.select("lpe")
-        w.prep.cfg.select(row)
-        self.press("Remove")
-        self.assertEqual(self.on_screen()[1], "not passed: there is no row TARGET_PWRA: YES")
-        self.assertEqual(w.problems, [])
-        self.press("Add")
-        editor, = w.prep.cfg.table.editors()
-        QtTest.QTest.keyClicks(editor, "TARGET_PWRA")
-        self.commit()
-        at = w.prep.cfg.table.currentRow()
-        self.edit_cell(at, 1, "yes")                                      # free text as long as it is not YES or NO
-        self.commit()
-        self.assertEqual([p.text for p in w.problems], ["cfg: TARGET_PWRA wants YES or NO, got 'yes'"])
-        self.assertEqual(self.on_screen()[1], "not passed: TARGET_PWRA is not YES")
-        self.edit_cell(at, 1, "YES")
-        self.commit()
-        self.assertEqual((w.problems, self.on_screen()[0]), ([], ["spf_file"]))
+    def test_one_control_and_no_table(self):
+        w = self.ready()
+        page = w.prep.pages["lpe"]
+        self.assertEqual(len(w.binder.widgets["target_pwra"]), 1)
+        self.assertEqual([b.text() for b in page.findChildren(QtWidgets.QAbstractButton) if b.isCheckable()],
+                         ["Give the config file (power SPF file)"])
+        self.assertEqual(page.findChildren(QtWidgets.QTableWidget), [])
+        self.assertEqual([b.text() for b in w.findChildren(QtWidgets.QAbstractButton) if b.text() in (
+            "Text\u2026", "Write file", "Load file\u2026", "Defaults")], [])
 
-    def test_way_from_the_missing_power_spf_to_the_row(self):
-        """The problem of the instance file names the row, and a double click on it goes there."""
+    def test_hint_follows_the_disk_and_the_field(self):
+        w = self.ready()
+        self.assertEqual(self.on_screen()[1], (self.path("emir.cfg"), "exists"))
+        os.unlink(self.path("emir.cfg"))
+        w.refresh()
+        self.assertEqual(self.on_screen()[1], (self.path("emir.cfg"), self.ABSENT))
+        self.assertEqual([p.field for p in w.problems], ["cfg_file"])
+        self.assertTrue(self.field("cfg_file").property("error"))
+        self.type("cfg_file", "sub/{cell}.cfg")
+        self.assertEqual(self.on_screen()[1:], ((self.path("sub", "mycell.cfg"), self.ABSENT), " -cfg sub/mycell.cfg"))
+        self.write("sub/mycell.cfg", CFG)
+        w.refresh()
+        self.assertEqual((self.on_screen()[1], w.problems), ((self.path("sub", "mycell.cfg"), "exists"), []))
+        self.type("cfg_file", "sub")
+        self.assertEqual(self.on_screen()[1], (self.path("sub"), "is a folder"))
+        for text, why in (("", "cfg_file is empty"), ("{x}", "unknown placeholder '{x}'")):
+            self.type("cfg_file", text)
+            self.assertIn(why, "".join(p.text for p in w.problems))
+            self.assertIn(why, w.prep.forms["lpe"].states["cfg_file"].path.full_text())
+
+    def test_hint_with_a_verification_folder(self):
+        """The file is seen from the work area, a second one in the verification folder is a warning."""
+        os.mkdir(self.path("verification"))
+        w = self.ready(verif_dir="verification")
+        self.assertEqual(self.on_screen()[1], (self.path("emir.cfg"), "exists"))
+        self.assertFalse([i for i in w.warnings if i.field == "cfg_file"])
+        self.write("verification/emir.cfg", b"X_OLD: 1\n")
+        w.refresh()
+        self.assertEqual((w.problems, self.badge()), ([], "No problems, 4 warnings"))
+        text, = [i.text for i in w.warnings if i.field == "cfg_file"]
+        self.assertIn(self.path("verification", "emir.cfg"), text)
+        self.assertTrue(w.panel.run_btn.isEnabled())
+
+    def test_run_without_the_file_is_refused(self):
+        os.unlink(self.path("emir.cfg"))
+        w = self.ready()
+        self.assertFalse(w.panel.run_btn.isEnabled())
+        QtTest.QTest.keyClick(w, QtCore.Qt.Key.Key_R, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(self.status().startswith("Not started: cfg_file: the config file %s does not exist. EMIRTool "
+                                                 "does not write this file" % self.path("emir.cfg")), self.status())
+        self.assertEqual((w.running, self.trace(), self.asked), ("", [], []))
+        self.assertFalse(os.path.exists(self.path("emir.cfg")))
+        self.switch(False)
+        self.assertTrue(w.panel.run_btn.isEnabled())
+
+    def test_way_from_the_missing_power_spf_to_the_box(self):
+        """The problem of the instance file names the check box, and a double click on it goes there."""
         w = self.ready(target_pwra=False)
         self.extracted()
         os.unlink(self.path("mycell.pwr.spf"))
         for step in P.STEPS:
             self.check_step(step, step == "subckt")
         text, = [p.text for p in w.problems if p.field == "spf_file"]
-        self.assertIn("set TARGET_PWRA to YES in the config table", text)
+        self.assertIn('check "Give the config file (power SPF file)" in the step Parasitic extraction', text)
         w.jump("spf_file")
-        t = w.prep.cfg.table
-        self.assertEqual((w.prep.step(), t.item(t.currentRow(), 0).text()), ("lpe", "TARGET_PWRA"))
+        self.assertEqual((w.prep.step(), w.focusWidget()), ("lpe", self.field("target_pwra")))
 
-    def test_values_keys_and_errors(self):
-        w = self.ready()
-        t, cfg = w.prep.cfg.table, w.setup.extraction.cfg
-        self.edit_cell(0, 1, "0")
-        self.commit()
-        self.assertEqual((cfg[0][1], [p.field for p in w.problems]), ("0", ["cfg:0"]))
-        self.assertTrue(t.property("error"))
-        self.assertIn("Problem: cfg: NUM_CORES wants a whole number", t.item(0, 1).toolTip())
-        self.edit_cell(0, 1, "8")
-        self.commit()
-        self.assertEqual((w.problems, t.property("error")), ([], False))
-        self.assertNotIn("Problem", t.item(0, 0).toolTip())
-        self.edit_cell(3, 0, "EM_EXTRACTION")                             # a duplicate; now a YES/NO key with text
-        self.commit()
-        self.assertEqual([p.field for p in w.problems], ["cfg:3", "cfg"])
-        self.assertTrue(t.item(3, 1).flags() & QtCore.Qt.ItemFlag.ItemIsEditable)
-        self.edit_cell(3, 1, "NO")
-        self.commit()
-        self.assertTrue(t.item(3, 1).flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-
-    def test_open_editor_survives_a_refresh(self):
-        w = self.ready()
-        self.edit_cell(0, 1, "12")
-        w.refresh()
-        self.commit()
-        self.assertEqual(w.setup.extraction.cfg[0], ["NUM_CORES", "12"])
-
-    def test_add_remove_reorder_defaults(self):
-        w = self.ready()
-        t = w.prep.cfg.table
-        t.setCurrentCell(0, 0)
-        w.prep.select("lpe")
-        w.prep.cfg.buttons["Add"].click()
-        editor, = t.editors()
-        QtTest.QTest.keyClicks(editor, "X_NEW")
-        self.commit()
-        self.edit_cell(1, 1, "abc")
-        self.commit()
-        want = [list(pair) for pair in FLOW_CFG]
-        want.insert(1, ["X_NEW", "abc"])
-        self.assertEqual((w.setup.extraction.cfg, self.pairs()), (want, want))
-        self.assertIn("X_NEW is not in the registry", "".join(map(str, w.warnings)))
-        self.press("Up")
-        want.insert(0, want.pop(1))
-        self.assertEqual((self.pairs(), t.currentRow()), (want, 0))
-        self.press("Up")                                                  # already first
-        self.press("Down")
-        self.press("Down")
-        want.insert(2, want.pop(0))
-        self.assertEqual((w.setup.extraction.cfg, t.currentRow()), (want, 2))
-        self.press("Remove")
-        del want[2]
-        self.assertEqual((self.pairs(), want), (want, FLOW_CFG))
-        t.setCurrentCell(0, 0)
-        self.press("Remove")
-        self.answers = ["no", "yes"]
-        self.press("Defaults")
-        self.assertEqual(len(self.pairs()), 15)
-        self.press("Defaults")
-        self.assertEqual(self.pairs(), X.cfg_defaults())
-
-    def test_load_file(self):
-        w = self.ready()
-        self.file = self.write("bad.cfg", b"NUM_CORES: 4\nno colon here\n\nSHORT_PINS:\n")
-        self.press("Load file\u2026")
-        self.assertEqual(self.pairs(), FLOW_CFG)
-        self.assertIn("line 2 is not KEY: VALUE", self.shown[0][1])
-        self.assertIn("line 4", self.shown[0][1])
-        self.file = self.write("empty.cfg", b"\n")
-        self.press("Load file\u2026")
-        self.assertEqual(self.pairs(), FLOW_CFG)
-        self.file = self.write("good.cfg", b"NUM_CORES: 4\r\nX_NEW: a b\r\n")
-        self.press("Load file\u2026")
-        self.assertEqual(w.setup.extraction.cfg, [["NUM_CORES", "4"], ["X_NEW", "a b"]])
-        self.file = self.path("none.cfg")
-        self.press("Load file\u2026")
-        self.assertIn("cannot read", w.statusBar().currentMessage())
-        self.file = ""                                                    # dialog cancelled
-        self.press("Load file\u2026")
-        self.assertEqual(len(self.pairs()), 2)
-
-    def test_write_file_and_state_line(self):
-        from emirtool.gui.cfg_panel import CFG_STATE_TEXT as TEXT
-        w = self.ready()
-        w.prep.select("lpe")
-        self.assertEqual((self.state(), w.prep.cfg.path.full_text()), (TEXT["absent"], self.path("emir.cfg")))
-        self.press("Write file")
-        self.assertEqual(self.state(), TEXT["same"])
-        with open(GOLDEN, "rb") as fh:
-            self.assertEqual(self.read("emir.cfg"), fh.read())
-        self.assertEqual(self.saved()["cfg_written_sha256"], w.setup.extraction.cfg_written_sha256)
-        self.edit_cell(0, 1, "8")
-        self.press("Write file")                                          # takes the open cell; own file: no question
-        self.assertTrue(self.read("emir.cfg").startswith(b"NUM_CORES: 8\n"))
-        self.edit_cell(0, 1, "9")
-        self.commit()
-        self.assertEqual(self.state(), TEXT["owned"])
-        self.write("emir.cfg", b"NUM_CORES: 2\n")
-        w.refresh()
-        self.assertEqual(self.state(), TEXT["foreign"])
-        self.answers = ["cancel", "overwrite"]
-        self.press("Write file")
-        self.assertEqual(self.read("emir.cfg"), b"NUM_CORES: 2\n")
-        self.press("Write file")
-        self.assertEqual((self.state(), len(self.asked)), (TEXT["same"], 2))
-        self.edit_cell(0, 1, "x")
-        self.press("Write file")
-        self.assertIn("config file not written", w.statusBar().currentMessage())
-        self.assertTrue(self.read("emir.cfg").startswith(b"NUM_CORES: 9\n"))
+    def test_setup_of_an_older_version(self):
+        """The note is in the log, the first edit saves version 5 and keeps the old file beside it."""
+        old = json.dumps({"version": 4, "extraction": {
+            "workdir": ".", "verif_dir": ".", "cfg_file": "emir.cfg", "cfg": [["TARGET_PWRA", "YES"], ["X_KEY", "1"]],
+            "cfg_written_sha256": "0" * 64}}).encode()
+        self.write("emirtool.json", old)
+        w = self.open()
+        self.assertTrue(self.field("target_pwra").isChecked())
+        self.assertEqual(len([x for x in w.panel.log.lines() if "the config table was removed" in x]), 1)
+        self.assertFalse(os.path.exists(self.path("emirtool.json.before-0.14.0")))
+        self.type("temp", "25")
+        self.assertTrue(self.saved()["target_pwra"])
+        self.assertEqual(self.read("emirtool.json.before-0.14.0"), old)
 
 
 class Runs(GuiBase):
@@ -1109,7 +986,6 @@ class Runs(GuiBase):
             self.assertRegex(text, r"\n%s: %s\n3 bytes, modified 2001-09-0" % (step, name))
         self.assertEqual((w.running, self.trace(), [self.read(n) for n in files]), ("", [], [b"old"] * 3))
         self.assertEqual(self.status(), "Cancelled: nothing was deleted or started")
-        self.assertFalse(os.path.exists(self.path("emir.cfg")))
         self.run_to_end()
         self.assertTrue(w.statusBar().currentMessage().startswith("PREP PASS: 3 of 3"))
         self.assertNotIn(b"old", [self.read(n) for n in files])
@@ -1117,17 +993,19 @@ class Runs(GuiBase):
         for step, name in zip(("cdl", "gds", "lpe"), files):
             self.assertEqual(log.count("[%s] [EMIRTool] deleted before the start: %s (3 bytes" % (
                 step, self.path(name))), 1)
+        self.assertEqual(self.read("emir.cfg"), CFG)
 
-    def test_existing_result_and_foreign_config(self):
+    def test_existing_result_and_foreign_file(self):
         """Two questions, each with its own list; Cancel in the second starts nothing and writes nothing."""
-        w = self.ready()
-        self.write("emir.cfg", b"mine\n")
+        w = self.flow("cdl", "gds", "lpe", "subckt")
+        self.write("I0.subckt", b"mine\n")
         self.write("CDLOUT/mycell.cdl", b"old")
         self.answers = ["run", "cancel"]
         w.run()
         self.assertEqual([t for t, _ in self.asked], ["Confirm before the run", "Files to delete before the run"])
         self.assertNotIn("mycell.cdl", self.asked[0][1])
-        self.assertEqual((self.read("emir.cfg"), self.read("CDLOUT/mycell.cdl"), self.trace()), (b"mine\n", b"old", []))
+        self.assertEqual((self.read("I0.subckt"), self.read("CDLOUT/mycell.cdl"), self.trace()),
+                         (b"mine\n", b"old", []))
 
     def test_folder_in_the_place_of_a_result(self):
         w = self.ready()
@@ -1137,50 +1015,41 @@ class Runs(GuiBase):
         self.assertEqual((self.asked, self.trace(), w.running), ([], [], ""))
 
     def test_plain_extraction(self):
-        """The default: a hand-made emir.cfg is neither asked about nor touched."""
+        """The default: the hand-made emir.cfg is neither used nor touched."""
         os.environ["FAKE_XCALIBRE_LPE_OUT"] = "mycell.spf"
-        self.write("emir.cfg", b"mine\n")
         w = self.ready(target_pwra=False, spf_plain_file="{cell}.spf")
         self.run_to_end()
         self.assertEqual([r[1:] for r in self.rows()], [("ok", "4 of 4 checks passed")] * 2
                          + [("ok", "3 of 3 checks passed")])
-        self.assertEqual((self.asked, self.read("emir.cfg")), ([], b"mine\n"))
+        self.assertEqual((self.asked, self.read("emir.cfg")), ([], CFG))
         self.assertNotIn(X.CFG_SWITCH, self.trace()[2]["argv"])
-        self.assertFalse([x for x in w.panel.log.lines() if x.startswith("config file:")])
 
-    def test_foreign_config(self):
+    def test_config_file_is_left_alone(self):
+        """Box on: passed to the extraction, nothing asked, the same file afterwards."""
+        os.utime(self.path("emir.cfg"), (10 ** 9, 10 ** 9))
+        before = os.stat(self.path("emir.cfg"))
         w = self.ready()
-        mine = b"NUM_CORES: 2\nX_MINE: 1\n"
-        self.write("emir.cfg", mine)
-        self.answers = ["cancel", "run"]
-        w.panel.run_btn.click()
-        self.assertEqual((w.running, self.trace(), self.read("emir.cfg")), ("", [], mine))
-        self.assertIn(self.path("emir.cfg"), self.asked[0][1])
-        self.assertEqual(self.status(), "Cancelled: nothing was started")
         self.run_to_end()
+        after = os.stat(self.path("emir.cfg"))
+        self.assertEqual((after.st_mtime_ns, after.st_ino, self.read("emir.cfg")),
+                         (before.st_mtime_ns, before.st_ino, CFG))
+        self.assertEqual((self.asked, self.trace()[2]["argv"][-2:]), ([], ["-cfg", "emir.cfg"]))
         self.assertEqual([r[1] for r in self.rows()], ["ok"] * 3)
-        self.assertEqual((self.answers, self.trace()[2]["cfg"]), ([], E.cfg_text(w.setup.extraction)))
-
-    def test_a_loaded_config_file_is_not_asked_for(self):
-        """After Load file the file is the text of the table: the run does not ask."""
-        w = self.ready()
-        self.file = self.write("emir.cfg", b"NUM_CORES: 2\nTARGET_PWRA: YES\n")
-        w.prep.cfg.buttons["Load file\u2026"].click()
-        self.run_to_end()
-        self.assertEqual((self.asked, self.trace()[2]["cfg"]), ([], "NUM_CORES: 2\nTARGET_PWRA: YES\n"))
+        self.assertEqual(w.problems, [])
 
     def test_all_foreign_files_are_one_question(self):
         self.extracted()
-        for name in ("emir.cfg", "I0.subckt", "mycell.sig"):
+        for name in ("I0.subckt", "mycell.sig"):
             self.write(name, b"mine\n")
         self.flow("cdl", "gds", "lpe", "subckt", "sig")
         for name in ("CDLOUT/mycell.cdl", "mycell.pwr.spf"):              # a question of its own, see test_overwrite.py
             os.unlink(self.path(name))
         self.answers = ["cancel", "run"]
         self.win.run()
-        for name in ("emir.cfg", "I0.subckt", "mycell.sig"):
+        for name in ("I0.subckt", "mycell.sig"):
             self.assertIn(self.path(name), self.asked[0][1])
             self.assertEqual(self.read(name), b"mine\n")
+        self.assertNotIn("emir.cfg", self.asked[0][1])
         self.assertEqual(self.trace(), [])
         self.run_to_end()
         self.assertEqual((len(self.asked), [r[1] for r in self.rows()]), (2, ["ok"] * 5))

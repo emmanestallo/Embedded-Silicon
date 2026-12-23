@@ -26,6 +26,7 @@ __all__ = ["OWN", "texts", "align", "Binder", "Form"]
 _COMMAND = "Command name, full path or wrapper with arguments. No shell is used: an alias is not visible to the tool."
 _EXTRA = "Further arguments, added at the end of the command (quotes as in a shell)."
 _NAMES = "{cell} and {lib} are replaced; relative to the verification folder."
+_CFG_NAMES = "{cell} and {lib} are replaced; relative to the work area, though the command gets the text as typed."
 _EMIR_NAMES = "{cell} and {lib} are replaced; relative to the EMIR folder."
 _RUN_NAMES = "{cell}, {lib} and {mode} are replaced; relative to the EMIR folder."
 _WINDOWS = "`%s`" % XA.RATCL_WINDOWS.name
@@ -38,6 +39,10 @@ OWN = {
                       P.TITLES[s] for s in X.STEPS), ""),
     "lib_dir": ("Libraries folder", "Folder of the design libraries; relative to the work area. The lists of Library "
                 "and Cell come from the names of the folders in it; no file is read. Empty: no lists.", ""),
+    "target_pwra": (X.PWRA_LABEL, "On: the extraction gets the config file (%s) and is expected to write the power SPF "
+                    "file; the config file must be at the top of the work area and hold %s: YES. Off: it runs without "
+                    "that file and writes the SPF file. EMIRTool neither writes the config file nor checks what it "
+                    "holds." % (X.CFG_SWITCH, X.PWRA_KEY), ""),
     "xcalibre": ("xcalibre command", _COMMAND + " One setting for the three steps that use it.", ""),
     "subckt.instance": ("Instance name", "Name of the cell instance at the top level; starts with X.", ""),
     "subckt.subckt_file": ("Instance file", "File this step writes; the deck includes it. " + _EMIR_NAMES, ""),
@@ -84,15 +89,16 @@ OWN = {
     "run.probes": ("Probes", "Probe lines, copied as they are; the current of each analysed supply is added.", ""),
     "run.extra_lines": ("Additional lines", "Last lines of the deck, copied as they are.", ""),
 }
-OWN.update((field, (label, "Path or pattern (* and ?) of the %s this step writes %s the config file (%s in the config "
-                    "table). %s {date} is any run date, eight digits; {corner}, {temp} (-40 is m40) and {mode} are the "
-                    "values of this form. Of several matches the one modified last is used. Empty: the step ends "
-                    "'unverified'." % (label.replace("Power", "power"), use, X.PWRA_KEY, _NAMES),
+OWN.update((field, (label, "Path or pattern (* and ?) of the %s this step writes %s the config file. %s {date} is any "
+                    "run date, eight digits; {corner}, {temp} (-40 is m40) and {mode} are the values of this form. Of "
+                    "several matches the one modified last is used. Empty: the step ends 'unverified'."
+                    % (label.replace("Power", "power"), use, _NAMES),
                     "path or pattern of the file this step writes"))
            for (field, label), use in zip(E.RESULTS.items(), ("with", "without")))
 OWN.update(("extra_args:" + s, ("Extra arguments", _EXTRA, "")) for s in X.STEPS)
 _OPTIONS = {"workdir": "--workarea", "verif_dir": "--verif-dir", "lib_dir": "--lib-dir", "lib": "--lib",
-            "cell": "--cell", "xcalibre": "--xcalibre", "spf_file": "--spf", "run.rundir": "--rundir",
+            "cell": "--cell", "xcalibre": "--xcalibre", "spf_file": "--spf", "target_pwra": "--target-pwra",
+            "run.rundir": "--rundir",
             "run.mode": "--mode"}
 
 
@@ -115,7 +121,8 @@ def texts(key):
         lines = ["%s%s: %s" % (e.name, " (%s)" % P.TITLES[e.step] if hasattr(e, "step") else "", e.note)
                  for e in entries]
         if getattr(entries[0], "kind", "") == "file":
-            lines.append(_NAMES if entries[0].section == "extraction" else _EMIR_NAMES)
+            lines.append(_CFG_NAMES if key == "cfg_file" else _NAMES if entries[0].section == "extraction" else
+                         _EMIR_NAMES)
         if not getattr(entries[0], "required", True):
             lines.append("Empty: the switch is left out.")
         sources = {}

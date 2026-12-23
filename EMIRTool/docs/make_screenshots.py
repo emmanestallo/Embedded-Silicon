@@ -13,7 +13,9 @@ Usage (from the EMIRTool directory):
     --out DIR      output directory (default docs/screenshots beside this script)
 
 Output, light theme, window 1200 x 820:
-    prep_extraction.png   Preprocessing tab, step Parasitic extraction, after a chain in which every step ended 'ok'
+    prep_extraction_plain.png  Preprocessing tab, step Parasitic extraction without the config file, after its run
+    prep_extraction.png   the same with the config file, after a chain in which every step ended 'ok'
+    prep_overwrite.png    the question before a run that finds result files
     prep_signals.png      Preprocessing tab, step Signal file
     run_setup.png         Run tab in EM/IR mode, before a run
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
@@ -46,8 +48,8 @@ NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_sig
          "results_map", "results_layer", "results_irdrop", "files_tab")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
-# the files a real flow brings along, all invented: the work area `work` with the rule file at its top and one block
-# folder per cell, which is the EMIR folder of the run and is shown by the tab Files
+# the files a real flow brings along, all invented: the work area `work` with the config file of the extraction and the
+# rule file at its top and one block folder per cell, which is the EMIR folder of the run and is shown by the tab Files
 RA_TCL = """# EM/IR setup, synthetic
 temp 125
 source ../../rules.tcl
@@ -58,7 +60,8 @@ swin 1n 2n
 DECK = "* synthetic deck\n.include 'I0.subckt'\n.tran 10n 2.5u\n.end\n"
 STIMULUS = "* synthetic stimulus\nVA A 0 PWL 0 0 10n 0 10.1n 0.9\nVB B 0 0.9\n"
 XA_CFG = "set_ra_option -pwra 1 -ratcl ra.ratcl\n"
-FILES = {"work/rules.tcl": "# synthetic\n", "work/models.list": "// synthetic\n"}
+FILES = {"work/emir.cfg": "# synthetic\nTARGET_PWRA: YES\n", "work/rules.tcl": "# synthetic\n",
+         "work/models.list": "// synthetic\n"}
 BLOCKS = {                                                # the deck of mycell is written by the run
     "mycell/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
     "mycell/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
@@ -69,7 +72,7 @@ BLOCKS = {                                                # the deck of mycell i
 }
 BLOCK_LINK = ("mycell/models.list", "../../models.list")                      # (link, file it leads to)
 SETUP = {
-    "version": 4,
+    "version": 5,
     "extraction": {"lib": "mylib", "cell": "mycell"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
@@ -109,6 +112,7 @@ def make_demo_dir():
     os.environ["PATH"] = os.path.join(top, "bin") + os.pathsep + os.environ.get("PATH", "")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(top, "config")
     os.environ.update({"FAKE_XCALIBRE": "sleep=0.4", "FAKE_XCALIBRE_LPE_DATE": "20261223", "_EMIRTOOL_DATE": "20261223",
+                       "FAKE_XCALIBRE_CFG_DIR": os.path.join(top, "work"),
                        "FAKE_VCD2VEC": "", "FAKE_XA": "sleep=0.4"})
     for name in ("FAKE_XCALIBRE_TRACE", "FAKE_XCALIBRE_LPE_OUT", "FAKE_VCD2VEC_TRACE", "FAKE_XA_TRACE"):
         os.environ.pop(name, None)
@@ -137,7 +141,7 @@ def shoot(out):
             if not any(m in message for m in QT_NOISE):
                 sys.stderr.write("Qt: %s\n" % message)
         QtCore.qInstallMessageHandler(handler)
-        from emirtool import prep, xcalibre
+        from emirtool import prep
         from emirtool.gui import theme
         from emirtool.gui.app import open_setup
         from emirtool.gui.mainwindow import MainWindow
@@ -172,23 +176,16 @@ def shoot(out):
                 save(NAMES[2], box)
                 box.reject()
 
-        def pwra_row(state):
-            """The row of the config table that switches the config file on, set as a click on it does."""
-            table = win.prep.cfg.table
-            row = [k for k, _ in setup.extraction.cfg].index(xcalibre.PWRA_KEY)
-            table.item(row, 1).setCheckState(state)
-            table.setCurrentCell(row, 1)
-            win.refresh()
         checked = QtCore.Qt.CheckState
         win.prep.select("lpe")                    # as the tool starts: the three extraction steps, no config file
-        pwra_row(checked.Unchecked)
         if passes("PREP PASS"):
             save(NAMES[0])
         for name in ("CDLOUT/mycell.cdl", "STREAMOUT/mycell.gds"):
             os.unlink(os.path.join(top, "work", "verification", name))
         for row in range(len(prep.STEPS)):
             win.prep.table.item(row, 0).setCheckState(checked.Checked)
-        pwra_row(checked.Checked)
+        win.binder.widgets["target_pwra"][0].click()          # the check box of the config file
+        win.refresh()
         good = passes("PREP PASS")
         win.prep.select("lpe")
         if good:

@@ -24,7 +24,9 @@ Environment FAKE_XCALIBRE, comma-separated directives (<step> is cdl, gds or lpe
   swap-pins           the SPF file has the pins A and B exchanged
   bad-header          the GDS file does not start with a HEADER record
   compressed-gds      the GDS file is gzip-compressed
-  edit-cfg            the CDL step appends a line to ./emir.cfg (somebody edits the file during the run)
+  edit-cfg[=<step>]   the LPE step, or the given one, appends a line to emir.cfg in the folder of the config file
+                      after its start (somebody edits the file during the run)
+  remove-cfg[=<step>] the same, but the file is deleted
   sleep=<s>           sleep s seconds before writing
   ignore-term         ignore SIGTERM (only SIGKILL ends the stub)
   spawn-child         start a child process (sleep 60) in the same process group; its pid goes to the trace
@@ -32,6 +34,9 @@ Environment FAKE_XCALIBRE, comma-separated directives (<step> is cdl, gds or lpe
                       outlives the stub; its pid goes to the trace
 Environment FAKE_XCALIBRE_TRACE=<file>: one JSON line per call with step, argv, cwd, pid, child, env (the whole
 environment) and, for -lpe, cfg (the text of the -cfg file as latin-1, null when it cannot be read).
+Environment FAKE_XCALIBRE_CFG_DIR=<folder>: the -cfg file is looked for from this folder, not from the current directory
+(which it is when the variable is unset). This is a MODEL of the engineer's statement that `-cfg emir.cfg`, typed in the
+verification folder, takes the emir.cfg at the top of the work area. How the wrapper finds it there is not known.
 """
 import gzip
 import json
@@ -65,9 +70,10 @@ def main(argv):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True).pid
     rec = {"step": step, "argv": argv, "cwd": os.getcwd(), "pid": os.getpid(), "child": child,
            "env": dict(os.environ)}
+    cfg_dir = os.environ.get("FAKE_XCALIBRE_CFG_DIR", "")
     if step == "lpe":
         try:
-            with open(value("-cfg"), "rb") as fh:
+            with open(os.path.join(cfg_dir, value("-cfg")), "rb") as fh:
                 rec["cfg"] = fh.read().decode("latin-1")
         except OSError:
             rec["cfg"] = None
@@ -75,6 +81,11 @@ def main(argv):
     if trace:
         with open(trace, "a") as fh:
             fh.write(json.dumps(rec) + "\n")
+    if do.get("edit-cfg", "-") == step or (step == "lpe" and do.get("edit-cfg") == ""):
+        with open(os.path.join(cfg_dir, "emir.cfg"), "a") as fh:
+            fh.write("EDITED: YES\n")
+    if do.get("remove-cfg", "-") == step or (step == "lpe" and do.get("remove-cfg") == ""):
+        os.unlink(os.path.join(cfg_dir, "emir.cfg"))
     print("fake_xcalibre: step %s" % step)
     print("fake_xcalibre: a line on stderr", file=sys.stderr)
     sys.stdout.flush()
@@ -87,9 +98,6 @@ def main(argv):
         path = value("-s")
         data = ("* fake netlist\n.SUBCKT %s A B VDD VSS\nR1 A B 1\n.ENDS\n"
                 % ("other_cell" if "wrong-subckt" in do else cell)).encode()
-        if "edit-cfg" in do:
-            with open("emir.cfg", "a") as fh:
-                fh.write("EDITED: YES\n")
     elif step == "gds":
         path = value("-l")
         data = b"not a GDS file" if "bad-header" in do else HEADER + b"\x00\x04\x04\x00"

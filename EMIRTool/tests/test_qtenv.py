@@ -317,12 +317,12 @@ class Tools(FlowDir):
         self.assert_tools()
 
     def test_command_line_never_starts_itself_again(self):
-        for args in (["--print"], ["--prep"], ["--print-run"], ["--run"], ["--write-cfg"], ["--unchecked"],
+        for args in (["--print"], ["--prep"], ["--print-run"], ["--run"], ["--unchecked"],
                      ["--scopes", self.path("mycell.vcd")]):
             rc, out, _ = self.drive(*args)
             self.assertEqual(rc, 0, out)
         [events] = [self.drive("--version")[2]]
-        self.assertEqual((sorted(events), len(events["start"])), (["start"], 8))
+        self.assertEqual((sorted(events), len(events["start"])), (["start"], 7))
         self.assert_tools()
 
     def test_inside_the_window(self):

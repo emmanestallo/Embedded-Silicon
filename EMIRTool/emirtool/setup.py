@@ -5,11 +5,13 @@ One JSON file, by default `emirtool.json` in the current directory. The top-leve
 the folders and the CDL, GDS and LPE steps; `subckt`, `sig` and `vec` the other preprocessing steps; `run` the XA run.
 A missing section or key gets its default. Keys this version does not know, at the top level and inside a section, are
 kept and written back. The section of a removed step (REMOVED_STEP) is dropped, with a line in Setup.notes when the step
-was selected; the former default of spf_file is replaced, with a line as well. The switch of the config file is a
-row of its table (Extraction.target_pwra). A file of version 1 or 2 is loaded with the switch off, with a line
-(OLD_YES_TEXT): up to 0.7.0 every extraction got the config file, and YES was only the default. In a file of version 3
-(0.8.0) another row was the switch: its state is carried over, with a line (OLD_SWITCH_TEXT). Saving is atomic
-(temporary file and rename).
+was selected; the former default of spf_file is replaced, with a line as well. Saving is atomic (temporary file and
+rename).
+
+Up to version 4 (0.13.0) the file held the table of a config file that the tool wrote, and a row of it was the switch.
+Both are gone: the config file is the engineer's, extraction.target_pwra says whether the extraction gets it. The state
+is carried over (_old_switch), with a line (TABLE_TEXT). The rows are not lost: the first save that replaces such a file
+keeps its bytes beside it (COPY_SUFFIX, see _keep_old).
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
 lies under its directory. extraction.verif_dir (the extraction commands), extraction.lib_dir (the libraries that are
@@ -29,18 +31,19 @@ from . import vcd2vec as V
 from . import xa as XA
 from . import xcalibre as X
 
-__all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "REMOVED_STEP", "REMOVED_TEXT", "Extraction", "Subckt", "Sig",
-           "Vec", "Run", "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
+__all__ = ["SCHEMA_VERSION", "SETUP_NAME", "SetupError", "REMOVED_STEP", "REMOVED_TEXT", "COPY_SUFFIX", "Extraction",
+           "Subckt", "Sig", "Vec", "Run", "Setup", "default_setup_path", "atomic_write_text", "atomic_write_bytes"]
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+COPY_SUFFIX = ".before-0.14.0"                                # copy of a setup file that held a config table
 SETUP_NAME = "emirtool.json"
 OLD_SPF_KEY = "lpe_output"                                    # name of extraction.spf_file in version 0.1.0
 OLD_SPF_DEFAULT = "{cell}.pwr.spf"                            # its default, a guess, up to version 0.5.0
 OLD_SPF_TEXT = "spf_file was the former default %s, a guess, and is now %s" % (OLD_SPF_DEFAULT, X.SPF_DEFAULT)
-OLD_YES_TEXT = "the config file is passed only with %s: YES, which was only the default until now: it is off after " \
-               "this update. To get the power SPF file, %%s" % X.PWRA_KEY
-OLD_SWITCH_TEXT = "the switch of the config file is now the row %s, no longer %s. Its state is carried over: %%s" % (
-    X.PWRA_KEY, X.OLD_CFG_KEY)
+TABLE_TEXT = "the config table was removed in version 0.14.0: EMIRTool no longer writes the config file and expects " \
+             "it at the top of the work area. The switch \"%s\" is %%s" % X.PWRA_LABEL
+OLD_YES_TEXT = " (up to version 0.7.0 every extraction got the file; for the power SPF file %s)" % X.PWRA_ON
+OLD_CFG_KEYS = ("cfg", "cfg_written_sha256", "target_pwra")    # up to version 4; the last one was never stored
 REMOVED_STEP = "config"                                       # step and section of the versions 0.2.0 to 0.3.4
 REMOVED_TEXT = "the step %s was removed in version 0.4.0: the verification folder is expected to exist" % REMOVED_STEP
 _tmp_ids = itertools.count(1)
@@ -144,27 +147,12 @@ class Extraction:
     corner: str = X.field_default("corner")
     temp: str = X.field_default("temp")
     inc: str = X.field_default("inc")
-    cfg_file: str = X.field_default("cfg_file")
+    cfg_file: str = X.field_default("cfg_file")           # the engineer's file; seen from the work area
+    target_pwra: bool = False                             # the LPE step gets it, and writes the power SPF file
     spf_file: str = X.SPF_DEFAULT                         # result of the LPE with the config file: path or glob
     spf_plain_file: str = X.SPF_PLAIN_DEFAULT             # the same without it
     extra_args: dict = field(default_factory=_all_steps(""))      # step -> further arguments (shlex)
     steps: dict = field(default_factory=_all_steps(True))         # step -> selected
-    cfg: list = field(default_factory=X.cfg_defaults)             # [[key, value], ...] in file order
-    cfg_written_sha256: str = ""                          # of the last cfg text this tool wrote
-
-    @property
-    def target_pwra(self):
-        """The LPE step gets the config file: exactly when its table holds the key with YES. Nothing else is stored."""
-        return any(k == X.PWRA_KEY and v == "YES" for k, v in self.cfg)
-
-    @target_pwra.setter
-    def target_pwra(self, on):
-        """Set the row of the key (command line, older setup files); a missing row is added when it has to be YES."""
-        rows = [pair for pair in self.cfg if pair[0] == X.PWRA_KEY]
-        for pair in rows:
-            pair[1] = "YES" if on else "NO"
-        if on and not rows:
-            self.cfg.append([X.PWRA_KEY, "YES"])
 
     def to_json(self, base_dir):
         d = OrderedDict()
@@ -173,7 +161,6 @@ class Extraction:
         d["workdir"] = _rel(self.workdir, base_dir) if self.workdir else ""
         d["extra_args"] = OrderedDict((s, self.extra_args.get(s, "")) for s in X.STEPS)
         d["steps"] = OrderedDict((s, bool(self.steps.get(s, True))) for s in X.STEPS)
-        d["cfg"] = [[k, v] for k, v in self.cfg]
         return d
 
     @classmethod
@@ -183,8 +170,10 @@ class Extraction:
             d["spf_file"] = d[OLD_SPF_KEY]
         ex = cls(workdir=os.path.abspath(base_dir))
         for f in fields(cls):
-            if f.name not in ("workdir", "extra_args", "steps", "cfg"):
+            if f.name not in ("workdir", "extra_args", "steps", "target_pwra"):
                 setattr(ex, f.name, _text(d.get(f.name), "extraction." + f.name, getattr(ex, f.name)))
+        if d.get("target_pwra") is not None:
+            ex.target_pwra = _bool(d["target_pwra"], "extraction.target_pwra")
         wd = os.path.expanduser(_text(d.get("workdir"), "extraction.workdir", ""))
         ex.workdir = os.path.normpath(os.path.join(os.path.abspath(base_dir), wd))
         extra = _table(d.get("extra_args"), "extraction.extra_args")
@@ -199,15 +188,55 @@ class Extraction:
             if not isinstance(on, bool):
                 raise SetupError("extraction.steps.%s must be true or false, got %r" % (s, on))
             ex.steps[s] = on
-        if d.get("cfg") is not None:
-            if not isinstance(d["cfg"], list):
-                raise SetupError("extraction.cfg must be a list of [key, value] pairs")
-            ex.cfg = []
-            for n, pair in enumerate(d["cfg"], 1):
-                if not isinstance(pair, list) or len(pair) != 2:
-                    raise SetupError("extraction.cfg entry %d is not a [key, value] pair" % n)
-                ex.cfg.append([_text(x, "extraction.cfg entry %d" % n, "") for x in pair])
         return ex
+
+
+def _old_switch(d, version):
+    """State of the switch in the extraction section of a file of version 4 or older. Up to version 2 it is off: every
+    extraction got the config file, and the YES of its table was only the default. In version 3 the row X.OLD_CFG_KEY
+    was the switch, in version 4 the row X.PWRA_KEY; a file without a table had the default, which was off."""
+    table = _table(d, "extraction").get("cfg")
+    if table is None:
+        return False
+    if not isinstance(table, list):
+        raise SetupError("extraction.cfg must be a list of [key, value] pairs")
+    pairs = []
+    for n, pair in enumerate(table, 1):
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise SetupError("extraction.cfg entry %d is not a [key, value] pair" % n)
+        pairs.append(tuple(_text(x, "extraction.cfg entry %d" % n, "") for x in pair))
+    return version > 2 and (X.OLD_CFG_KEY if version == 3 else X.PWRA_KEY, "YES") in pairs
+
+
+def _keep_old(path):
+    """Before a save replaces path: a setup file of version 4 or older that holds a config table is kept, byte for byte,
+    as <name>COPY_SUFFIX. An existing copy stays. OSError when the copy cannot be made."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+            mode = os.fstat(fh.fileno()).st_mode & 0o777
+    except FileNotFoundError:
+        return
+    try:
+        d = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return                                                # no setup file
+    ext = d.get("extraction") if isinstance(d, dict) else None
+    if not isinstance(ext, dict) or not isinstance(ext.get("cfg"), list) or d.get("version", 1) not in (1, 2, 3, 4):
+        return
+    copy = path + COPY_SUFFIX
+    try:
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:
+        return
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        os.unlink(copy)                                       # half a copy would pass for the whole one next time
+        raise
 
 
 def _default(switches, name):
@@ -343,14 +372,14 @@ class Setup:
 
     def apply(self, overrides):
         """Set fields: {'cell': ..., 'run.mode': ..., 'extra_args:cdl': ...}; a bare name is a field of
-        `extraction`, or its property target_pwra (a bool)."""
+        `extraction`."""
         for key, value in (overrides or {}).items():
             if key.startswith("extra_args:"):
                 self.extraction.extra_args[key.split(":")[1]] = value
                 continue
             section, _, name = key.rpartition(".")
             obj = getattr(self, section or "extraction")
-            if name not in (f.name for f in fields(obj)) and not isinstance(getattr(type(obj), name, None), property):
+            if name not in (f.name for f in fields(obj)):
                 raise SetupError("no setup field %s" % key)
             setattr(obj, name, value)
 
@@ -360,16 +389,6 @@ class Setup:
             return self.extraction.extra_args.get(key.split(":")[1], "")
         section, _, name = key.rpartition(".")
         return getattr(getattr(self, section or "extraction"), name)
-
-    def _carry_switch(self, has_table):
-        """A file of version 3: X.OLD_CFG_KEY was the switch. X.PWRA_KEY takes its state, and the old row becomes YES,
-        because its NO was only the switch. A file without a table had the default, which was off."""
-        old = [pair for pair in self.extraction.cfg if pair[0] == X.OLD_CFG_KEY]
-        on = has_table and any(pair[1] == "YES" for pair in old)
-        for pair in old:
-            pair[1] = "YES"
-        self.extraction.target_pwra = on
-        return on
 
     def _upgrade(self, d, base):
         """A file of version 1 had one work directory: every preprocessing command started there and every path was
@@ -402,7 +421,8 @@ class Setup:
         return json.dumps(d, indent=2) + "\n"
 
     def save(self, path=None):
-        """Atomic save to path (default: the file it came from); returns the path."""
+        """Atomic save to path (default: the file it came from); returns the path. The first save over a file with a
+        config table keeps that file beside it (_keep_old); when it cannot, nothing is replaced."""
         path = path or self.path
         if not path:
             raise SetupError("no setup file name given")
@@ -411,6 +431,11 @@ class Setup:
         why = no_new_folder(self.extraction, os.path.dirname(path))
         if why:
             raise SetupError("cannot write setup %s: %s" % (path, why))
+        try:
+            _keep_old(path)
+        except OSError as e:
+            raise SetupError("cannot write setup %s: its former content cannot be kept as %s: %s" % (
+                path, os.path.basename(path) + COPY_SUFFIX, e))
         try:
             atomic_write_text(path, self.dumps(os.path.dirname(path)))
         except OSError as e:
@@ -436,7 +461,13 @@ class Setup:
                 raise SetupError("version %r is not supported (this tool reads up to %d)" % (ver, SCHEMA_VERSION))
             removed = d.pop(REMOVED_STEP, None)
             base = os.path.dirname(path)
+            if ver < 5:
+                on, held = _old_switch(d.get("extraction"), ver), dict(d.get("extraction") or {}).get("cfg") is not None
+                d["extraction"] = OrderedDict((k, v) for k, v in (d.get("extraction") or {}).items()
+                                              if k not in OLD_CFG_KEYS)
             s = cls(Extraction.from_json(d.get("extraction"), base), path)
+            if ver < 5:
+                s.extraction.target_pwra = on
             for name in SECTIONS:
                 setattr(s, name, _section_from_json(name, d.get(name)))
         except SetupError as e:
@@ -446,13 +477,13 @@ class Setup:
         if s.extraction.spf_file == OLD_SPF_DEFAULT:
             s.extraction.spf_file = X.SPF_DEFAULT
             s.notes.append("setup %s: %s" % (path, OLD_SPF_TEXT))
-        if ver < 3:
-            s.extraction.target_pwra = False
-            s.notes.append("setup %s: %s" % (path, OLD_YES_TEXT % X.pwra_on_text(s.extraction.cfg)))
-        elif ver == 3:
-            on = s._carry_switch((d.get("extraction") or {}).get("cfg") is not None)
-            s.notes.append("setup %s: %s" % (path, OLD_SWITCH_TEXT % (
-                "YES, the config file is passed" if on else "NO, the config file is not passed")))
+        if ver < 5:
+            text = TABLE_TEXT % ("on" if on else "off") + (OLD_YES_TEXT if ver < 3 else "")
+            if held:
+                copy = os.path.basename(path) + COPY_SUFFIX
+                text += ". %s exists already: it stays, and no copy of this file is made" % copy if os.path.lexists(
+                    path + COPY_SUFFIX) else ". The first save keeps this file with its table as %s" % copy
+            s.notes.append("setup %s: %s" % (path, text))
         if ver == 1:
             s._upgrade(d, base)
         s.extra = OrderedDict((k, v) for k, v in d.items() if k not in ("version", "extraction") + tuple(SECTIONS))

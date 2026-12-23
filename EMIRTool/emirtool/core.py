@@ -6,7 +6,6 @@ Ownership of generated files. A file is replaced without question only when it s
 The SHA-256 of the last text per path is kept in the ledger <base>/emirtool_runs/written.json, where <base> is the
 work area. The ledger is written by whoever writes the file, also by a step that runs as a
 child process, so the setup file has one writer only. Without its ledger a file counts as foreign (the safe side).
-emir.cfg keeps its hash in the setup file, as before.
 """
 import glob
 import gzip
@@ -47,8 +46,8 @@ class ForeignFileError(FlowError):
 
 @dataclass(frozen=True)
 class Issue:
-    """A problem or warning. `field`: a bare name for the section `extraction` ('cell', 'cfg:<row index>',
-    'extra_args:<step>', 'steps'), '<section>.<name>' for the others ('sig.scope', 'run.windows:<row index>'),
+    """A problem or warning. `field`: a bare name for the section `extraction` ('cell', 'extra_args:<step>',
+    'steps'), '<section>.<name>' for the others ('sig.scope', 'run.windows:<row index>'),
     'line:<n>' for a line of a file that was read, or ''. Row indices count from 0."""
     field: str
     text: str
@@ -446,6 +445,12 @@ class Record(object):
             self.steps[step].update(status="running", started=now(), console_log=self.logs[step])
             self._write()
 
+    def note(self, entries):
+        """Entries of the header that are known only right before a step starts."""
+        with self.lock:
+            self.data.update(entries)
+            self._write()
+
     def note_deleted(self, step, files):
         """Files deleted to make way for the step; objects with path, size and modified."""
         with self.lock:
@@ -473,13 +478,16 @@ class Record(object):
 
 def attach(job, judge, record):
     """Hooks of a job: the record around it, judge.before() right before the process starts, judge.judge(rc) after.
-    What judge.before() deleted (judge.deleted) goes into the record and to the top of the console log."""
+    What judge.before() deleted (judge.deleted) goes into the record and to the top of the console log, what it found
+    out for the header of the record (judge.noted) into the record."""
     def before():
         if not os.path.isdir(job.cwd):
             raise FlowError("the directory %s does not exist" % job.cwd)
         record.begin(job.label)
         judge.before()
-        deleted = getattr(judge, "deleted", ())
+        noted, deleted = getattr(judge, "noted", None), getattr(judge, "deleted", ())
+        if noted:
+            record.note(noted)
         if deleted:
             job.preface = ["[EMIRTool] deleted before the start: %s (%s)" % (f.path, f.detail()) for f in deleted]
             record.note_deleted(job.label, deleted)

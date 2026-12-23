@@ -1,8 +1,8 @@
-"""Commands, emir.cfg, validation rules and ownership of the cfg file. Nothing is started here."""
+"""Commands and validation rules of the extraction. Nothing is started here."""
 import os
 import unittest
 
-from common import FAKE_CMD, GOLDEN, OUT_FOLDERS, WorkDir
+from common import CFG, FAKE_CMD, WorkDir
 
 from emirtool import extract as E
 from emirtool.setup import Extraction
@@ -41,30 +41,6 @@ class Commands(WorkDir):
         self.assertEqual(E.resolve(ex, "./x/../{cell}.cdl"), self.path("c.cdl"))
         self.assertEqual(E.resolve(ex, "/abs/{cell}"), "/abs/c")
         self.assertEqual(E.run_dir(ex), self.path("emirtool_runs", "prep", "c"))
-
-
-class CfgText(WorkDir):
-    def test_golden(self):
-        with open(GOLDEN, "rb") as fh:
-            golden = fh.read()
-        self.assertEqual(E.cfg_text(self.ex).encode(), golden)
-        self.assertEqual(golden.count(b"\n"), 16)
-        self.assertEqual(E.parse_cfg(golden.decode()), (self.ex.cfg, []))
-
-    def test_round_trip(self):
-        self.ex.cfg = [["Z_9", "a: b  c"], ["A", "#1"], ["B", "NO"]]
-        self.assertEqual(E.parse_cfg(E.cfg_text(self.ex)), (self.ex.cfg, []))
-        path = E.write_cfg(self.ex)
-        with open(path, encoding="utf-8") as fh:
-            self.assertEqual(E.parse_cfg(fh.read()), (self.ex.cfg, []))
-
-    def test_malformed_lines(self):
-        pairs, problems = E.parse_cfg("A: 1\r\n\n# note\nB 2\nC:\n9D: 1\nE:1\n  F:  x  \nA: 3")
-        self.assertEqual(pairs, [["A", "1"], ["F", "x"], ["A", "3"]])
-        self.assertEqual([p.field for p in problems], ["line:%d" % n for n in (3, 4, 5, 6, 7, 9)])
-        self.assertIn("line 4 is not KEY: VALUE: B 2", str(problems[1]))
-        self.assertIn("repeats the key A of line 1", str(problems[-1]))
-        self.assertEqual(E.parse_cfg(""), ([], []))
 
 
 class Validation(WorkDir):
@@ -178,80 +154,21 @@ class Validation(WorkDir):
         for f in ("cdl_file", "gds_file", "cfg_file", "spf_file"):
             self.bad(f, "unknown placeholder '{nam}'", **{f: "{nam}.x"})
             self.bad(f, "stray brace", **{f: "x}.x"})
+        self.write("mylib_mycell.cfg", CFG)
         self.good(cfg_file="{lib}_{cell}.cfg")
 
     def test_same_file(self):
         self.bad("gds_file", "same file", cdl_file="x/{cell}", gds_file="./x/y/../mycell")
         self.bad("gds_file", "same file", ["cdl"], cdl_file="x", gds_file="x")
+        self.write("CDLOUT/mycell.cdl", CFG)                                # else it does not exist, a problem as well
         self.bad("cfg_file", "same file", cfg_file="./CDLOUT/mycell.cdl")
-
-    def test_cfg_rules(self):
-        def cfg(*pairs):
-            return [list(p) for p in pairs + (("TARGET_PWRA", "YES"),)]        # else the table is not used
-        for pair in (("1A", "x"), ("A B", "x"), ("", "x"), ("A\n", "x"), ("A", ""), ("A", " "), ("A", " x"),
-                     ("A", "x "), ("A", "x\ny"), ("SHORT_PINS", "yes"), ("NUM_CORES", "0"), ("NUM_CORES", "1.5"),
-                     ("NUM_CORES", "-1"), ("NUM_CORES", "\u0663"), ("NETLIST_PRECISION", "0"),
-                     ("EXTRA_GEOMETRY_INFO", "")):
-            self.bad("cfg:1", "cfg: ", cfg=cfg(("NETLIST_FORMAT", "SPF"), pair))
-        self.good(cfg=cfg(("SHORT_PINS", "YES"), ("NUM_CORES", "1"), ("NETLIST_PRECISION", "12"),
-                          ("EXTRA_GEOMETRY_INFO", "RES")))
-        self.bad("cfg", "SHORT_PINS is given 2 times (rows 1, 3)",
-                 cfg=cfg(("SHORT_PINS", "NO"), ("REDUCTION", "NO"), ("SHORT_PINS", "NO")))
-        self.warned("cfg:1", "X_NEW is not in the registry: unchecked", cfg=cfg(("REDUCTION", "NO"), ("X_NEW", "1")))
-        self.warned("cfg:0", "NETLIST_FORMAT is SPEF, not SPF", cfg=cfg(("NETLIST_FORMAT", "SPEF")))
-        self.ex.cfg = []                                                  # --write-cfg
-        self.assertIn("no key is set", str(E.validate_cfg(self.ex)[1][-1]))
-        self.good(["cdl", "gds"], cfg=cfg(("A", "")))                     # not used by the steps
+        self.bad("cfg_file", "same file", ["cdl"], cfg_file="./CDLOUT/mycell.cdl", target_pwra=False)
 
     def test_other_warnings(self):
         self.warned("cdl_file", "white space", cdl_file="a b.cdl")
         self.warned("gds_file", "not expanded", gds_file="$OUT.gds")
         self.warned("xcalibre", "not expanded", xcalibre=FAKE_CMD + " ~/x")
         self.warned("spf_file", "Power SPF file (spf_file, --spf PATTERN) is not set", spf_file="")
-
-
-class CfgOwnership(WorkDir):
-    def test_absent_same_owned(self):
-        self.assertEqual(E.cfg_state(self.ex), "absent")
-        path = E.write_cfg(self.ex)
-        self.assertEqual(path, self.path("emir.cfg"))
-        self.assertEqual(E.cfg_state(self.ex), "same")
-        os.utime(path, (1, 1))
-        E.write_cfg(self.ex)
-        self.assertEqual(os.stat(path).st_mtime, 1)                       # left alone
-        self.ex.cfg[0][1] = "8"
-        self.assertEqual(E.cfg_state(self.ex), "owned")
-        E.write_cfg(self.ex)
-        self.assertTrue(self.read("emir.cfg").startswith(b"NUM_CORES: 8\n"))
-        self.assertEqual(E.cfg_state(self.ex), "same")
-
-    def test_foreign(self):
-        self.write("emir.cfg", b"NUM_CORES: 4\n")
-        self.assertEqual(E.cfg_state(self.ex), "foreign")
-        with self.assertRaisesRegex(E.CfgForeignError, "emir.cfg"):
-            E.write_cfg(self.ex)
-        self.assertEqual(self.read("emir.cfg"), b"NUM_CORES: 4\n")
-        self.assertEqual(self.ex.cfg_written_sha256, "")
-        E.write_cfg(self.ex, force=True)
-        self.assertEqual(E.cfg_state(self.ex), "same")
-        self.ex.cfg[0][1] = "8"
-        self.write("emir.cfg", self.read("emir.cfg") + b"\n")             # edited after the tool wrote it
-        self.assertEqual(E.cfg_state(self.ex), "foreign")
-
-    def test_hand_made_file_with_the_same_text(self):
-        with open(GOLDEN, "rb") as fh:
-            self.write("emir.cfg", fh.read())
-        self.assertEqual(E.cfg_state(self.ex), "same")
-        E.write_cfg(self.ex)
-
-    def test_refused_setups(self):
-        self.ex.cfg = [["A", ""]]
-        with self.assertRaises(E.ExtractError):
-            E.write_cfg(self.ex)
-        self.ex.cfg, self.ex.workdir = [["A", "1"]], self.path("gone")
-        with self.assertRaises(E.ExtractError):
-            E.write_cfg(self.ex)
-        self.assertEqual(sorted(os.listdir(self.d)), sorted(OUT_FOLDERS))
 
 
 if __name__ == "__main__":

@@ -14,11 +14,11 @@ wheels/
 emirtool_runs/
 *.console.log
 
-# setups of the engineer's cells and the generated extraction config (the golden test file is kept)
+# setups of the engineer's cells, their copies of older versions, and the extraction config of the engineer
 emirtool.json
 *.emirtool.json
+*.before-0.14.0
 emir.cfg
-!tests/golden/emir.cfg
 
 # exports and extraction results
 CDLOUT/
