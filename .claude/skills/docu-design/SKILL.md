@@ -1,6 +1,6 @@
 ---
 name: "docu-design"
-description: "Use for any documentation or presentation output: slide decks, technical reports, design reviews, user guides, READMEs, datasheets, HTML documentation pages, Word/PDF documents, and the figures, tables and diagrams inside them. The default output is a slide deck unless another format is named. Enforces a formal house style: white background, navy blue titles and labels (brand blue on slides), gray explanatory text, professional wording, and concise bullet points."
+description: "Use for any documentation or presentation output: slide decks, technical reports, design reviews, user guides, READMEs, datasheets, HTML documentation pages, Word/PDF documents, and the figures, tables and diagrams inside them. The default output is a slide deck unless another format is named. Enforces a formal house style: white background, navy blue titles and labels (brand blue on slides), gray explanatory text, professional wording, and concise bullet points in short lines, written as a lazy engineer explains: the fewest words that still say what to do."
 ---
 
 # Formal Documentation Standard
@@ -48,6 +48,13 @@ Use this palette in every medium (PPTX, DOCX, PDF, HTML/CSS, Markdown with styli
 - **Lead with the conclusion.** Each section or slide opens with the main point; supporting detail follows.
 - **Consistent terminology.** Define each term and acronym at first use, then use exactly the same word every time.
 - **Active voice and short sentences** (aim for under 25 words). One idea per sentence.
+- **Lazy-engineer lines.** Explain as an engineer who writes the fewest words that still get the job done. This is the default for slides, user guides and how-to steps.
+  - One short line per point: 10 words or fewer on slides. Fragments are fine; drop articles and connecting prose.
+  - Show the command, the file name or the folder instead of a sentence about it.
+  - Say what to do and where, in the order it is done. Skip what the reader does not need for the next step.
+  - Short is not casual: no slang, jokes or exclamation marks; numbers keep their units; terms stay consistent.
+  - Weak: *"The tool should always be started from the top-level directory of the work area."*
+  - Strong: *"Start at the top of the work area. Always."*
 
 ## 4. Bullet Points
 
