@@ -23,11 +23,11 @@ The window has one tab for each part. The command line runs the steps of the fir
 
 To look at result tables only, without a setup and from any folder, start [the results viewer on its own](#the-results-viewer-on-its-own): `python3 <path>/EMIRTool/emirview.py`.
 
-The tab **Files** is for the input files of the blocks at any time in between: select a file, edit it, press **Save**.
+The tab **Files** is for the input files of the blocks at any time in between: select a file, edit it, press **Save**. **New file…** and **Rename…** are there too.
 
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.16.0 has not run there yet, the tab **Waves** has never read a waveform file of `xa` and its layout is [not confirmed](#the-waveforms), the tab **Results** and the viewer on its own have never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches of `xcalibre`, the switches and parameters of `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.17.0 has not run there yet, the tab **Waves** has never read a waveform file of `xa` and its layout is [not confirmed](#the-waveforms), the tab **Results** and the viewer on its own have never read a file of a real run, and the tab **Files** has edited, created and renamed synthetic files only. The switches of `xcalibre`, the switches and parameters of `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -319,10 +319,10 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 - **One chain at a time:** while one runs, the first two tabs are blocked for a new run. The status bar names the one that is running.
 - **Stop** sends SIGTERM to the process group, and SIGKILL after 5 s. Closing the window during a run asks first, then stops in the same way.
-- **Log:** commands, console output with the step as prefix, check lines and verdicts of all tabs, and every file saved from the tab **Files**; the last 5000 lines. It is shown on the first two tabs.
+- **Log:** commands, console output with the step as prefix, check lines and verdicts of all tabs, and every file saved, created or renamed in the tab **Files**; the last 5000 lines. It is shown on the first two tabs.
 - **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. Result files of the extraction that exist already are shown in [a second one](#existing-result-files). An unsaved text in the tab **Files** is [asked about](#questions-about-unsaved-text) before both. **Cancel** starts nothing.
 - **File states:** the lines under the file fields are updated 150 ms after an edit, when a tab is shown, when the window is activated and after a run.
-- **Further keys:** Ctrl+1 to Ctrl+5 select the tab, Ctrl+S saves the setup now (on the tab **Files** the [open file](#editing) too), Ctrl+Q closes. The theme button switches between dark and light.
+- **Further keys:** Ctrl+1 to Ctrl+5 select the tab, Ctrl+S saves the setup now (on the tab **Files** the [open file](#editing) too), Ctrl+Q closes. Only on the tab **Files**: Ctrl+N makes a [new file](#new-files-and-new-names), F2 renames the selected one. The theme button switches between dark and light.
 
 ### Confirmations
 
@@ -854,7 +854,7 @@ With the [aliases](#requirements-and-installation): `emirpy`, then `emirview`.
 
 ## The files of the blocks
 
-The tab **Files** shows the text files of the blocks, to edit them without another program. It reads the folder `emir_runs` of the work area; the line at the top names the path. It has no setting and starts nothing.
+The tab **Files** shows the text files of the blocks, to edit, create and rename them without another program. It reads the folder `emir_runs` of the work area; the line at the top names the path. It has no setting and starts nothing.
 
 ![Files tab with a modified file](docs/screenshots/files_tab.png)
 
@@ -868,7 +868,7 @@ The tab **Files** shows the text files of the blocks, to edit them without anoth
 - **Files in the list:** only files directly in the block folder. Sub-folders hold run output and are not looked into. Folders whose name begins with a dot are no blocks.
 - **Grey files** are not opened: larger than 2 MiB, binary, or not readable. The tool tip gives the reason.
 - **Links:** a link is marked with `(link)`. Saving writes the file it leads to.
-- **Rescan** reads the folders again, for example after a file was added. The open file and its unsaved text stay.
+- **Rescan** reads the folders again, for example after another program added a file. The open file and its unsaved text stay.
 
 ### Editing
 
@@ -880,18 +880,32 @@ The tab **Files** shows the text files of the blocks, to edit them without anoth
 - **Read-only:** a file is shown with a notice and cannot be edited when it, or its folder, has no write permission.
 - **Log:** every saved file gives the line `saved <path>, <n> bytes` in the log below the first two tabs. The log therefore shows which inputs were edited before a run.
 
+### New files and new names
+
+Both buttons are at the top of the tab, left of **Rescan**.
+
+- **New file…** (Ctrl+N): select a block, or a file of it. Type the name, **Create**. The file is empty and open in the editor. The status bar says `created <block>/<file>`.
+- **Rename…** (F2): select a file. Type the new name, **Rename**. The status bar says `renamed <block>/<old> to <new>`. The file stays in its folder.
+- **Names:** no `/`, no control character, no blank at the start or end, at most 255 bytes. Blanks inside are allowed.
+- **Nothing is replaced:** a name that a file, a folder or a link has already is refused. A refused name is asked again, with the reason. **Cancel** changes nothing.
+- **Unsaved text:** **New file…** asks about it first. **Rename…** keeps it in the editor, and **Save** then writes the new name.
+- **Links:** the link gets the new name, not the file it leads to.
+- **During a run,** the files of the block the run works in cannot be renamed. The tool tip says so. New files are possible.
+- **The setup does not follow.** When a field names the old file, for example **RA Tcl file**, correct the field too. Until then the tab **Run** shows the missing file as a problem.
+- **Log:** `created <path>` and `renamed <path> to <path>`, as for saved files.
+
 ### Questions about unsaved text
 
 | Case | Choices |
 |---|---|
-| Another file is opened, the window is closed, or **Rescan** is pressed after a change of the work area | **Save**, **Discard**, **Cancel**. Cancel changes nothing: an active run goes on and the window stays open |
+| Another file is opened, **New file…** is pressed, the window is closed, or **Rescan** is pressed after a change of the work area | **Save**, **Discard**, **Cancel**. Cancel changes nothing: an active run goes on and the window stays open |
 | A run is started on the tab **Preprocessing** or **Run** | **Save and run**, **Run without saving**, **Cancel**. The run reads the file on disk. When saving fails, the run is not started |
 | The file was changed on disk, and it is modified here | **Reload** or **Keep mine**. After **Keep mine**, Save asks before it overwrites the file |
 | The file was changed on disk, and **Save** is pressed | **Overwrite**, **Reload** or **Keep mine, do not save** |
 | The file was deleted on disk, and **Save** is pressed | **Create** or **Cancel**. The text stays in the editor until then |
 
 - **Changes on disk:** a file that was changed by another program is read again without a question when nothing is modified here. An EM/IR run with time windows changes one line of `ra.ratcl`.
-- **When the tab looks at the disk:** when it comes to the front, at a click on the open file, at **Rescan** and **Save**, and at the end of a run while the tab is shown. It does not watch the file in between.
+- **When the tab looks at the disk:** when it comes to the front, at a click on the open file, at **Rescan**, **Save** and **Rename…**, and at the end of a run while the tab is shown. It does not watch the file in between.
 - **Work area:** the tab follows the field **Work area** only while it is shown. With unsaved text it keeps the old folder and says so in the status bar, without a question. It changes to the new folder by itself after the file was saved, or at once with **Rescan**, which asks about the text.
 
 ### Limits of the editor
@@ -899,7 +913,8 @@ The tab **Files** shows the text files of the blocks, to edit them without anoth
 - **New file on every save:** a hard link to the file is separated from it, and the group of the file may become that of the folder.
 - **Long lines:** a file with one very long line without a line break is slow to show.
 - **Size:** files over 2 MiB are not opened.
-- **One file at a time,** and no way to create, rename or delete a file.
+- **One file at a time,** and no way to delete a file or move it to another folder.
+- **Rename while another program writes:** a version saved under the old name in the very moment of the rename can be lost. On a file system without hard links, a file that appears under the new name in that moment can be replaced.
 
 ## Checks and step statuses
 
@@ -1037,7 +1052,7 @@ Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` wi
 | `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, stop time, whether the text waveform file was asked for, checks |
 | `<work area>/emirtool_runs/written.json` | hashes of the files EMIRTool wrote |
 | instance file, signal file, deck, output directory | in the EMIR folder, paths from the setup |
-| `<work area>/emir_runs/<block>/<file>` | the text files saved with **Save** in the tab **Files** |
+| `<work area>/emir_runs/<block>/<file>` | the text files saved with **Save** in the tab **Files**; an empty file after **New file…** |
 
 The config file `emir.cfg` is not among them: EMIRTool never writes it. Missing directories of these files are created, except the verification folder and folders in it. The records hold no values of environment variables except `XA_SSL2`. All other files come from the tools.
 
@@ -1066,7 +1081,7 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 
 **Files: synthetic folders only.** The tab **Files** was tested on macOS with Python 3.9 on folders written for the tests. It has not run on the server, on Linux or on a network file system.
 
-**Not verified.** The engineer has tested an earlier version on the server; version 0.16.0 has not been run with the real tools. That `xcalibre` reads the `emir.cfg` at the top of the work area is the engineer's description. The stub models it: in the tests it reads the file from a folder they name. The development tests ran on macOS with Python 3.9; the functions to try on the server are listed in [First run on the server](#first-run-on-the-server).
+**Not verified.** The engineer has tested an earlier version on the server; version 0.17.0 has not been run with the real tools. That `xcalibre` reads the `emir.cfg` at the top of the work area is the engineer's description. The stub models it: in the tests it reads the file from a folder they name. The development tests ran on macOS with Python 3.9; the functions to try on the server are listed in [First run on the server](#first-run-on-the-server).
 
 **Open questions for the engineer**
 
@@ -1129,7 +1144,7 @@ A checklist of the functions, done in the window. Do the rows in this order: eac
 | 5. Extraction | Step **Parasitic extraction**: uncheck **Give the config file (power SPF file)**. **Run steps** (Ctrl+R). When a question lists existing files: **Overwrite** if they may be deleted | The status bar reads `PREP PASS: 3 of 3 steps ok`. The column **Last run** reads `ok` for the three steps. The line below **SPF file** shows the file of today, `…C.spf`, and `exists` |
 | 6. Power SPF file | Uncheck **CDL netlist** and **GDS stream**. Step **Parasitic extraction**: check **Give the config file (power SPF file)**. **Run steps** | Before the run: the line below **Config file** reads `exists`, and **Command** ends with `-cfg emir.cfg`. After it: `PREP PASS: 1 of 1 steps ok`, and the line below **Power SPF file** shows the file of today, `…C.pwr.spf` |
 | 7. Stimulus files | Check **Instance file**, **Signal file** and **Vector file** only. Fill in their forms until the badge at the top right begins with `No problems`. **Run steps** | `PREP PASS: 3 of 3 steps ok`. In the step **Instance file**, **Comparison** reads `same pins in the same order`. The three files in `emir_runs/<cell>` equal the copies |
-| 8. Files of a block | Tab **Files**: click `ra.ratcl` of the block, add the line `# check`, **Save** (Ctrl+S). Click another file, then `ra.ratcl` again. Take the line out, **Save** | The status bar reads `saved <cell>/ra.ratcl, … bytes`. The line is there after the click back |
+| 8. Files of a block | Tab **Files**: click the block of the cell. **New file…**, type `check.txt`, **Create**. Type a line, **Save** (Ctrl+S). **Rename…**, type `check2.txt`, **Rename** | The status bar reads, one after the other, `created <cell>/check.txt`, `saved <cell>/check.txt, … bytes` and `renamed <cell>/check.txt to check2.txt`. The list shows `check2.txt` and no `check.txt`; the line is still in the editor. Delete `check2.txt` by hand afterwards |
 | 9. Deck | Tab **Run**: select **EM/IR run** and fill in the form. Read **Deck** on the right, or press **Deck…** | The badge begins with `No problems`; warnings may follow. The deck matches the one written by hand |
 | 10. Initial run | Select **Initial run**, check **Text waveform file (.out) for the tab Waves**, **Run XA** (Ctrl+R) | The status bar begins with `RUN PASS`, or with `RUN UNVERIFIED: run.done_text is not set` as long as **Completion text** is empty |
 | 11. Waveform file | Tab **Waves**: **Last run**, select the file, **Check waveform file** | The list shows the `.out` file. The last line of the dialog begins with `WAVES PASS` |
@@ -1231,6 +1246,9 @@ A checklist of the functions, done in the window. Do the rows in this order: eac
 | "the second table cannot be used: …" | the text names the fault in that table. Choose another one under **Shapes from** or **Ends from**, or `none` |
 | "The folder …/emir_runs does not exist yet" on the tab **Files** | **Work area** names another folder, or the block folders are kept elsewhere. Correct the field; the tab reads no other folder |
 | A file or block is missing on the tab **Files** | press **Rescan**. Files in sub-folders of a block are not listed |
+| "The name … is taken by …" after **New file…** or **Rename…** | the folder holds that name already, perhaps as a sub-folder, which the list does not show. Choose another name |
+| **Rename…** is grey on the tab **Files** | the tool tip gives the reason: no file is selected, or a run works in this block |
+| "Not created: … Permission denied" or "Not renamed: … Permission denied" | the block folder is not writable for you |
 | "Read-only: no write permission in the folder …" on the tab **Files** | saving makes a new file in the block folder, so the folder must be writable too |
 | "setup … is not valid JSON" | the file is left as it is. Correct it, or move it away to start with the defaults |
 
@@ -1257,13 +1275,13 @@ A checklist of the functions, done in the window. Do the rows in this order: eac
 | `emirtool/wavefile.py` | reader of the text waveform file, arithmetic of the curves (imports numpy; no module besides this one and `asciimap.py` does) |
 | `emirtool/waves.py`, `waveshape.py` | files, units, check and window row of the tab **Waves**; **Describe file** |
 | `emirtool/background.py` | threads of the tabs **Waves** and **Results** |
-| `emirtool/blockfiles.py` | text files of the block folders: list, reading, writing, the name `emir_runs` |
+| `emirtool/blockfiles.py` | text files of the block folders: list, reading, writing, new files, new names, the name `emir_runs` |
 | `emirtool/cli.py` | command line |
 | `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py`, `waves_tab.py`, `results_tab.py` and `editor_tab.py` (tab **Files**), `results_view.py` with `results_parts.py` (the results viewer of both windows), `viewer.py` and `viewerwindow.py` (its window of its own), `plotwidget.py` (plot), `mapwidget.py` (map), `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
 | `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` and `viewer_driver.py` (run the two windows as programs of their own), `mapfiles.py` and `wavefiles.py` (synthetic result and waveform files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (799 tests, about 220 s):
+**Tests** (846 tests, about 240 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests

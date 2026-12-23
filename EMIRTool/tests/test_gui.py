@@ -43,6 +43,7 @@ from emirtool.setup import Setup  # noqa: E402
 
 # messages of the offscreen platform plugin itself
 IGNORED_QT = ("This plugin does not support propagateSizeHints()", "This plugin does not support raise()",
+              "This plugin does not support setParent!",
               "This plugin does not support grabbing the keyboard")
 APP = None
 
@@ -84,6 +85,8 @@ class GuiBase(FlowDir):
         self.answers = []                            # keys to answer with, in order
         self.shown = []                              # (title, text) of the text dialogs
         self.notes = []                              # their notes, same order
+        self.file_names = []                         # answers to a question for a text, in order; None = Cancel
+        self.asked_names = []                        # (title, value, error) of these questions
         self.file = ""                               # what the file dialog returns
         self.win = None
         self.setup_path = self.path("emirtool.json")
@@ -119,6 +122,11 @@ class GuiBase(FlowDir):
             self.assertIn(key, [k for k, _ in choices])
             return key
         w.ask = ask
+
+        def ask_text(title, text, value, error, ok):
+            self.asked_names.append((title, value, error))
+            return self.file_names.pop(0)
+        w.ask_text = ask_text
         w.choose_file = lambda title, start, directory=False: self.file
         w.show_text = lambda title, text, note="": (self.shown.append((title, text)), self.notes.append(note))
         w.show()

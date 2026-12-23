@@ -2,6 +2,7 @@
 those of test_gui.py: a Qt message, an exception in a slot or a text on stderr fails the test."""
 import os
 import stat
+import sys
 import unittest
 
 import test_gui
@@ -29,6 +30,7 @@ class Services(object):
 
     def __init__(self, case):
         self.case, self.answers, self.asked, self.during = case, [], [], None
+        self.names, self.named = [], []           # answers to ask_text and (title, text, value, error) of its calls
 
     def ask(self, title, text, choices):
         self.asked.append((title, text))
@@ -37,6 +39,14 @@ class Services(object):
         key = self.answers.pop(0)
         self.case.assertIn(key, [k for k, _ in choices])
         return key
+
+
+    def ask_text(self, title, text, value, error, ok):
+        self.named.append((title, text, value, error))
+        if self.during:
+            self.during()
+        name = self.names.pop(0)
+        return name() if callable(name) else name
 
 
 class Tab(GuiBase):
@@ -51,7 +61,7 @@ class Tab(GuiBase):
 
     def tearDown(self):
         if self.window is not None:
-            self.assertEqual(self.services.answers, [], "a question was not asked")
+            self.assertEqual(self.services.answers + self.services.names, [], "a question was not asked")
             self.window.close()
             self.window.deleteLater()
             test_gui.APP.sendPostedEvents(None, 0)
@@ -560,6 +570,269 @@ class Find(Tab):
         self.assertFalse(t.find_next())
         self.assertEqual((self.said(), t.edit.textCursor().selectedText()), ("Not found: absent", "net"))
         self.assertFalse(t.has_unsaved())
+
+
+class NewFile(Tab):
+    def test_button(self):
+        t = self.tab()
+        self.assertEqual((t.new_btn.isEnabled(), t.new_btn.toolTip()), (
+            False, "Select a block, or a file of it: the new file goes there"))
+        self.assertFalse(t.new_file())
+        self.assertEqual((self.said(), t.last_error), (
+            "Not created: select a block, or a file of it: the new file goes there", True))
+        t.select_block("blk_b")
+        self.assertEqual((t.new_btn.isEnabled(), t.new_btn.toolTip()), (
+            True, "Create an empty file in the block blk_b (Ctrl+N)"))
+        self.click(self.ra)
+        self.assertEqual(t.new_btn.toolTip(), "Create an empty file in the block blk_a (Ctrl+N)")
+        t.rescan()
+        self.assertTrue(t.new_btn.isEnabled())
+        t.set_root(None)
+        self.assertFalse(t.new_btn.isEnabled() or t.rename_btn.isEnabled())
+
+    def test_selected_block_stays_after_rescan(self):
+        t = self.tab()
+        t.select_block("blk_b")
+        t.rescan()
+        self.assertIs(t.tree.currentItem(), t.tree.blocks["blk_b"])
+        self.assertTrue(t.new_btn.isEnabled())
+
+    def test_new_file(self):
+        t = self.tab()
+        made = []
+        t.created.connect(made.append)
+        t.select_block("blk_b")
+        self.services.names = ["my notes.txt"]
+        t.new_btn.click()
+        path = self.path("emir_runs/blk_b/my notes.txt")
+        self.assertEqual((t.path, self.selected(), made), (path, path, [path]))
+        self.assertEqual((self.on_disk(path), t.edit.text(), t.has_unsaved()), (b"", "", False))
+        self.assertEqual((self.said(), t.name.full_text()), ("created blk_b/my notes.txt", "blk_b/my notes.txt"))
+        self.assertIs(self.window.focusWidget(), t.edit)
+        self.assertEqual(self.services.named, [("New file", "Name of the new file in the block blk_b:", "", "")])
+        self.type("line")
+        self.assertTrue(t.save())
+        self.assertEqual(self.on_disk(path), b"line")
+
+    def test_unsaved_text(self):
+        for answer, asked, disk in (("cancel", 0, RA), ("save", 1, b"x" + RA), ("discard", 1, RA)):
+            with self.subTest(answer):
+                if self.window is not None:
+                    self.window.close()
+                    os.unlink(self.path("emir_runs/blk_a/new"))
+                self.write("emir_runs/blk_a/ra.ratcl", RA)
+                t = self.tab(self.ra)
+                self.type("x")
+                self.services.answers, self.services.names = [answer], ["new"] * asked
+                self.assertEqual(t.new_file(), bool(asked))
+                self.assertEqual(self.services.asked, [
+                    ("Unsaved changes", "blk_a/ra.ratcl is modified. Save it before creating a file?")])
+                self.assertEqual((len(self.services.named), self.on_disk(self.ra)), (asked, disk))
+                self.assertEqual(os.path.exists(self.path("emir_runs/blk_a/new")), bool(asked))
+                if not asked:
+                    self.assertEqual((t.path, t.edit.text()), (self.ra, "x" + RA.decode()))
+                    self.write("emir_runs/blk_a/new", b"")
+
+    def test_discard_then_no_name(self):
+        """Nothing is dropped before the new file is there."""
+        t = self.tab(self.ra)
+        self.type("x")
+        self.services.answers, self.services.names = ["discard"], [None]
+        self.assertFalse(t.new_file())
+        self.assertEqual((t.path, t.edit.text(), t.has_unsaved()), (self.ra, "x" + RA.decode(), True))
+
+    def test_refused_name_is_asked_again(self):
+        t = self.tab(self.ra)
+        self.services.names = ["", "a/b", "xa.cfg", "out", None]
+        self.assertFalse(t.new_file())
+        self.assertEqual([(v, e) for _, _, v, e in self.services.named], [
+            ("", ""), ("", "The name is empty."), ("a/b", "The name holds a /: it is a name, not a path."),
+            ("xa.cfg", "The name xa.cfg is taken by a file."), ("out", "The name out is taken by a folder.")])
+        self.assertEqual((t.path, self.on_disk(self.cfg)), (self.ra, b"option 1\n"))
+        self.assertEqual(sorted(os.listdir(self.path("emir_runs/blk_a"))), ["core.bin", "out", "ra.ratcl", "xa.cfg"])
+
+    @unittest.skipIf(ROOT_USER, "root may write everywhere")
+    def test_folder_without_write_permission(self):
+        t = self.tab(self.ra)
+        os.chmod(self.path("emir_runs/blk_a"), 0o555)
+        self.addCleanup(os.chmod, self.path("emir_runs/blk_a"), 0o755)
+        self.services.names = ["new", "new"]
+        self.assertFalse(t.new_file())
+        self.assertEqual((self.said(), t.last_error), ("Not created: new is not created: Permission denied", True))
+        self.assertFalse(t.rename_file())
+        self.assertEqual(self.said(), "Not renamed: ra.ratcl is not renamed: Permission denied")
+        self.assertEqual(t.path, self.ra)
+
+    def test_another_folder_waits(self):
+        """The next file that is shown would change the folder."""
+        t = self.tab(self.ra)
+        self.type("x")
+        t.set_root(self.path("other"))
+        self.assertFalse(t.new_file())
+        self.assertIn("Still showing", self.said())
+        self.assertEqual((self.services.asked, self.services.named), ([], []))
+
+    def test_nothing_else_happens_during_the_question(self):
+        t = self.tab(self.ra)
+        self.services.during = lambda: self.assertEqual(
+            [t.new_file(), t.rename_file(), t.set_root(self.path("other")), t.save(), t.rescan()], [False] * 5)
+        self.services.names = [None, None]
+        self.assertFalse(t.new_file() or t.rename_file())
+        self.assertEqual((t.root, len(self.services.named)), (self.path("emir_runs"), 2))
+
+
+class Rename(Tab):
+    def test_button(self):
+        t = self.tab()
+        t.select_block("blk_a")
+        self.assertEqual((t.rename_btn.isEnabled(), t.rename_btn.toolTip()), (False, "Select a file to rename it"))
+        self.assertFalse(t.rename_file())
+        self.assertEqual((self.said(), t.last_error), ("Not renamed: select a file to rename it", True))
+        self.click(self.ra)
+        self.assertEqual((t.rename_btn.isEnabled(), t.rename_btn.toolTip()), (
+            True, "Give blk_a/ra.ratcl another name (F2)"))
+
+    def test_grey_file(self):
+        """It cannot be selected, so Rename never means it."""
+        t = self.tab()
+        t.select_block("blk_a")
+        self.click(self.path("emir_runs/blk_a/core.bin"))
+        self.assertFalse(t.rename_btn.isEnabled())
+        self.click(self.cfg)
+        self.click(self.path("emir_runs/blk_a/core.bin"))
+        self.assertEqual((self.selected(), t.rename_btn.toolTip()), (
+            self.cfg, "Give blk_a/xa.cfg another name (F2)"))
+
+    def test_open_file(self):
+        t = self.tab(self.ra)
+        seen = []
+        t.renamed.connect(lambda old, new: seen.append((old, new)))
+        self.services.names = ["my rules.ratcl"]
+        t.rename_btn.click()
+        new = self.path("emir_runs/blk_a/my rules.ratcl")
+        self.assertEqual((t.path, self.selected(), seen), (new, new, [(self.ra, new)]))
+        self.assertEqual((self.said(), t.name.full_text()), (
+            "renamed blk_a/ra.ratcl to my rules.ratcl", "blk_a/my rules.ratcl"))
+        self.assertEqual(self.services.named, [("Rename", "New name of blk_a/ra.ratcl:", "ra.ratcl", "")])
+        self.assertFalse(os.path.exists(self.ra) or t.has_unsaved())
+        t.shown()
+        self.assertEqual((t.news(), t.edit.text()), ("", RA.decode()))      # no change by another program
+
+    def test_open_file_with_unsaved_text(self):
+        t = self.tab(self.ra)
+        self.type("x")
+        self.services.names = ["new.ratcl"]
+        self.assertTrue(t.rename_file())
+        new = self.path("emir_runs/blk_a/new.ratcl")
+        self.assertEqual((t.edit.text(), t.has_unsaved(), t.mark.isVisible()), ("x" + RA.decode(), True, True))
+        self.assertEqual((t.name.full_text(), self.on_disk(new)), ("blk_a/new.ratcl", RA))
+        t.shown()
+        self.assertTrue(t.save())
+        self.assertEqual((self.services.asked, self.on_disk(new)), ([], b"x" + RA))
+        self.assertFalse(os.path.exists(self.ra))
+
+    def test_another_file_than_the_open_one(self):
+        t = self.tab(self.ra)
+        self.type("x")
+        t.tree.select(t.tree.files[self.cfg])
+        self.services.names = ["xa2.cfg"]
+        self.assertTrue(t.rename_file())
+        new = self.path("emir_runs/blk_a/xa2.cfg")
+        self.assertEqual((t.path, t.edit.text(), t.has_unsaved(), self.selected()), (
+            self.ra, "x" + RA.decode(), True, new))
+        self.assertEqual((self.on_disk(new), os.path.exists(self.cfg)), (b"option 1\n", False))
+
+    def test_refused_name_is_asked_again(self):
+        t = self.tab(self.ra)
+        self.services.names = ["xa.cfg", "ra.ratcl", None]
+        self.assertFalse(t.rename_file())
+        self.assertEqual([(v, e) for _, _, v, e in self.services.named], [
+            ("ra.ratcl", ""), ("xa.cfg", "The name xa.cfg is taken by a file."),
+            ("ra.ratcl", "This is the present name.")])
+        self.assertEqual((t.path, self.on_disk(self.ra), self.on_disk(self.cfg)), (self.ra, RA, b"option 1\n"))
+
+    def test_changed_on_disk(self):
+        for answer in ("reload", "keep"):
+            with self.subTest(answer):
+                if self.window is not None:
+                    self.window.close()
+                self.write("emir_runs/blk_a/ra.ratcl", RA)
+                t = self.tab(self.ra)
+                self.type("x")
+                self.write("emir_runs/blk_a/ra.ratcl", b"other\n")
+                self.services.answers, self.services.names = [answer], ["new"]
+                self.assertTrue(t.rename_file())
+                new = self.path("emir_runs/blk_a/new")
+                self.assertEqual((t.path, self.on_disk(new)), (new, b"other\n"))
+                self.assertEqual(t.edit.text(), "other\n" if answer == "reload" else "x" + RA.decode())
+                t.shown()                                                   # `Keep mine` holds
+                if answer == "keep":
+                    self.services.answers = ["cancel"]                      # and Save still asks before it overwrites
+                    self.assertFalse(t.save())
+                self.assertEqual((self.on_disk(new), len(self.services.asked)), (b"other\n", 1 + (answer == "keep")))
+                os.unlink(new)
+
+    def test_changed_during_the_question(self):
+        """The rename must not hide a change by another program."""
+        t = self.tab(self.ra)
+        self.services.names = [lambda: self.write("emir_runs/blk_a/ra.ratcl", b"other\n") and "new"]
+        self.assertTrue(t.rename_file())
+        t.shown()
+        self.assertEqual((t.edit.text(), t.news()), ("other\n", "reloaded: changed on disk: blk_a/new"))
+
+    def test_deleted(self):
+        t = self.tab(self.ra)
+        os.unlink(self.ra)
+        self.assertFalse(t.rename_file())
+        self.assertIn("was deleted on disk", self.said())
+        self.assertEqual((self.services.named, t.path, t.has_unsaved()), ([], self.ra, True))
+        t.tree.select(t.tree.files[self.cfg])
+        self.services.names = [lambda: os.unlink(self.cfg) or "new"]
+        self.assertFalse(t.rename_file())
+        self.assertIn("does not exist", self.said())
+
+    def test_deleted_during_the_question(self):
+        t = self.tab(self.ra)
+        self.services.names = [lambda: os.unlink(self.ra) or "new"]
+        self.assertFalse(t.rename_file())
+        self.assertIn("was deleted on disk", self.said())
+        self.assertTrue(t.has_unsaved())
+
+    def test_link(self):
+        link = self.path("emir_runs/blk_b/l.ratcl")
+        os.symlink(self.ra, link)
+        t = self.tab(link)
+        self.type("x")
+        self.services.names = ["m.ratcl"]
+        self.assertTrue(t.rename_file())
+        new = self.path("emir_runs/blk_b/m.ratcl")
+        self.assertEqual((os.readlink(new), os.path.lexists(link), self.on_disk(self.ra)), (self.ra, False, RA))
+        self.assertTrue(t.save())
+        self.assertEqual((os.path.islink(new), self.on_disk(self.ra)), (True, b"x" + RA))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "this file system takes no undecodable names")
+    def test_undecodable_name(self):
+        path = self.write("emir_runs/blk_a/" + os.fsdecode(b"a\xff.txt"), b"1\n")
+        t = self.tab(path)
+        self.services.names = ["b.txt"]
+        self.assertTrue(t.rename_file())
+        self.assertEqual(self.on_disk(self.path("emir_runs/blk_a/b.txt")), b"1\n")
+
+    def test_block_of_a_run(self):
+        t = self.tab(self.ra)
+        os.symlink(self.path("emir_runs/blk_a"), self.path("emir_runs/blk_l"))
+        t.rescan()
+        for busy, blocked in ((["emir_runs/blk_a"], True), (["emir_runs/blk_a/out"], True), (["emir_runs/blk_l"], True),
+                              (["verification", "emir_runs/blk_b"], False), (["emir_runs"], False), ([], False)):
+            with self.subTest(busy):
+                t.set_busy([self.path(b) for b in busy])
+                self.assertEqual((t.rename_btn.isEnabled(), t.new_btn.isEnabled()), (not blocked, True))
+                if blocked:
+                    self.assertEqual(t.rename_btn.toolTip(), "The active run works in the block blk_a: rename its "
+                                                             "files after the run")
+                    self.assertFalse(t.rename_file())
+                    self.assertIn("Not renamed: the active run", self.said())
+        self.assertEqual(self.services.named, [])
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ class Tab(GuiBase):
         if self.win is not None and self.win.isVisible() and self.win.files.has_unsaved():
             self.answers = ["discard"] + (["stop"] if self.win.running else [])
         super(Tab, self).tearDown()
-        self.assertEqual(self.answers, [], "a question was not asked")
+        self.assertEqual(self.answers + self.file_names, [], "a question was not asked")
 
     def files(self, open_=None, w=None):
         """The window on the Files tab."""
@@ -45,6 +45,7 @@ class Tab(GuiBase):
         w.tabs.setCurrentIndex(FILES)
         if open_:
             self.assertTrue(w.files.open_file(open_))
+            w.files.tree.select(w.files.tree.files[open_])                # as after a click
         return w.files
 
     def edited(self, w=None, text="#x\n"):
@@ -240,6 +241,7 @@ class Window(Tab):
         t.open_find()
         test_gui.APP.processEvents()
         self.assertEqual((w.width(), w.height()), (1200, 820))
+        self.assertTrue(t.new_btn.isVisible() and t.rename_btn.isVisible())
         for x in t.findChildren(QtWidgets.QLabel) + t.findChildren(QtWidgets.QAbstractButton):
             if x.isVisible() and not isinstance(x, ElidedLabel) and not (
                     isinstance(x, QtWidgets.QLabel) and x.wordWrap()):
@@ -247,6 +249,12 @@ class Window(Tab):
         w.resize(760, 480)
         test_gui.APP.processEvents()
         self.assertEqual((w.width(), w.height()), (760, 480))
+        buttons = (t.new_btn, t.rename_btn, t.rescan_btn)
+        for b in buttons:                                                 # whole, side by side and inside the tab
+            self.assertGreaterEqual(b.width(), b.minimumSizeHint().width(), b.text())
+            self.assertTrue(t.rect().contains(b.geometry()), b.text())
+        self.assertEqual([b.x() for b in buttons], sorted(b.x() for b in buttons))
+        self.assertLess(t.rename_btn.geometry().right(), t.rescan_btn.x())
 
 
 class Save(Tab):
@@ -523,6 +531,116 @@ class Close(Tab):
         self.answers = ["discard", "stop"]
         self.assertTrue(w.close())
         self.assertEqual(self.titles(), ["Unsaved changes", "A run is active"])
+
+
+class NewNames(Tab):
+    """New file and Rename in the window."""
+
+    def lines(self):
+        return [x for x in self.win.panel.log.lines() if x.startswith(("created ", "renamed ", "saved "))]
+
+    def test_scratch_file_with_keys_log_and_status_bar(self):
+        """The steps of the check list in the README."""
+        w = self.ready()
+        t = self.files()
+        w.activateWindow()
+        w.prep.table.setFocus()
+        self.file_names = ["check.txt", "check2.txt"]
+        QtTest.QTest.keyClick(t.tree, KEY.Key_N, CTRL)
+        self.assertEqual(self.said(), "created mycell/check.txt")
+        self.assertIs(w.focusWidget(), t.edit)
+        QtTest.QTest.keyClicks(t.edit, "one line")
+        QtTest.QTest.keyClick(t.edit, KEY.Key_S, CTRL)
+        self.assertEqual(self.said(), "saved mycell/check.txt, 8 bytes")
+        QtTest.QTest.keyClick(t.edit, KEY.Key_F2)
+        self.assertEqual(self.said(), "renamed mycell/check.txt to check2.txt")
+        old, new = self.path("emir_runs/mycell/check.txt"), self.path("emir_runs/mycell/check2.txt")
+        self.assertEqual((new in t.tree.files, old in t.tree.files, self.on_disk(new)), (True, False, b"one line"))
+        self.assertEqual(self.lines(), ["created " + old, "saved %s, 8 bytes" % old, "renamed %s to %s" % (old, new)])
+        self.assertEqual(self.asked, [])
+
+    def test_keys_only_while_the_tab_is_shown(self):
+        w = self.ready()
+        self.files(self.ra)
+        w.activateWindow()
+        for k in OTHER_TABS:
+            w.tabs.setCurrentIndex(k)
+            for key, mod in ((KEY.Key_N, CTRL), (KEY.Key_F2, QtCore.Qt.KeyboardModifier.NoModifier)):
+                QtTest.QTest.keyClick(w.tabs, key, mod)
+        self.assertEqual((self.asked_names, self.lines()), ([], []))
+
+    def test_dialog(self):
+        """The dialog behind ask_text: field, reason, OK, Esc. exec_ is replaced: nothing waits."""
+        from emirtool.gui import mainwindow
+        w = self.ready()
+        seen = []
+
+        def drive(typed, key):
+            def run(dlg):
+                dlg.show()
+                test_gui.APP.processEvents()
+                seen.append((dlg.windowTitle(), dlg.edit.text(), dlg.edit.selectedText(), dlg.error.isVisible(),
+                             dlg.error.text(), dlg.ok_btn.text()))
+                QtTest.QTest.keyClicks(dlg.edit, typed)
+                QtTest.QTest.keyClick(dlg.edit, key)
+                self.assertFalse(dlg.isVisible())
+                return dlg.result()
+            return mock.patch.object(mainwindow, "exec_", run)
+        with drive("b.txt", KEY.Key_Return):
+            self.assertEqual(w._name_dialog("Rename", "New name:", "a.txt", "", "Rename"), "b.txt")
+        with drive("", KEY.Key_Return):
+            self.assertEqual(w._name_dialog("New file", "Name:", "", "The name is empty.", "Create"), "")
+        with drive("b.txt", KEY.Key_Escape):
+            self.assertIsNone(w._name_dialog("Rename", "New name:", "a.txt", "", "Rename"))
+        self.assertEqual(seen[:2], [("Rename", "a.txt", "a.txt", False, "", "Rename"),
+                                    ("New file", "", "", True, "The name is empty.", "Create")])
+
+    def test_during_the_xa_run(self):
+        """The block of the run is the one at its start, also after another cell was entered."""
+        os.environ["FAKE_XA"] = "sleep=1"
+        w = self.in_block()
+        t = self.files(self.ra)
+        self.assertTrue(t.rename_btn.isEnabled())
+        w.tabs.setCurrentIndex(RUN)
+        w.panel.run_btn.click()
+        self.assertEqual(w.running, "run", self.status())
+        w.setup.run.rundir = "emir_runs/blk_b"
+        w.changed()
+        self.settle()
+        self.files()
+        self.assertEqual((t.rename_btn.isEnabled(), t.new_btn.isEnabled()), (False, True))
+        self.assertIn("active run works in the block mycell", t.rename_btn.toolTip())
+        t.tree.select(t.tree.files[self.deck])
+        self.assertTrue(t.rename_btn.isEnabled())
+        t.tree.select(t.tree.files[self.ra])
+        spin(lambda: not w.running)
+        self.assertTrue(t.rename_btn.isEnabled())
+
+    def test_during_the_preprocessing(self):
+        os.environ["FAKE_XCALIBRE"] = "sleep=0.5"
+        w = self.ready(**{"run.rundir": "emir_runs/{cell}"})
+        t = self.files(self.ra)
+        w.tabs.setCurrentIndex(0)
+        w.run()
+        self.assertTrue(w.running, self.status())
+        self.files()
+        self.assertFalse(t.rename_btn.isEnabled())
+        spin(lambda: not w.running)
+        self.assertTrue(t.rename_btn.isEnabled())
+
+    def test_setup_does_not_follow(self):
+        """A field that names the renamed file keeps its text, and the tab Run reports the missing file."""
+        w = self.in_block()
+        self.assertEqual(w.problems, [])
+        before = repr(w.setup)
+        self.files(self.ra)
+        self.file_names = ["other.ratcl"]
+        self.assertTrue(w.files.rename_file())
+        self.assertIn("ra.ratcl", before)
+        self.assertEqual(repr(w.setup), before)
+        w.tabs.setCurrentIndex(RUN)
+        self.assertTrue([p for p in w.problems if "ra.ratcl" in str(p)], w.problems)
+        self.assertFalse(w.panel.run_btn.isEnabled())
 
 
 if __name__ == "__main__":

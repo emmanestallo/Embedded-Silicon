@@ -13,7 +13,8 @@ Nothing here composes a command, a file text or a verdict: they come from prep.p
 runner.JobRunner, one chain at a time, whose event queue a QTimer polls; the tab Results reads and draws in threads of
 background.py, the tab Waves reads in one; every other action is short and runs in the GUI thread.
 
-ask, choose_file, show_text and pick_scope are plain attributes, so that tests and scripts can replace the dialogs.
+ask, ask_text, choose_file, show_text and pick_scope are plain attributes, so that tests and scripts can replace the
+dialogs.
 """
 import os
 import queue
@@ -22,6 +23,7 @@ import weakref
 
 from .. import blockfiles as F
 from .. import core
+from .. import deck as D
 from .. import extract as E
 from .. import libscan as S
 from .. import prep as P
@@ -39,7 +41,7 @@ from .results_tab import ResultsTab
 from .run_tab import RunTab
 from .runpanel import STATUS_COLOR, STATUS_TEXT, ProblemsDialog, RunPanel, tail_text
 from .waves_tab import WavesTab
-from .widgets import ElidedLabel, TextDialog, exec_, flag, shortcut, tool_button
+from .widgets import ElidedLabel, NameDialog, TextDialog, exec_, flag, shortcut, tool_button
 
 Qt = QtCore.Qt
 
@@ -71,6 +73,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.running = ""                 # tab whose chain is active: 'prep', 'run' or ''
         self.entries = {"prep": {}, "run": {}}    # tab -> {row key: [title, job, JobResult or None]}
         self._keys = {}                   # job id -> row key, of the active or last chain
+        self._run_folders = []            # folders of the active or last run, as they were at its start
         self.last_output = ""             # output directory of the last XA run
         self._dirty = False
         self._stopping = False            # stop_and_wait is running (a second close is ignored)
@@ -79,6 +82,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._problems_dialog = None
         self.dialogs = []                 # open text dialogs
         self.ask = self._ask_dialog       # ask(title, text, [(key, button text), ...]) -> key; the last one = Escape
+        self.ask_text = self._name_dialog         # ask_text(title, text, value, error, ok) -> text, None = cancelled
         self.choose_file = self._file_dialog      # choose_file(title, start, directory=False) -> path or ''
         self.show_text = self._text_dialog        # show_text(title, text, note='')
         self.pick_scope = lambda scopes: self.prep.scope_dialog(scopes)      # -> path or ''
@@ -140,6 +144,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.results = ResultsTab(self.setup, self)
         self.files = EditorTab(self)
         self.files.saved.connect(lambda path, size: self.log("saved %s, %d bytes" % (F.printable(path), size)))
+        self.files.created.connect(lambda path: self.log("created %s" % F.printable(path)))
+        self.files.renamed.connect(lambda old, new: self.log("renamed %s to %s" % (F.printable(old), F.printable(new))))
         self.files.settled.connect(lambda: self._refresh_timer.start())       # the tab follows the work area now
         pages = (self.prep, self.run_tab, self.waves, self.results, self.files)
         for k, (page, title) in enumerate(zip(pages, TITLES.values())):
@@ -286,6 +292,13 @@ class MainWindow(QtWidgets.QMainWindow):
         exec_(box)
         return next((key for b, key in made if b is box.clickedButton()), choices[-1][0])
 
+    def _name_dialog(self, title, text, value, error, ok):
+        dlg = NameDialog(title, text, value, error, ok, self)
+        try:
+            return dlg.edit.text() if exec_(dlg) else None
+        finally:
+            dlg.deleteLater()
+
     def _file_dialog(self, title, start, directory=False):
         if directory:
             return QtWidgets.QFileDialog.getExistingDirectory(self, title, start)
@@ -419,6 +432,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _update_buttons(self):
         self.panel.run_btn.setEnabled(not self.problems and not self.running)
         self.panel.stop_btn.setEnabled(bool(self.running))
+        self.files.set_busy(self._run_folders if self.running else ())
 
     def save(self):
         """Write the setup file when something changed; False when it could not be written."""
@@ -484,6 +498,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
             self.runner = runner_mod.JobRunner()
             self.jobs, self.running = jobs, which
+            self._run_folders = self._folders_of(jobs)
             self.message("Running %s in %s" % (("the preprocessing", self.setup.extraction.workdir) if which == "prep"
                                                else ("XA", jobs[0].cwd)))
             self.runner.submit_chain(jobs)
@@ -495,6 +510,14 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self._poll.isActive():
                 self.running = ""
             self._update_buttons()
+
+    def _folders_of(self, jobs):
+        """Where a run works: the folders its jobs start in, and the EMIR folder, whose files its steps read."""
+        found = [job.cwd for job in jobs]
+        try:
+            return found + [D.rundir(self.setup)]
+        except core.FlowError:                        # a step that does not need the field may run without it
+            return found
 
     def _inputs_saved(self):
         """Ask about the unsaved text of the tab Files; True when the run may start. Before the validation, which reads

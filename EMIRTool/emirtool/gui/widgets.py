@@ -598,6 +598,37 @@ class LogView(QtWidgets.QPlainTextEdit):
         return self.toPlainText().splitlines()
 
 
+class NameDialog(QtWidgets.QDialog):
+    """One line of text. error: why the last answer was refused."""
+
+    def __init__(self, title, text, value="", error="", ok="OK", parent=None):
+        super(NameDialog, self).__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(420)
+        lay = QtWidgets.QVBoxLayout(self)
+        label = QtWidgets.QLabel(text)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        lay.addWidget(label)
+        self.edit = QtWidgets.QLineEdit(value)
+        self.edit.selectAll()
+        lay.addWidget(self.edit)
+        self.error = QtWidgets.QLabel(error)
+        self.error.setObjectName("err")
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.setWordWrap(True)
+        self.error.setVisible(bool(error))
+        lay.addWidget(self.error)
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        self.ok_btn, self.cancel_btn = button(ok, self.accept), button("Cancel", self.reject)
+        self.ok_btn.setDefault(True)
+        row.addWidget(self.ok_btn)
+        row.addWidget(self.cancel_btn)
+        lay.addLayout(row)
+        self.edit.setFocus()
+
+
 class TextDialog(QtWidgets.QDialog):
     """Read-only text with a Copy button."""
 

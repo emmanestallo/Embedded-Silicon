@@ -5,20 +5,23 @@ the right. blockfiles.py reads and writes; here are the widgets and the question
 One file is open at a time. Its text is dropped only after Save or Discard, or once the new text has been read: when a
 file cannot be read again, the editor keeps what it shows. All work is done in the GUI thread (files of at most 2 MiB).
 
-The window calls set_root, select_block, shown, save and confirm_close. While a question is open they do nothing,
-because the timers of the window go on. The signal saved names every file that was written.
+The window calls set_root, select_block, set_busy, shown, save and confirm_close. While a question is open they do
+nothing, except set_busy, because the timers of the window go on. The signals saved, created and renamed name every file
+that was written, made or renamed.
 Texts for the status bar go to the window at once when the engineer did something here. What set_root and shown have to
 say is kept, and the window asks for it with news(): it may have something more important on its status bar.
 """
 import os
 from collections import OrderedDict
 from contextlib import contextmanager
+from dataclasses import replace
 
 from .. import blockfiles as F
+from .. import core
 from ..core import FlowError
 from . import theme
 from .qt import QtCore, QtGui, QtWidgets, Signal
-from .widgets import ElidedLabel, button, flag, hint, tool_button
+from .widgets import ElidedLabel, button, flag, hint, shortcut, tool_button
 
 Qt = QtCore.Qt
 
@@ -27,6 +30,7 @@ __all__ = ["EditorTab", "Editor", "FileTree"]
 CR = "\u240d"                                     # shown for a carriage return: a Qt text document cannot hold one
 TAB_WIDTH = 8                                     # characters
 PATH = Qt.ItemDataRole.UserRole                   # of a tree item: path of the file, None for a block
+FOLDER = Qt.ItemDataRole.UserRole + 1             # of the item of a block: path of the folder
 
 
 def _several(n, word):
@@ -208,6 +212,7 @@ class FileTree(QtWidgets.QTreeWidget):
             self.blocks[block.name] = top
             n = len(block.editable())
             top.setText(0, "%s (%d)" % (F.printable(block.name), n))
+            top.setData(0, FOLDER, block.path)
             top.setToolTip(0, block.why or "%s\n%s, %d not shown as text" % (
                 F.printable(block.path), _several(n, "text file"), len(block.files) - n))
             top.setDisabled(bool(block.why))
@@ -230,6 +235,19 @@ class FileTree(QtWidgets.QTreeWidget):
         self.setCurrentItem(item)
         self.scrollToItem(item)
 
+    def chosen_paths(self):
+        """(folder of the block, path of the file or None) of the selected item; (None, None) without one."""
+        item = next(iter(self.selectedItems()), None)
+        if item is None:
+            return None, None
+        return (item.parent() or item).data(0, FOLDER), item.data(0, PATH)
+
+    def select_paths(self, folder, path):
+        """Select a file, or else the block, that is still listed."""
+        item = self.files.get(path) or next((it for it in self.blocks.values() if it.data(0, FOLDER) == folder), None)
+        if item is not None:
+            self.select(item)
+
 
 # ======================================================================== the find bar
 class _FindField(QtWidgets.QLineEdit):
@@ -245,10 +263,13 @@ class _FindField(QtWidgets.QLineEdit):
 # ======================================================================== the tab
 class EditorTab(QtWidgets.QWidget):
     saved = Signal(str, int)                      # a file was written: its path and size in bytes
+    created = Signal(str)                         # a new file: its path
+    renamed = Signal(str, str)                    # old and new path
     settled = Signal()                            # nothing is unsaved any more, and set_root asked for another folder
 
     def __init__(self, services, parent=None):
-        """services: the window; services.ask(title, text, [(key, button text), ...]) -> key and, if there is one,
+        """services: the window; services.ask(title, text, [(key, button text), ...]) -> key,
+        services.ask_text(title, text, value, error, button text) -> text or None and, if there is one,
         services.message(text, error) are used."""
         super(EditorTab, self).__init__(parent)
         self.services = services
@@ -259,6 +280,7 @@ class EditorTab(QtWidgets.QWidget):
         self._lossy = False                       # the editor cannot hold the text of the open file exactly
         self._kept = None                         # signature on disk for which `Keep mine` was answered
         self._asking = False
+        self._busy = ()                           # folders a run works in, without links
         self.last_message, self.last_error = "", False
         self._quiet, self._unseen = False, False  # see news()
         lay = QtWidgets.QVBoxLayout(self)
@@ -276,6 +298,8 @@ class EditorTab(QtWidgets.QWidget):
         self._keys = ((QtGui.QKeySequence("Ctrl+S"), self.save), (QtGui.QKeySequence("Ctrl+F"), self.open_find),
                       (QtGui.QKeySequence("F3"), self.find_next),
                       (QtGui.QKeySequence("Shift+F3"), lambda: self.find_next(False)))
+        shortcut("Ctrl+N", self, self.new_file)   # work while the tab is on screen, wherever the focus is
+        shortcut("F2", self, self.rename_file)
         with self._quietly():
             self._scan()
         self._show_file()
@@ -288,6 +312,10 @@ class EditorTab(QtWidgets.QWidget):
         self.root_label = ElidedLabel("")
         self.root_label.setObjectName("name")
         row.addWidget(self.root_label, 1)
+        self.new_btn = tool_button("New file…", self.new_file, "", True)
+        self.rename_btn = tool_button("Rename…", self.rename_file, "", True)
+        row.addWidget(self.new_btn)
+        row.addWidget(self.rename_btn)
         self.rescan_btn = tool_button("Rescan", self.rescan, "Read the block folders and their file names again", True)
         row.addWidget(self.rescan_btn)
         return row
@@ -296,6 +324,7 @@ class EditorTab(QtWidgets.QWidget):
         self.stack = QtWidgets.QStackedWidget()
         self.tree = FileTree()
         self.tree.chosen.connect(self.open_file)
+        self.tree.itemSelectionChanged.connect(self._show_actions)
         self.empty = hint("")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.empty.setMargin(8)
@@ -409,9 +438,12 @@ class EditorTab(QtWidgets.QWidget):
         return self.last_message if unseen else ""
 
     def _ask(self, title, text, choices):
+        return self._wait_for(self.services.ask, title, text, choices)
+
+    def _wait_for(self, question, *args):
         self._asking = True
         try:
-            return self.services.ask(title, text, choices)
+            return question(*args)
         finally:
             self._asking = False
 
@@ -440,6 +472,17 @@ class EditorTab(QtWidgets.QWidget):
         on = self.has_unsaved()
         self.mark.setVisible(on)
         self.save_btn.setEnabled(on and not self.locked)
+
+    def _show_actions(self):
+        """New file and Rename, for the selected item."""
+        folder, path = self.tree.chosen_paths()
+        why = self._no_new_file()
+        self.new_btn.setEnabled(not why)
+        self.new_btn.setToolTip(_first_upper(why) or "Create an empty file in the block %s (Ctrl+N)" % F.printable(
+            os.path.basename(folder)))
+        why = self._no_rename()
+        self.rename_btn.setEnabled(not why)
+        self.rename_btn.setToolTip(_first_upper(why) or "Give %s another name (F2)" % self.short_name(path))
 
     def _show_position(self):
         line, column, _ = self.edit.place()
@@ -496,6 +539,7 @@ class EditorTab(QtWidgets.QWidget):
         return True
 
     def _scan(self):
+        chosen = self.tree.chosen_paths()
         found, why = None, "No folder with the block folders is set."
         if self.root is not None:
             try:
@@ -510,7 +554,9 @@ class EditorTab(QtWidgets.QWidget):
         self.stack.setCurrentWidget(self.empty if why else self.tree)
         self._say(why or "%s, %s" % (_several(len(found.blocks), "block"), _several(
             sum(len(b.editable()) for b in found.blocks), "text file")))
+        self.tree.select_paths(*chosen)
         self._select_open()
+        self._show_actions()
 
     def _select_open(self):
         if self.path in self.tree.files:
@@ -525,6 +571,111 @@ class EditorTab(QtWidgets.QWidget):
         current = self.tree.currentItem()
         if self.path is None and (current is None or current.parent() is not item):
             self.tree.select(item)
+        return True
+
+    # ================================================================ new files and new names
+    def set_busy(self, folders):
+        """The folders an active run works in: the files of their blocks keep their names until it has ended."""
+        folders = tuple(os.path.realpath(f) for f in folders)
+        if folders != self._busy:
+            self._busy = folders
+            self._show_actions()
+
+    def _no_new_file(self):
+        """Why there can be no new file now, '' when there can."""
+        return "" if self.tree.chosen_paths()[0] else "select a block, or a file of it: the new file goes there"
+
+    def _no_rename(self):
+        """Why the selected file cannot be renamed now, '' when it can. A grey file cannot be selected."""
+        folder, path = self.tree.chosen_paths()
+        if path is None:
+            return "select a file to rename it"
+        if any(core.inside(f, os.path.realpath(folder)) for f in self._busy):
+            return "the active run works in the block %s: rename its files after the run" % F.printable(
+                os.path.basename(folder))
+        return ""
+
+    def _name(self, title, text, value, ok, action):
+        """Ask for a name until action(name) takes it; its result, None after Cancel."""
+        error = ""
+        while True:
+            value = self._wait_for(self.services.ask_text, title, text, value, error, ok)
+            if value is None:
+                return None
+            try:
+                return action(value)
+            except F.NameRefused as e:
+                error = _first_upper(F.printable(str(e))) + "."
+
+    def new_file(self):
+        """An empty file in the selected block, open in the editor; False when there is none."""
+        if self._asking:
+            return False
+        why = self._no_new_file()
+        if why:
+            self._say("Not created: %s" % why, True)
+            return False
+        if self.wanted != self.root:              # the next file that is shown would change the folder
+            self._still_showing()
+            return False
+        folder = self.tree.chosen_paths()[0]
+        if not self._may_leave("creating a file"):
+            return False
+        try:
+            path = self._name("New file", "Name of the new file in the block %s:" % F.printable(
+                os.path.basename(folder)), "", "Create", lambda name: F.create(folder, name))
+        except FlowError as e:
+            self._say("Not created: %s" % F.printable(str(e)), True)
+            return False
+        if path is None:
+            return False
+        self.created.emit(path)
+        with self._quietly():
+            self._scan()
+        try:
+            text, state = F.read(path)
+        except FlowError as e:
+            self._say("created %s, not opened: %s" % (self.short_name(path), F.printable(str(e))), True)
+            return False
+        self._show_text(path, text, state)
+        self._select_open()
+        self.edit.setFocus()
+        self._say("created %s" % self.short_name())
+        return True
+
+    def rename_file(self):
+        """Another name for the selected file; the open file keeps its unsaved text. False when it has its old name."""
+        if self._asking:
+            return False
+        why = self._no_rename()
+        if why:
+            self._say("Not renamed: %s" % why, True)
+            return False
+        path = self.tree.chosen_paths()[1]
+        is_open = path == self.path
+        if is_open and not self._look_at_disk():
+            return False
+        old = self.short_name(path)
+        try:
+            new = self._name("Rename", "New name of %s:" % old, os.path.basename(path), "Rename",
+                             lambda name: F.rename(path, name))
+        except FlowError as e:
+            if is_open and isinstance(e, F.GoneError):
+                self._gone()
+            else:
+                self._say("Not renamed: %s" % F.printable(str(e)), True)
+            return False
+        if new is None:
+            return False
+        if is_open:                               # the rename is no change by another program
+            self.path, self._kept = new, F.carry(self._kept, new)
+            self.state = replace(self.state, signature=F.carry(self.state.signature, new))
+            self._show_file()
+        with self._quietly():
+            self._scan()
+        self.tree.select_paths(None, new)
+        self._say("renamed %s to %s" % (old, F.printable(os.path.basename(new))))
+        self.renamed.emit(path, new)
         return True
 
     # ================================================================ the open file
@@ -611,26 +762,30 @@ class EditorTab(QtWidgets.QWidget):
                 self._look_at_disk()
 
     def _look_at_disk(self):
+        """False when the file is gone or cannot be read."""
         if self.path is None:
-            return
+            return True
         try:
             F.check(self.path, self.state)
         except F.GoneError:
             self._gone()
+            return False
         except F.ChangedError as e:
             if not self.has_unsaved():
-                self._reload("reloaded: changed on disk")
+                return self._reload("reloaded: changed on disk")
             elif e.signature != self._kept:
                 key = self._ask("Changed on disk", "%s was changed by another program, and it is modified here."
                                 % self.short_name(), [("reload", "Reload (lose my changes)"), ("keep", "Keep mine")])
                 if key == "reload":
-                    self._reload("reloaded: changed on disk")
+                    return self._reload("reloaded: changed on disk")
                 else:
                     self._kept = e.signature
                     self._say("%s: your text is kept and not saved. Save asks before it overwrites the file."
                               % self.short_name())
         except FlowError as e:
             self._say(F.printable(str(e)), True)
+            return False
+        return True
 
     def save(self):
         """Write the open file; True when the text on disk is the one in the editor."""

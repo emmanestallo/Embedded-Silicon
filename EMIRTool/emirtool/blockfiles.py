@@ -9,20 +9,27 @@ blockfiles.py -- the hand-edited text files in the block folders of the EM/IR ru
     check(path, state)             ChangedError or GoneError when the file is not the one that was read
     write(path, text, state)       atomic; refuses a file that is not the one that was read, unless force is set
     read_only(path)                why write() would refuse the file, '' when it may be written
+    name_fault(name)               why a new file cannot have this name, '' when it can
+    create(folder, name)           a new, empty file; never replaces anything
+    rename(path, name)             another name in the same folder; never replaces anything
+    carry(sig, path)               the signature of a file after its rename
 
 No OSError leaves this module: every failure is a FlowError whose text can be shown.
 """
 import codecs
+import errno
 import os
 import stat
+import unicodedata
 from dataclasses import dataclass
 
 from . import core
 from .core import FlowError
 from .libscan import natural_order
 
-__all__ = ["LIMIT", "LF", "CRLF", "MIXED", "Entry", "Block", "Scan", "State", "ChangedError", "GoneError", "root_of",
-           "scan", "read", "check", "write", "read_only", "printable"]
+__all__ = ["LIMIT", "LF", "CRLF", "MIXED", "Entry", "Block", "Scan", "State", "ChangedError", "GoneError",
+           "NameRefused", "root_of", "scan", "read", "check", "write", "read_only", "name_fault", "create", "rename",
+           "carry", "printable"]
 
 FOLDER = "emir_runs"                          # in the work area (engineer's statement, 2026-12-23)
 LIMIT = 2 * 1024 * 1024                       # bytes: a larger file is a result, not an input
@@ -32,6 +39,9 @@ UTF8, UTF8_BOM, LATIN1 = "utf-8", "utf-8-sig", "latin-1"          # names of the
 TITLES = {UTF8: "UTF-8", UTF8_BOM: "UTF-8 with BOM", LATIN1: "Latin-1", LF: "LF", CRLF: "CRLF", MIXED: "mixed"}
 TOO_LARGE = "larger than %d MiB" % (LIMIT // 1024 ** 2)
 BINARY = "binary file"
+NAME_BYTES = 255                              # of a file name on every common file system
+_NO_NAME = (errno.ENAMETOOLONG, errno.EILSEQ, errno.EINVAL)       # a file system that is stricter than name_fault()
+_NO_LINK = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EMLINK, errno.EXDEV)
 _CONTROL = bytes(c for c in range(32) if c not in b"\b\t\n\v\f\r\x1a\x1b")         # not found in a text
 
 
@@ -45,6 +55,10 @@ class ChangedError(FlowError):
 
 class GoneError(ChangedError):
     """The file does not exist any more."""
+
+
+class NameRefused(FlowError):
+    """The file cannot have this name; another one may do."""
 
 
 @dataclass(frozen=True)
@@ -257,3 +271,160 @@ def write(path, text, state, force=False):
     except OSError as e:
         raise FlowError("%s is not written: %s" % (name, _why(e)))
     return State(state.encoding, state.newline, not text or text.endswith(("\n", "\r")), sig)
+
+
+# ======================================================================== new files and new names
+def name_fault(name):
+    """Why a file cannot have this name, '' when it can: one path component that every tool can be given."""
+    if not name:
+        return "the name is empty"
+    if name in (".", ".."):
+        return "%s stands for a folder" % name
+    if "/" in name:
+        return "the name holds a /: it is a name, not a path"
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in name):
+        return "the name holds a control character or a line break"
+    if name != name.strip():
+        return "the name begins or ends with a blank"
+    try:
+        n = len(os.fsencode(name))
+    except UnicodeEncodeError as e:
+        return "the character %s cannot be part of a file name here" % ascii(name[e.start])
+    return "the name has %d bytes, at most %d are possible" % (n, NAME_BYTES) if n > NAME_BYTES else ""
+
+
+def _there(path):
+    """What is at a path, in words; '' for nothing. A link is not followed."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return ""
+    if stat.S_ISLNK(mode):
+        return "a link" if os.path.exists(path) else "a link that leads nowhere"
+    return "a folder" if stat.S_ISDIR(mode) else "a file" if stat.S_ISREG(mode) else "a special file"
+
+
+def _taken(path):
+    there = _there(path)                      # '' when it has gone since
+    return NameRefused("the name %s is taken%s" % (printable(os.path.basename(path)), there and " by " + there))
+
+
+def _new_path(folder, name):
+    why = name_fault(name)
+    if why:
+        raise NameRefused(why)
+    if not os.path.isdir(folder):
+        raise FlowError("the folder %s does not exist" % printable(folder))
+    return os.path.join(folder, name)
+
+
+def _failed(name, what, e):
+    """The error of a file system as a FlowError; NameRefused when another name may do."""
+    if e.errno in _NO_NAME:
+        return NameRefused("the file system does not take this name: %s" % _why(e))
+    return FlowError("%s is not %s: %s" % (printable(name), what, _why(e)))
+
+
+def create(folder, name):
+    """Path of a new, empty file, with the permissions the umask gives. NameRefused for a name that is not possible or
+    that exists already, also as a folder or a link that leads nowhere; the file system decides that, in one step."""
+    path = _new_path(folder, name)
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    except FileExistsError:
+        raise _taken(path)
+    except OSError as e:
+        raise _failed(name, "created", e)
+    return path
+
+
+def rename(path, name):
+    """Give a file another name in its folder; returns the new path. A link is renamed, not the file it leads to.
+    NameRefused as for create(); after every error the file has its old name.
+
+    os.rename replaces a file that has the new name, and a look before it can be too early. So the new name is made
+    first, by a call that fails when the name exists, and then the old one is removed:
+        file    a hard link. Where the file system has none: an empty file that reserves the name, then os.rename over
+                it
+        link    a new link that leads to the same place
+    For a moment both names are there. A new name that is the same directory entry (letter case only, on a file system
+    that does not tell the two apart) needs os.rename, which has nothing to replace then.
+    What remains possible, each only in the moment between two calls: another program saves the file under its old name
+    right before that name is removed, and this version is lost; without hard links, a file moved over the reserved name
+    is replaced. When the program is killed there, both names stay, and no content is lost."""
+    folder, old = os.path.split(path)
+    if name == old:
+        raise NameRefused("this is the present name")
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        raise GoneError("%s does not exist" % printable(path))
+    except OSError as e:
+        raise _failed(old, "renamed", e)
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        raise FlowError("%s is not a regular file" % printable(old))
+    new = _new_path(folder, name)
+    try:
+        if _spelling(name) == _spelling(old) and _same_entry(folder, name, st):
+            os.rename(path, new)
+            return new
+        _add_name(path, new, st)
+    except FileExistsError:
+        raise _taken(new)
+    except OSError as e:
+        raise _failed(old, "renamed", e)
+    return new
+
+
+def _spelling(name):
+    """Equal for two names that a file system may take for one: letter case and composed letters."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def _same_entry(folder, name, st):
+    """The name leads to the file of st, and no entry of the folder is spelled like it."""
+    try:
+        there = os.lstat(os.path.join(folder, name))
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(there, st) and name not in os.listdir(folder)
+
+
+def _add_name(path, new, st):
+    """The new name, which must not exist, then the end of the old one. OSError: the old one is still there."""
+    if stat.S_ISLNK(st.st_mode):
+        os.symlink(os.readlink(path), new)
+    else:
+        try:
+            os.link(path, new)
+        except OSError as e:
+            if e.errno not in _NO_LINK:
+                raise
+            os.close(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            try:
+                os.rename(path, new)
+            except OSError:
+                os.unlink(new)
+                raise
+            return
+    try:
+        if not os.path.samestat(os.lstat(path), st):
+            raise OSError(errno.EBUSY, "another program has just written it")
+        os.unlink(path)
+    except OSError as e:
+        try:
+            os.unlink(new)
+        except OSError:                       # a folder in which only the owner of a file may remove it
+            raise FlowError("%s has the second name %s now, and neither can be removed: %s" % (
+                printable(os.path.basename(path)), printable(os.path.basename(new)), _why(e)))
+        raise
+
+
+def carry(sig, path):
+    """The signature of a file that was renamed to path. A rename changes the change time only: when the rest is as in
+    sig, the text is still the one that was read. Otherwise sig stays, and check() reports the change."""
+    try:
+        now = core.signature(path)
+    except OSError:
+        return sig
+    return now if sig and now and now[:3] == sig[:3] else sig

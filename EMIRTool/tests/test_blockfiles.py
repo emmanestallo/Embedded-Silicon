@@ -1,4 +1,5 @@
 """The text files of the block folders: listing, reading and writing (no Qt). All names and contents are invented."""
+import errno
 import os
 import random
 import stat
@@ -304,6 +305,220 @@ class ReadWrite(Folder):
         os.mkfifo(path)
         with self.assertRaisesRegex(FlowError, "not a regular file"):
             F.write(path, "two\n", state, force=True)
+
+
+class NameTest(unittest.TestCase):
+    """name_fault(): a fine and a refused name for each rule."""
+
+    def test_rules(self):
+        for fine, refused, why in (
+                ("a", "", "is empty"),
+                (".rc", ".", "stands for a folder"),
+                ("...", "..", "stands for a folder"),
+                ("a\\b", "a/b", "holds a /"),
+                ("ab", "a\0b", "control character"),
+                ("a b", "a\tb", "control character"),
+                ("a-b", "a\nb", "control character"),
+                ("a_b", "a\x7fb", "control character"),
+                ("a.b", "a\u2028b", "line break"),
+                ("a  b", " a", "begins or ends with a blank"),
+                ("a b c", "a ", "begins or ends with a blank"),
+                ("n" * 255, "n" * 256, "256 bytes, at most 255"),
+                ("\u00e9" * 127, "\u00e9" * 128, "256 bytes, at most 255"),
+                ("netz\u00e4.txt", "a\ud800", "cannot be part of a file name")):
+            with self.subTest(fine=fine[:9], refused=refused[:9]):
+                self.assertEqual(F.name_fault(fine), "")
+                self.assertIn(why, F.name_fault(refused))
+
+
+class NewNames(Folder):
+    """create() and rename()."""
+
+    def setUp(self):
+        super(NewNames, self).setUp()
+        self.a = self.write("blk_a/a.txt", b"alpha\n")
+        self.blk = os.path.dirname(self.a)
+
+    def names(self):
+        return sorted(os.listdir(self.blk))
+
+    def state(self, name):
+        """What must not change: kind, inode, time and content of an entry, and of what a link leads to."""
+        path = os.path.join(self.blk, name)
+        st = os.lstat(path)
+        return (st.st_mode, st.st_ino, st.st_mtime_ns, os.readlink(path) if os.path.islink(path) else "",
+                self.bytes(path) if os.path.isfile(path) else "")
+
+    def taken(self):
+        """One entry of each kind, with the words for it."""
+        self.write("blk_a/file", b"kept\n")
+        os.mkdir(os.path.join(self.blk, "folder"))
+        os.symlink("file", os.path.join(self.blk, "link"))
+        os.symlink("nowhere", os.path.join(self.blk, "dead"))
+        os.mkfifo(os.path.join(self.blk, "pipe"))
+        return (("file", "a file"), ("folder", "a folder"), ("link", "a link"), ("dead", "a link that leads nowhere"),
+                ("pipe", "a special file"))
+
+    def refused(self, action):
+        """No subTest: without the refusal, the pipe at the end would wait for a reader."""
+        for name, kind in self.taken():
+            before, all_ = self.state(name), self.names()
+            with self.assertRaises(F.NameRefused, msg=name) as e:
+                action(name)
+            self.assertEqual(str(e.exception), "the name %s is taken by %s" % (name, kind))
+            self.assertEqual((self.state(name), self.names()), (before, all_))
+        self.assertEqual(self.bytes(self.a), b"alpha\n")
+
+    def test_create(self):
+        old = os.umask(0o027)
+        self.addCleanup(os.umask, old)
+        for name in ("new.txt", "two words", "netz\u00e4.txt", ".hidden"):
+            path = F.create(self.blk, name)
+            self.assertEqual((path, self.bytes(path)), (os.path.join(self.blk, name), b""))
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+        text, state = F.read(path)
+        F.write(path, "x\n", state)
+        self.assertEqual((text, self.bytes(path)), ("", b"x\n"))
+
+    def test_create_never_replaces(self):
+        self.refused(lambda name: F.create(self.blk, name))
+        self.assertFalse(os.path.lexists(os.path.join(self.blk, "nowhere")))
+
+    def test_name_that_is_free_again(self):
+        """It was taken when the file system was asked, and has gone when the refusal is worded."""
+        with mock.patch.object(F, "_there", return_value=""), self.assertRaisesRegex(
+                F.NameRefused, "^the name a.txt is taken$"):
+            F.create(self.blk, "a.txt")
+
+    def test_impossible_names(self):
+        for name in ("", "..", "sub/x", "../x", "a\0b", " a"):
+            for action in (lambda: F.create(self.blk, name), lambda: F.rename(self.a, name)):
+                with self.assertRaises(F.NameRefused):
+                    action()
+        self.assertEqual(self.names(), ["a.txt"])
+
+    def test_file_system_that_is_stricter(self):
+        for code in (errno.ENAMETOOLONG, errno.EILSEQ, errno.EINVAL):
+            with mock.patch.object(os, "open", side_effect=OSError(code, "no")), self.assertRaises(F.NameRefused):
+                F.create(self.blk, "b")
+
+    def test_no_folder(self):
+        with self.assertRaisesRegex(FlowError, "gone does not exist"):
+            F.create(os.path.join(self.root, "gone"), "b")
+
+    @unittest.skipIf(ROOT_USER, "root may write everywhere")
+    def test_folder_without_write_permission(self):
+        self.closed(self.blk, 0o555)
+        for action, what in ((lambda: F.create(self.blk, "b"), "b is not created"),
+                             (lambda: F.rename(self.a, "b"), "a.txt is not renamed")):
+            with self.assertRaisesRegex(FlowError, what + ": Permission denied") as e:
+                action()
+            self.assertNotIsInstance(e.exception, F.NameRefused)
+        self.assertEqual(self.names(), ["a.txt"])
+
+    def test_rename(self):
+        before = self.state("a.txt")
+        for name in ("b.txt", "two words", "netz\u00e4.txt"):
+            self.a = F.rename(self.a, name)
+            self.assertEqual((self.a, self.names()), (os.path.join(self.blk, name), [name]))
+            self.assertEqual((self.state(name), os.stat(self.a).st_nlink), (before, 1))
+
+    def test_rename_never_replaces(self):
+        self.refused(lambda name: F.rename(self.a, name))
+        with self.assertRaisesRegex(F.NameRefused, "the present name"):
+            F.rename(self.a, "a.txt")
+
+    def test_rename_never_replaces_with_and_without_hard_links(self):
+        """The file system refuses the name; there is no look before that could be too early."""
+        link = os.symlink("a.txt", os.path.join(self.blk, "l")) or os.path.join(self.blk, "l")
+        for name, _ in self.taken():
+            before = self.state(name)
+            for path in (self.a, link):
+                for error in (None, OSError(errno.EPERM, "no links")):
+                    with mock.patch.object(os, "link", side_effect=error or os.link), self.assertRaisesRegex(
+                            F.NameRefused, "is taken by"):
+                        F.rename(path, name)
+                    self.assertEqual((self.state(name), self.bytes(self.a)), (before, b"alpha\n"))
+                    self.assertTrue(os.path.islink(link))
+
+    def test_rename_without_hard_links(self):
+        before = self.state("a.txt")
+        for code in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP):
+            with mock.patch.object(os, "link", side_effect=OSError(code, "no links")):
+                self.a = F.rename(self.a, "b%d" % code)
+            self.assertEqual((self.names(), self.state("b%d" % code)), (["b%d" % code], before))
+        with mock.patch.object(os, "link", side_effect=OSError(errno.EPERM, "no links")), mock.patch.object(
+                os, "rename", side_effect=OSError(errno.EIO, "broken")), self.assertRaisesRegex(FlowError, "broken"):
+            F.rename(self.a, "c")
+        self.assertEqual(self.names(), [os.path.basename(self.a)])         # the reserved name is free again
+
+    def test_rename_a_link(self):
+        for target in ("a.txt", self.a, "nowhere"):
+            path = os.path.join(self.blk, "l1")
+            os.symlink(target, path)
+            before = self.state("a.txt")
+            new = F.rename(path, "l2")
+            self.assertEqual((os.readlink(new), self.state("a.txt"), self.names()), (target, before, ["a.txt", "l2"]))
+            os.unlink(new)
+
+    def test_letter_case(self):
+        os.rename(self.a, os.path.join(self.blk, "b.txt"))
+        if os.path.exists(os.path.join(self.blk, "B.TXT")):               # one entry with two spellings
+            new = F.rename(os.path.join(self.blk, "b.txt"), "B.txt")
+            self.assertEqual((self.names(), self.bytes(new)), (["B.txt"], b"alpha\n"))
+            link = os.path.join(self.blk, "l")
+            os.symlink("B.txt", link)
+            self.assertEqual(os.readlink(F.rename(link, "L")), "B.txt")
+            self.assertEqual(self.names(), ["B.txt", "L"])
+            os.link(new, os.path.join(self.blk, "other"))
+            with self.assertRaisesRegex(F.NameRefused, "OTHER is taken"):        # the same file, another entry
+                F.rename(new, "OTHER")
+        else:                                                              # two names like any others
+            new = F.rename(os.path.join(self.blk, "b.txt"), "B.txt")
+            self.assertEqual((self.names(), self.bytes(new)), (["B.txt"], b"alpha\n"))
+            self.write("blk_a/b.txt", b"other\n")
+            with self.assertRaisesRegex(F.NameRefused, "b.txt is taken"):
+                F.rename(new, "b.txt")
+            self.assertEqual((self.bytes(new), self.names()), (b"alpha\n", ["B.txt", "b.txt"]))
+
+    def test_second_name_of_the_same_file(self):
+        """os.rename would do nothing here and report success."""
+        os.link(self.a, os.path.join(self.blk, "b.txt"))
+        with self.assertRaisesRegex(F.NameRefused, "b.txt is taken"):
+            F.rename(self.a, "b.txt")
+        self.assertEqual(self.names(), ["a.txt", "b.txt"])
+
+    def test_rename_what_is_no_file(self):
+        self.taken()
+        for name in ("folder", "pipe"):
+            with self.assertRaisesRegex(FlowError, "not a regular file"):
+                F.rename(os.path.join(self.blk, name), "new")
+        with self.assertRaises(F.GoneError):
+            F.rename(os.path.join(self.blk, "absent"), "new")
+
+    def test_written_by_another_program_in_between(self):
+        """A new version under the old name is not removed."""
+        def link(old, new, real=os.link):
+            real(old, new)
+            self.write("blk_a/version", b"newer\n")
+            os.replace(os.path.join(self.blk, "version"), old)
+        with mock.patch.object(os, "link", link), self.assertRaisesRegex(FlowError, "another program"):
+            F.rename(self.a, "b.txt")
+        self.assertEqual((self.names(), self.bytes(self.a)), (["a.txt"], b"newer\n"))
+
+    def test_old_name_that_cannot_be_removed(self):
+        with mock.patch.object(os, "unlink", side_effect=PermissionError(errno.EPERM, "not yours")):
+            with self.assertRaisesRegex(FlowError, "a.txt has the second name b.txt now"):
+                F.rename(self.a, "b.txt")
+
+    def test_signature_after_a_rename(self):
+        state = F.read(self.a)[1]
+        new = F.rename(self.a, "b.txt")
+        sig = F.carry(state.signature, new)
+        F.check(new, F.State(state.encoding, state.newline, state.final_newline, sig))
+        self.write("blk_a/b.txt", b"other text\n")
+        self.assertEqual(F.carry(sig, new), sig)                           # a real change stays visible
+        self.assertEqual((F.carry(sig, self.a), F.carry(None, new)), (sig, None))
 
 
 if __name__ == "__main__":
