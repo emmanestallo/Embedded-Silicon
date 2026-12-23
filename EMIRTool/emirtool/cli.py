@@ -47,7 +47,7 @@ from . import vcd2vec as V
 from . import xa as XA
 from . import xcalibre as X
 from .gui import qtreport
-from .setup import REMOVED_STEP, REMOVED_TEXT
+from .setup import REMOVED_STEP, REMOVED_TEXT, Run
 
 __all__ = ["main", "build_parser"]
 
@@ -119,7 +119,9 @@ def build_parser():
     o.add_argument("--spf", "--lpe-output", dest="spf", metavar="PATTERN",
                    help="power SPF file the extraction writes with the cfg file (path or glob; {date} is a run date, "
                         "eight digits); of several matches the one modified last is used")
-    o.add_argument("--rundir", metavar="DIR", help="EMIR folder, in which xa is started, seen from the work area")
+    o.add_argument("--rundir", metavar="DIR",
+                   help="EMIR folder, in which xa is started, seen from the work area; {cell} and {lib} are replaced "
+                        "(in a shell in quotes: '%s', the value of a new setup)" % Run().rundir)
     o.add_argument("--mode", choices=XA.MODES, help="deck of the XA run")
     p.add_argument("--version", action="version", version="EMIRTool %s" % __version__)
     return p

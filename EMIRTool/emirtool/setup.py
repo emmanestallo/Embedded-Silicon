@@ -13,8 +13,9 @@ row of its table (Extraction.target_pwra). A file of version 1 or 2 is loaded wi
 
 Folders: extraction.workdir is the work area, absolute in memory; in the file it is relative to the setup file when it
 lies under its directory. extraction.verif_dir (the extraction commands), extraction.lib_dir (the libraries that are
-listed) and run.rundir (the EMIR folder) are kept as typed and seen from the work area. A file of version 1 had one work
-directory for everything: see Setup._upgrade.
+listed) and run.rundir (the EMIR folder) are kept as typed and seen from the work area; {cell} and {lib} in run.rundir
+are replaced where it is used (deck.rundir). A file of version 1 had one work directory for everything: see
+Setup._upgrade.
 
 Every value is text exactly as typed, because it goes to the command line as typed (`10e-15` stays `10e-15`).
 """
@@ -252,10 +253,16 @@ class Vec:
     extra_args: str = ""
 
 
+def _block_folder():
+    """The folder of the cell among the block folders of the work area."""
+    from .blockfiles import FOLDER                        # here: core, which it needs, imports this module
+    return FOLDER + "/{cell}"
+
+
 @dataclass
 class Run:
     """The XA run. Multi-line fields are texts with line breaks; relative paths are seen from the EMIR folder."""
-    rundir: str = ""                                      # the EMIR folder; seen from the work area
+    rundir: str = field(default_factory=_block_folder)    # the EMIR folder, {cell} and {lib}; seen from the work area
     xa: str = XA.DEFAULT_COMMAND
     format: str = XA.FORMAT.name
     mode: str = XA.MODES[0]
@@ -370,6 +377,8 @@ class Setup:
         files are used as before: both folders become the work directory unless the file says otherwise."""
         if (d.get("extraction") or {}).get("verif_dir") is None:
             self.extraction.verif_dir = "."
+        if (d.get("run") or {}).get("rundir") is None:
+            self.run.rundir = ""                                  # not the default of today
         work = self.extraction.workdir
         run = os.path.normpath(os.path.join(base, os.path.expanduser(self.run.rundir))) if self.run.rundir else work
         self.run.rundir = _rel(run, work)

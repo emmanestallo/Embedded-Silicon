@@ -23,11 +23,30 @@ def names(setup):
     return OrderedDict(E.names(setup.extraction), mode=setup.run.mode)
 
 
-def rundir(setup):
-    """The EMIR folder, in which `xa` starts, absolute; FlowError when the field is empty."""
-    if not setup.run.rundir.strip():
+def _rundir_text(setup):
+    """run.rundir with {cell} and {lib} replaced. FlowError when the field is empty or has another brace, and when a
+    name it uses is empty or not that of one folder: <folder>/{cell} is never <folder> itself or a folder outside."""
+    text, values = setup.run.rundir, E.names(setup.extraction)
+    if not text.strip():
         raise FlowError("run.rundir is empty: name the EMIR folder of this run (--rundir DIR)")
-    return core.join(setup.extraction.workdir, os.path.expanduser(setup.run.rundir))
+    try:
+        out = core.expand(os.path.expanduser(text), values)       # in this order: `~` in a name is a plain character
+    except FlowError as e:
+        raise FlowError("run.rundir: %s" % e)
+    for name, title in (("cell", "cell"), ("lib", "library")):
+        value = values[name]
+        if "{%s}" % name not in text:
+            continue
+        if not value.strip():
+            raise FlowError("run.rundir: {%s} has no value: choose the %s (--%s NAME)" % (name, title, name))
+        if value in (".", "..") or "/" in value:
+            raise FlowError("run.rundir: the %s %r is not the name of one folder" % (title, value))
+    return out
+
+
+def rundir(setup):
+    """The EMIR folder, in which `xa` starts, absolute; FlowError when the field gives no folder."""
+    return core.join(setup.extraction.workdir, _rundir_text(setup))
 
 
 def check_rundir(setup, problems, warnings, needed=False):
@@ -40,8 +59,9 @@ def check_rundir(setup, problems, warnings, needed=False):
     if core.has_control(path):
         problems.append(Issue("run.rundir", "run.rundir holds a line break or control character: %r" % path))
         return False
-    if any(c.isspace() for c in setup.run.rundir):
-        warnings.append(Issue("run.rundir", "run.rundir holds white space: %r" % setup.run.rundir))
+    text = _rundir_text(setup)                                # without the work area, which has its own rules
+    if any(c.isspace() for c in text):
+        warnings.append(Issue("run.rundir", "run.rundir holds white space: %r" % text))
     if os.path.isdir(path) or not os.path.isdir(setup.extraction.workdir):       # the latter is reported on its own
         return True
     if os.path.lexists(path):

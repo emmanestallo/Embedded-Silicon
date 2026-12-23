@@ -46,39 +46,34 @@ NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_sig
          "results_map", "results_layer", "results_irdrop", "files_tab")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
-# the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
-FILES = {
-    "work/emir_mycell/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
-    "work/emir_mycell/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
-                       "$upscope $end\n$enddefinitions $end\n#0\n",
-    "work/emir_mycell/models.list": "// synthetic\n",
-    "work/emir_mycell/rules.tcl": "# synthetic\n",
-    "work/emir_mycell/ra.ratcl": "# synthetic\ntemp 125\nsource rules.tcl\nswin 1n 2n\n",
-    "work/emir_mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
-}
-# the block folders of the tab Files, invented too
-RA_TCL = """# EM/IR setup of mycell, synthetic
+# the files a real flow brings along, all invented: the work area `work` with the rule file at its top and one block
+# folder per cell, which is the EMIR folder of the run and is shown by the tab Files
+RA_TCL = """# EM/IR setup, synthetic
 temp 125
-source rules.tcl
+source ../../rules.tcl
 
 # time windows of the peak supply current
-swin 1.2u 1.3u 1.8u 1.9u
+swin 1n 2n
 """
 DECK = "* synthetic deck\n.include 'I0.subckt'\n.tran 10n 2.5u\n.end\n"
 STIMULUS = "* synthetic stimulus\nVA A 0 PWL 0 0 10n 0 10.1n 0.9\nVB B 0 0.9\n"
-BLOCKS = {
-    "mycell/mycell_emir.sp": DECK, "mycell/stimulus.sp": STIMULUS, "mycell/ra.ratcl": RA_TCL,
-    "mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n", "mycell/waves.bin": "\0\1\2",
-    "blk_a/blk_a_emir.sp": DECK, "blk_a/ra.ratcl": RA_TCL, "blk_a/xa.cfg": "set_ra_option -pwra 1\n",
+XA_CFG = "set_ra_option -pwra 1 -ratcl ra.ratcl\n"
+FILES = {"work/rules.tcl": "# synthetic\n", "work/models.list": "// synthetic\n"}
+BLOCKS = {                                                # the deck of mycell is written by the run
+    "mycell/mycell.pins.sig": "#in A\n#in VDD\n#in VSS\n#out B<3:0>\n",
+    "mycell/mycell.vcd": "$timescale 1ps $end\n$scope module tb $end\n$scope module dut $end\n$upscope $end\n"
+                         "$upscope $end\n$enddefinitions $end\n#0\n",
+    "mycell/stimulus.sp": STIMULUS, "mycell/ra.ratcl": RA_TCL, "mycell/xa.cfg": XA_CFG, "mycell/waves.bin": "\0\1\2",
+    "blk_a/blk_a_emir.sp": DECK, "blk_a/ra.ratcl": RA_TCL, "blk_a/xa.cfg": XA_CFG,
     "blk_b/blk_b_emir.sp": DECK, "blk_b/stimulus.sp": STIMULUS,
 }
-BLOCK_LINK = ("mycell/models.list", "../../emir_mycell/models.list")          # (link, file it leads to)
+BLOCK_LINK = ("mycell/models.list", "../../models.list")                      # (link, file it leads to)
 SETUP = {
     "version": 4,
     "extraction": {"lib": "mylib", "cell": "mycell"},
     "sig": {"vih": "0.9", "voh": "0.9", "scope": "tb.dut"},
     "vec": {"vcd_file": "{cell}.vcd"},
-    "run": {"rundir": "emir_mycell", "mode": "emir", "tran_step": "10n", "tran_stop": "2.5u",
+    "run": {"rundir": "emir_runs/{cell}", "mode": "emir", "tran_step": "10n", "tran_stop": "2.5u",
             "models": "models.list", "use_vec": True, "supplies": [["VSS", "0", False], ["VDD", "0.9", True]],
             "windows": [["1.2u", "1.3u"], ["1.8u", "1.9u"]],
             "done_text": "run complete"},
@@ -88,7 +83,7 @@ SETUP = {
 def make_demo_dir():
     """(temporary directory, setup file): the stubs on PATH, Qt settings kept inside."""
     top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_", dir="/tmp"))        # the images show this path
-    for name in ("bin", "work/emir_mycell", "work/verification/CDLOUT", "work/verification/STREAMOUT"):
+    for name in ("bin", "work/verification/CDLOUT", "work/verification/STREAMOUT"):
         os.makedirs(os.path.join(top, name))
     for name in ("mylib/mycell", "mylib/mycell_tb", "mylib/bias", "mylib/buffer", "otherlib/inv"):
         for view in ("schematic", "layout", "symbol"):

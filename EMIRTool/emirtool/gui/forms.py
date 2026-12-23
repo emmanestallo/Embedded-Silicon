@@ -14,6 +14,7 @@ from .. import prep as P
 from .. import vcd2vec as V
 from .. import xa as XA
 from .. import xcalibre as X
+from ..setup import Run
 from .qt import QtCore, QtWidgets
 from .widgets import CheckField, ChoiceField, FieldEdit, FileState, Preview, PickEdit, RadioField, RowsField, TextBox, \
     hint, tool_button
@@ -45,9 +46,10 @@ OWN = {
     "vec.vcd2vec": ("vcd2vec command", _COMMAND, ""),
     "vec.extra_args": ("Extra arguments", _EXTRA, ""),
     "run.mode": ("Mode", "What the deck contains; both decks share all other settings.", ""),
-    "run.rundir": ("EMIR folder", "Folder of this EM/IR run, named by you, beside the verification folder; relative to "
-                   "the work area. The step %s and xa start here; the instance, signal and vector files and all files "
-                   "of the Run tab are seen from here." % P.TITLES[V.STEP], "a folder beside the verification folder"),
+    "run.rundir": ("EMIR folder", "Folder of this EM/IR run, beside the verification folder; relative to the work "
+                   "area. {cell} and {lib} are replaced, so that the folder follows the cell. Default: %s. The step %s "
+                   "and xa start here; the instance, signal and vector files and all files of the Run tab are seen "
+                   "from here." % (Run().rundir, P.TITLES[V.STEP]), "a folder beside the verification folder"),
     "run.xa": ("xa command", _COMMAND, ""),
     "run.format": ("Format switch", "Switch that names the netlist format: %s (unchecked)." % XA.FORMAT.note, ""),
     "run.extra_args": ("Extra arguments", _EXTRA, ""),

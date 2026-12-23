@@ -31,7 +31,8 @@ class SetupFile(WorkDir):
         ex = Setup.new(self.path("emirtool.json")).extraction
         self.assertEqual(ex.workdir, self.d)
         new = Setup.new(self.path("emirtool.json"))
-        self.assertEqual((ex.verif_dir, ex.lib_dir, new.run.rundir), ("verification", "versic_libs", ""))
+        self.assertEqual((ex.verif_dir, ex.lib_dir, new.run.rundir), ("verification", "versic_libs",
+                                                                         "emir_runs/{cell}"))
         self.assertEqual((ex.xcalibre, ex.lib, ex.cell, ex.spf_file),
                          ("xcalibre", "", "", "LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf"))
         self.assertEqual((ex.cdl_file, ex.gds_file, ex.cfg_file),

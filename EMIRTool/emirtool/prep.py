@@ -111,8 +111,9 @@ def folders(setup):
             path = get()
             out.append((field, path, "exists" if os.path.isdir(path) else "not a folder" if os.path.lexists(path) else
                         absent if path or field == "workdir" else "not named: no lists"))
-        except FlowError:
-            out.append((field, "", "not named"))
+        except FlowError as e:
+            why = str(e).partition(field + ": ")[2]           # '' for an empty field
+            out.append((field, "", "not named" + (why and ": " + why)))
     return out
 
 
@@ -347,15 +348,14 @@ def validate(setup, steps=None):
         if (any("{%s}" % name in t for t in used) or (name == "cell" and "subckt" in steps)) and not any(
                 p.field == name for p in problems):
             core.check_name(name, getattr(ex, name), problems)
-    if any(step in IN_RUNDIR for step in steps):
-        D.check_rundir(setup, problems, warnings)
+    named = any(step in IN_RUNDIR for step in steps) and D.check_rundir(setup, problems, warnings)
     if "subckt" in steps:
         _validate_subckt(setup, steps, problems, warnings)
     if "sig" in steps:
         _validate_sig(setup, problems, warnings)
     if V.STEP in steps:
         core.check_command("vec.vcd2vec", setup.vec.vcd2vec, "vcd2vec command",
-                           D.rundir(setup) if setup.run.rundir.strip() else ex.workdir, problems, warnings)
+                           D.rundir(setup) if named else ex.workdir, problems, warnings)
         _check_file(setup, "vec", "vcd_file", problems, warnings, "yes")
         if "sig" not in steps:
             _check_file(setup, "sig", "sig_file", problems, warnings, " and step sig is not selected")
