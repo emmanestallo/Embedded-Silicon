@@ -1,6 +1,7 @@
 """The Results tab: offscreen Qt and synthetic result files (mapfiles.py). The base class and its rules are those of
 test_gui.py: a Qt message, an exception in a slot or a text on stderr fails the test."""
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -605,6 +606,345 @@ class Map(Tab):
         test_gui.APP.processEvents()
         self.assertEqual((self.win.width(), self.win.height()), (760, 480))
         self.finish()
+
+
+@unittest.skipIf(A.np is None, "no numpy")
+class Partner(Tab):
+    """Two crossing wires, a chain of two wires, a via, and one resistor only one table has."""
+    EM = [("NETA", "R1_1", "M1", 100000, 100000, 500000, 100000, 40000, 2),
+          ("NETA", "R1_2", "M1", 500000, 100000, 900000, 100000, 40000, 3),
+          ("NETA", "R1_3", "V1", 500000, 100000, 500000, 100000, 30000, 4),
+          ("NETA", "R1_4", "M2", 500000, 100000, 500000, 600000, 60000, 5),
+          ("NETA", "R1_5", "M3", 100000, 500000, 900000, 500000, 50000, 6)]
+    IRD = [("NETA", "R1_4", "M2", 500000, 600000, 10, 9.0), ("NETA", "R1_2", "M1", 900000, 100000, 8, 7.0),
+           ("NETA", "R1_3", "V1", 500000, 100000, 7, 6.5), ("NETA", "R1_3", "V1", 500000, 100000, 7, 6.4),
+           ("NETA", "R1_4", "M2", 500000, 100000, 7, 6.3), ("NETA", "R1_1", "M1", 500000, 100000, 6, 5.0),
+           ("NETA", "R1_9", "M1", 200000, 300000, 4, 3.0), ("NETA", "R1_2", "M1", 500000, 100000, 3, 2.0),
+           ("NETA", "R1_1", "M1", 100000, 100000, 1, 1.0)]
+
+    def load_pair(self, analysis, ends=True, partner=None):
+        """Load one file of the pair; partner: the text of the entry, None for the default."""
+        pair = F.pair_of(self.EM, self.IRD, ends)
+        tab = self.results(NETA_imax=pair.em, NETA_vmax=pair.ird)
+        self.choose("NETA", analysis)
+        if partner:
+            tab.partner.setCurrentIndex(tab.partner.findText(partner))
+        tab.load_btn.click()
+        self.finish()
+        return tab
+
+    def drawn(self, rows, points=(), layers=None, highlight=None):
+        """The picture of shapes given as rows of the pair, the last number their level (0: grey), and of points, in the
+        view on screen: through a file with x2 and y2 and mapgeom, coloured as expected() does it."""
+        from emirtool import mapgeom as G
+        rows = [r[2:] for r in rows] + [(r[2], r[3], r[4], r[3], r[4], 1, r[5]) for r in points]
+        text = F.ends([(r[0],) + tuple("%.4f" % (v / 1e4) for v in r[1:6]) + (max(1, r[6]),) for r in rows])
+        table = A.read(self.write("expected.ascii", text.encode()), "em")
+        table.data["level"][:] = [r[6] for r in rows]
+        ids = dict((name, i) for i, name in enumerate(table.layers))
+        real, self.tab.data = self.tab.data, type("Data", (), {"shapes": G.make_shapes(table)})
+        try:
+            return self.expected(*(v and [ids[n] for n in v] for v in (layers, highlight)))
+        finally:
+            self.tab.data = real
+
+    def test_the_list(self):
+        """Filled for the selected file; the default follows the kind and the header."""
+        ends, plain, ird = F.pair_of(self.EM, self.IRD, True).em, F.pair_of(self.EM, []).em, F.pair_of([], self.IRD).ird
+        tab = self.results(NETA_vmax=ird, NETA_acpc=plain, NETA_irms=ends, NETA_iabs=plain, NETB_vmax=ird,
+                           NETC_vmax=ird, NETC_iavg=plain, NETC_imax="nothing", NETC_irms="", NETD_imax=plain)
+        c = tab.partner
+        em, none, drop = " (EM)", "none", "vmax (IR drop)"
+        for net, analysis, want, chosen in (
+                ("NETA", "vmax", ["irms" + em, "iabs" + em, "acpc" + em, none], "irms" + em),
+                ("NETA", "irms", [drop, none], none), ("NETA", "iabs", [drop, none], drop),
+                ("NETB", "vmax", [none], none), ("NETD", "imax", [none], none),
+                ("NETC", "vmax", ["imax" + em, "irms" + em, "iavg" + em, none], "imax" + em),
+                ("NETC", "imax", [drop, none], none)):                    # its header has a fault
+            self.choose(net, analysis)
+            self.assertEqual(([c.itemText(k) for k in range(c.count())], c.currentText(), c.isEnabled()),
+                             (want, chosen, len(want) > 1), (net, analysis))
+        self.assertIsNone(tab.data)
+        tab.folder.setText(self.path("none"))
+        tab.read_btn.click()
+        self.assertEqual((c.count(), c.currentText(), c.isEnabled()), (1, none, False))
+        tab.folder.setText(self.path("out"))
+        tab.read_btn.click()                                              # the first row is selected again
+        self.assertEqual(c.currentText(), "irms" + em)
+
+    def test_ir_drop_with_partner(self):
+        """The resistors in the colour of their worse end, one without a row in grey, one without a shape as a point."""
+        level = {"R1_1": 6, "R1_2": 8, "R1_3": 7, "R1_4": 10, "R1_5": 0}
+        shapes = [r[:8] + (level[r[1]],) for r in self.EM]
+        for ends in (True, False):                                        # False: also the ends from the IR-drop table
+            if not ends:
+                shapes[4] = shapes[4][:5] + shapes[4][3:5] + shapes[4][7:]
+            tab = self.load_pair("vmax", ends)
+            self.assertEqual(tab.partner.currentText(), "imax (EM)")
+            full = self.picture()
+            self.assertEqual(full, self.drawn(shapes, self.IRD[6:7]))
+            for part in ("Partner file xa-NETA_imax.ascii: 4 resistors drawn", "1 resistor without an IR-drop row",
+                         "1 IR-drop row without an EM row"):
+                self.assertIn(part, tab.state.text())
+            self.assertEqual("EM rows without x2 and y2 drawn between" in tab.state.text(), not ends)
+            self.assertEqual([(tab.layers.item(k, 1).text(), tab.layers.item(k, 2).text()) for k in range(4)],
+                             [("M1", "5"), ("M2", "2"), ("M3", "0"), ("V1", "2")])
+            grey = tab.legend.unrated
+            self.assertEqual((grey[1].text(), grey[2].text(), grey[2].isVisible()), ("no IR-drop row", "1", True))
+            self.click_layer("M1")
+            self.assertEqual(self.picture(), self.drawn(shapes, self.IRD[6:7], None, ["M1"]))
+            self.assertEqual((grey[2].text(), tab.legend.rows[8].text(), tab.legend.rows[10].text()), ("0", "1", "0"))
+            self.click_layer("M3")
+            self.assertEqual(self.picture(), self.drawn(shapes, self.IRD[6:7], None, ["M3"]))
+            self.click_layer("M3")
+            self.click_layer("M3", 0)
+            self.assertEqual(self.picture(), self.drawn(shapes, self.IRD[6:7], ["M1", "M2", "V1"]))
+            self.assertNotEqual(self.picture(), full)
+
+    def test_em_with_partner(self):
+        """Wires between the ends; the resistor without ends is a square at its point."""
+        tab = self.load_pair("imax", False)
+        self.assertEqual(tab.partner.currentText(), "vmax (IR drop)")
+        rows = self.EM[:4] + [self.EM[4][:5] + self.EM[4][3:5] + self.EM[4][7:]]
+        self.assertEqual(self.picture(), self.drawn(rows))
+        self.assertIn("Partner file xa-NETA_vmax.ascii: 3 EM rows without x2 and y2 drawn between the two ends",
+                      tab.state.text())
+        self.assertIn("node positions, an approximation of the drawn shape", tab.state.text())
+        self.assertIn("2 EM rows drawn as squares at one point: 1 with both ends there, as a via, 1 with none.",
+                      tab.state.text())
+        self.assertNotIn("not the real shape", tab.state.text())
+        self.assertFalse(tab.legend.unrated[2].isVisible())
+        self.click_map(70, 10)
+        self.assertEqual((tab.at, self.details()["Resistor"][0]), ([1], "R1_2"))
+
+    def test_none(self):
+        """The entry none: the maps of the two files alone."""
+        tab = self.load_pair("vmax", True, "none")
+        self.assertEqual(self.picture(), self.drawn([], self.IRD))
+        self.assertIn("the ends of the resistors are drawn as points", tab.state.text())
+        self.assertNotIn("artner", tab.state.text())
+        tab = self.load_pair("imax", False, "none")
+        self.assertEqual(self.picture(), self.drawn([r[:5] + r[3:5] + r[7:] for r in self.EM]))
+        self.assertIn("not the real shape", tab.state.text())
+        tab = self.load_pair("imax", True)                                     # x2 and y2 in the file: none by itself
+        self.assertEqual((tab.partner.currentText(), self.picture()), ("none", self.drawn(self.EM)))
+        self.assertNotIn("artner", tab.state.text())
+        tab = self.load_pair("imax", True, "vmax (IR drop)")
+        self.assertEqual(self.picture(), self.drawn(self.EM))
+        self.assertIn("the partner file xa-NETA_vmax.ascii is not needed and was not used", tab.state.text())
+
+    def test_click_and_worst_rows(self):
+        tab = self.load_pair("vmax")
+        self.click_map(70, 10)                                            # R1_2, away from its ends
+        self.assertEqual((tab.at, tab.where.full_text()), ([1, 7], "Row 1 of 2 at this point"))
+        self.assertEqual(self.details()["Resistor"][0], "R1_2")
+        self.assertEqual(tab.map.mark, (500000, 80000, 900000, 120000))
+        tab.next_btn.click()
+        self.assertEqual((self.details()["Resistor"][0], tab.map.mark), ("R1_2", (500000, 80000, 900000, 120000)))
+        self.click_map(50, 10.5)                                          # four resistors: each with all its rows
+        names = []
+        for _ in range(8):
+            names.append((self.details()["Resistor"][0], self.details()["Level"][0]))
+            tab.next_btn.click()
+        self.assertEqual(names, [("R1_4", "10"), ("R1_4", "7"), ("R1_2", "8"), ("R1_2", "3"), ("R1_3", "7"),
+                                 ("R1_3", "7"), ("R1_1", "6"), ("R1_1", "1")])
+        tab.back_btn.click()
+        self.assertEqual(self.details()["Resistor"][0], "R1_1")
+        self.click_map(80, 50)                                            # grey: no row to show, but a shape
+        self.assertEqual((tab.at, tab.where.full_text(), self.details(), tab.map.mark), (
+            [], "A resistor of the partner file without an IR-drop row", {}, (100000, 475000, 900000, 525000)))
+        self.assertFalse(tab.next_btn.isEnabled() or tab.back_btn.isEnabled())
+        self.click_map(80, 30)                                            # nothing
+        self.assertEqual((tab.at, tab.where.full_text(), tab.map.mark), ([], "No row at this point", None))
+        self.click_layer("M3", 0)                                         # hidden
+        self.click_map(80, 50)
+        self.assertEqual((tab.where.full_text(), tab.map.mark), ("No row at this point", None))
+        self.click_layer("M3", 0)
+        self.click_map(20, 30)                                            # the point
+        self.assertEqual((tab.at, tab.map.mark), ([6], (200000, 300000, 200001, 300001)))
+        for line, box in ((7, (500000, 80000, 900000, 120000)), (0, (470000, 100000, 530000, 600000)),
+                          (6, (200000, 300000, 200001, 300001))):
+            tab.worst.setCurrentCell(line, 0)
+            self.assertEqual((tab.at, tab.map.mark), ([line], box))       # the table is sorted by the drop
+            x, y = tab.map.view.pixel((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+            self.assertLess(max(abs(x - tab.map.width() / 2.0), abs(y - tab.map.height() / 2.0)), 1)
+        self.finish()
+
+    def test_columns_at_every_size(self):
+        """In no column a part covers another one or is cut, from the smallest window on, with all it can show."""
+        from emirtool.gui import theme
+        tab = self.load_pair("vmax")
+        for name in ("foo", "bar", "baz", "qux"):
+            self.write("out/xa-NETA_%s.ascii" % name, b"")
+        tab.read_btn.click()
+        self.click_map(70, 10)
+        self.assertEqual(self.details()["Resistor"][0], "R1_2")
+        left, below, legend = tab.files.parentWidget(), tab.worst.parentWidget(), tab.legend
+        columns = (
+            (left, [tab.files, tab.unknown_title, tab.unknown, tab.partner, tab.load_btn, tab.cancel_btn, tab.bar,
+                    tab.state, tab.where, tab.back_btn, tab.next_btn, tab.details], 1),        # and a label
+            (tab.high.parentWidget(), [tab.title, tab.fit_btn, tab.in_btn, tab.out_btn, tab.high], 1),   # the position
+            (tab.high, [tab.map, below], 0), (below, [tab.worst_title, tab.worst], 0),
+            (tab.layers.parentWidget(), [tab.layers, tab.all_btn, tab.none_btn, tab.legend_of, tab.legend_page], 3),
+            (legend, list(tab.legend.rows.values()) + [tab.legend.other] + list(tab.legend.unrated), 21))
+        self.addCleanup(theme.apply, test_gui.APP, "dark", False)
+        seen = {}
+        for name in ("light", "dark"):
+            theme.apply(test_gui.APP, name, persist=False)
+            for size in ((760, 480), (900, 560), (1200, 820)):
+                self.win.resize(*size)
+                for _ in range(5):
+                    test_gui.APP.processEvents()
+                self.assertEqual((self.win.width(), self.win.height()), size)
+                for column, parts, more in columns:
+                    self.no_overlap(column, parts, more, size)
+                if tab.fontMetrics().lineSpacing() <= 16 or size[1] > 480:         # else the left column may scroll
+                    self.assertEqual(left.parentWidget().rect(), left.geometry())
+                self.assertEqual(left.parentWidget().width(), left.width())
+                for table in (tab.files, tab.details, tab.worst, tab.layers):      # a whole row at least
+                    self.assertGreaterEqual(table.viewport().height(), table.rowHeight(0))
+                for text in (tab.unknown, tab.state):                     # a whole line
+                    self.assertGreaterEqual(text.edit.viewport().height(), text.edit.fontMetrics().lineSpacing())
+                    self.assertTrue(text.rect().contains(text.copy_btn.geometry()))
+                self.assertGreaterEqual(tab.map.height(), 0.5 * tab.high.height())
+                view, bar = tab.legend_page.viewport(), tab.legend_page.verticalScrollBar()
+                self.assertEqual((legend.width(), bar.value()), (view.width(), 0))
+                self.assertGreaterEqual(legend.width(), legend.minimumSizeHint().width())
+                self.assertGreaterEqual(legend.height(), legend.minimumSizeHint().height())
+                self.assertTrue(all(self.in_view(tab.legend.rows[k], view) for k in (10, 9, 8)), size)
+                bar.setValue(bar.maximum())                               # the last line can be reached
+                self.assertTrue(self.in_view(tab.legend.unrated[2], view), size)
+                bar.setValue(0)
+                seen[size] = tab.state.height(), tab.unknown.height(), tab.files.height(), bar.maximum()
+        most = tab.state.edit.maximumHeight(), tab.unknown.edit.maximumHeight()
+        self.assertEqual(seen[1200, 820][:2], most)                       # 7 and 3 lines, as they were made
+        self.assertGreaterEqual(most, (7 * 16, 3 * 16))
+        self.assertGreater(seen[1200, 820][2], 4 * tab.files.rowHeight(0))
+        self.assertEqual(seen[1200, 820][3], 0)                           # the whole legend
+        self.assertEqual(below.height(), 150)
+        self.finish()
+
+    def test_legend_follows_its_content(self):
+        """The line for the resistors without a row comes and goes with the table: no scrolling, no gap, without a new
+        size of the window."""
+        tab = self.load_pair("vmax")
+        page, heights = tab.legend_page, []
+        for partner in ("none", "imax (EM)", "none", "imax (EM)"):
+            tab.partner.setCurrentIndex(tab.partner.findText(partner))
+            tab.load_btn.click()
+            self.finish()
+            for _ in range(5):
+                test_gui.APP.processEvents()
+            self.assertEqual((page.verticalScrollBar().maximum(), page.height()), (0, tab.legend.sizeHint().height()))
+            heights.append(page.height())
+        self.assertEqual(heights[:2], heights[2:])
+        self.assertLess(heights[0], heights[1])
+
+    @staticmethod
+    def in_view(w, view):
+        return view.rect().contains(QtCore.QRect(w.mapTo(view, QtCore.QPoint(0, 0)), w.size()))
+
+    def no_overlap(self, column, parts, more, size):
+        """The visible widgets of a column: the parts and `more` others, each whole and beside the others."""
+        direct = QtCore.Qt.FindChildOption.FindDirectChildrenOnly
+        shown = [w for w in column.findChildren(QtWidgets.QWidget, options=direct)
+                 if w.isVisible() and not isinstance(w, QtWidgets.QSplitterHandle)]
+        self.assertEqual(([w for w in parts if w not in shown], len(shown)), ([], len(parts) + more), size)
+        for k, w in enumerate(shown):
+            box = w.geometry()
+            self.assertTrue(column.rect().contains(box), (size, w, box))
+            self.assertGreaterEqual(box.height(), w.minimumHeight() or w.minimumSizeHint().height(), (size, w))
+            if w.hasHeightForWidth():
+                self.assertGreaterEqual(box.height(), w.heightForWidth(box.width()), (size, w))
+            for other in shown[:k]:
+                self.assertFalse(box.intersects(other.geometry()), (size, w, other))
+
+    def test_division_of_map_and_worst_rows(self):
+        """Without a drag the lower part has its height back after a small window; a drag of the user is kept."""
+        tab = self.load_pair("vmax")
+
+        def lower(*size):
+            self.win.resize(*size)
+            for _ in range(5):
+                test_gui.APP.processEvents()
+            return tab.high.sizes()[1]
+        first = lower(1200, 820)
+        self.assertEqual((first, lower(1200, 1000)), (150, 150))          # more room is for the map
+        self.assertLess(lower(760, 480), 100)
+        self.assertEqual(lower(1200, 820), first)
+        tab.high.moveSplitter(tab.high.height() - 300, 1)
+        moved = tab.high.sizes()[1]
+        self.assertGreater(moved, 290)
+        small = lower(900, 560)
+        self.assertTrue(100 < small < moved, small)
+        self.assertEqual(lower(1200, 820), moved)
+        self.finish()
+
+    def test_a_larger_pair(self):
+        """A random pair in the window: the picture is that of the shapes made without the reader's keys."""
+        for seed in (1, 2):
+            p = F.pair(random.Random(seed), 300, odd=False, ends=True)
+            self.EM, self.IRD = p.em_rows, p.ird_rows
+            worst = {}
+            for r in p.ird_rows:
+                worst[r[1]] = max(worst.get(r[1], 0), r[5])
+            self.load_pair("vmax", seed == 1)
+            self.assertEqual(self.picture(), self.drawn([r[:8] + (worst[r[1]],) for r in p.em_rows]))
+
+    def test_cancel_in_the_partner(self):
+        tab = self.results(NETA_vmax=F.pair_of([], self.IRD).ird, NETA_imax=F.pair_of(self.EM, []).em)
+        from emirtool import mapdata
+        real, gate = mapdata.read, threading.Event()
+
+        def read(path, kind, progress, cancel, **args):
+            if kind == "em":
+                gate.set()
+                spin_thread(cancel.is_set)
+            return real(path, kind, progress, cancel, **args)
+        mapdata.read = read
+        self.addCleanup(setattr, mapdata, "read", real)
+        tab.load_btn.click()
+        self.assertEqual(tab.state.text(), "Loading xa-NETA_vmax.ascii and xa-NETA_imax.ascii…")
+        spin(gate.is_set)
+        spin(lambda: tab.bar.value() > 0)                                 # the first file is done, the bar is not full
+        self.assertLess(tab.bar.value(), 900)
+        tab.cancel_btn.click()
+        self.finish()
+        self.assertEqual((tab.state.text(), tab.data, tab.map.view), ("Cancelled. No table is loaded.", None, None))
+        mapdata.read = real
+        tab.load_btn.click()
+        self.finish()
+        self.assertEqual((tab.data.table.rows, tab.data.partner.analysis), (9, "imax"))
+
+    def test_partner_with_a_fault(self):
+        pair = F.pair_of(self.EM, self.IRD)
+        tab = self.results(NETA_vmax=pair.ird, NETA_imax=pair.em + "R1_6 M1 0.5\n")
+        tab.load_btn.click()
+        self.finish()
+        for part in ("the partner file cannot be used: ", "xa-NETA_imax.ascii, line 11: 3 fields, expected 7",
+                     "Set the partner file to 'none'"):
+            self.assertIn(part, tab.state.text())
+        self.assertTrue(tab.state.edit.property("error"))
+        self.assertIsNone(tab.data)
+        tab.partner.setCurrentIndex(1)
+        tab.load_btn.click()
+        self.finish()
+        self.assertEqual((tab.data.table.rows, tab.data.partner), (9, None))
+        self.assertFalse(tab.state.edit.property("error"))
+
+    def test_the_partner_is_freed(self):
+        from emirtool import mapdata
+        real, seen = mapdata.read, []
+
+        def read(*args, **more):
+            table = real(*args, **more)
+            seen.append((table.kind, weakref.ref(table)))
+            return table
+        mapdata.read = read
+        self.addCleanup(setattr, mapdata, "read", real)
+        tab = self.load_pair("vmax")
+        self.assertEqual([(kind, ref() is None) for kind, ref in seen], [("ird", False), ("em", True)])
+        self.assertIs(seen[0][1](), tab.data.table)
 
 
 def tab_job(m, view):

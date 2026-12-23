@@ -23,7 +23,7 @@ The tab **Files** is for the input files of the blocks at any time in between: s
 
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.11.0 has not run there yet, the tab **Results** has never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.12.0 has not run there yet, the tab **Results** has never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -53,7 +53,8 @@ EMIRTool works with the work area and three folders, by default all in the work 
   verification/                      made by xcalibre -config, run outside EMIRTool
     CDLOUT/<cell>.cdl                step CDL netlist
     STREAMOUT/<cell>.gds             step GDS stream
-    emir.cfg                         step Parasitic extraction with TARGET_PWRA: YES, written by EMIRTool
+    emir.cfg                         step Parasitic extraction with TARGET_PWRA: YES, written by EMIRTool;
+                                     here by default, see the settings below
     LPE_RUNS/<cell>_<yyyymmdd>/      step Parasitic extraction, made by xcalibre, one per run date
       <cell>_<corner>_<temp>C.spf        SPF file, by default
       <cell>_<corner>_<temp>C.pwr.spf    power SPF file, with TARGET_PWRA: YES
@@ -66,16 +67,25 @@ EMIRTool works with the work area and three folders, by default all in the work 
     <cell>_<mode>.sp                 deck
     <mode>/<cell>/run001/            results of xa
   emir_runs/                         block folders; shown by the tab Files
-    <block>/                         stimulus, SPICE deck, ra.ratcl and the other inputs of this block or run;
+    <block>/                         named after its cell: stimulus, SPICE deck, ra.ratcl and the other inputs;
                                      with this layout it is the EMIR folder
+  emir.cfg   rule file               at the top in the work area of the engineer, see the settings below
   emirtool.json   emirtool_runs/     setup and records of EMIRTool
 ```
 
 | Command | Starts in | Basis |
 |---|---|---|
-| `xcalibre -cdl`, `-gds`, `-lpe` | verification folder | assumption; `LPE_RUNS` lies in it (engineer's statement of 2026-12-23) |
+| `xcalibre -cdl`, `-gds`, `-lpe` | verification folder | typed in `verification`, and `LPE_RUNS` lies in it (engineer's statements of 2026-12-23) |
 | `vcd2vec` | EMIR folder | assumption; the instance, raw pin, signal and vector files are kept there |
 | `xa` | EMIR folder | a folder of its own beside `verification`, with the block folders `emir_runs/<block>`: reported by the engineer (2026-12-23) |
+
+**Settings for the work area of the engineer.** `emir.cfg` and the rule file are at the top of the work area, the inputs of a run in its block folder. The defaults do not fit this layout; three settings do. The statements are the engineer's of 2026-12-23. The settings were tried with the stubs only, not on the server.
+
+| Setting | Value | Reason |
+|---|---|---|
+| Field **Config file** (`cfg_file`), form **Parasitic extraction** | `../emir.cfg` | "xcalibre is typed in verification. the emir.cfg is still at the top of the workarea". The path is seen from the verification folder |
+| Field **EMIR folder**, above the tabs | `emir_runs/<cell>` | "xa is started in emir_runs/<block>", and the block has the name of the cell. Every path of the tab **Run** is seen from there |
+| Line `source` in `ra.ratcl` of the block | `source ../../<file>` | the rule file is two levels above the block folder |
 
 - **Files of the extraction:** EMIRTool is started in the work area, `xcalibre` in the verification folder. The step `cdl` writes with `-s` into `verification/CDLOUT`, the step `gds` with `-l` into `verification/STREAMOUT` (engineer's statement of 2026-12-23).
 - **SPF file and power SPF file:** `xcalibre -lpe` makes the folder `LPE_RUNS/<cell>_<yyyymmdd>` in the verification folder and chooses the file name. EMIRTool never names these files, it finds them: see [Power SPF file](#power-spf-file).
@@ -83,9 +93,9 @@ EMIRTool works with the work area and three folders, by default all in the work 
 - **Another layout:** the fields **Verification folder**, **Libraries folder** and **EMIR folder** take any path, relative to the work area or absolute. `.` stands for the work area itself. Every file field takes an absolute path as well.
 - **Paths in the deck and in the `xa` command** are relative to the EMIR folder, for example `../verification/CDLOUT/mycell.cdl`. A file outside the work area is named by its absolute path. So is every file outside the EMIR folder when the verification folder is the work area itself.
 - **Verification folder:** it must exist with the folders in it. The engineer runs the technology config (`xcalibre -config`) by hand, once per work area, outside EMIRTool (engineer's decision of 2026-12-23). EMIRTool creates neither this folder nor a folder in it.
-- **Block folders:** each block to run has a folder `emir_runs/<block>/` with the stimulus, the SPICE deck, `ra.ratcl` and every other input of that block or run (engineer's statement of 2026-12-23). The tab [Files](#the-files-of-the-blocks) shows and edits these files. The name `emir_runs` is fixed.
-- **Run with the block folders:** set the field **EMIR folder** to `emir_runs/<block>`. "xa is started in emir_runs/<block>" is the engineer's statement of 2026-12-23. Every path of the tab **Run** is seen from there, as from any other EMIR folder. EMIRTool has not run with this layout on the server. Nothing sets the field from the block selected in the tab **Files**.
-- **Rule file at the top of the work area:** from `emir_runs/<block>` it is two levels up, so the `source` line of `ra.ratcl` reads `source ../../<file>`. When the file is not found, the field **RA Tcl file** gets, in the mode EM/IR run, the warning "run.ratcl: the sourced file … is not found from the EMIR folder". The warning does not block the run. A name with `$` or `[` is not checked.
+- **Block folders:** each block to run has a folder `emir_runs/<block>/` with the stimulus, the SPICE deck, `ra.ratcl` and every other input of that block or run. "yes, each block folder is named after its cell": `<block>` is the name of the cell (engineer's statements of 2026-12-23). The tab [Files](#the-files-of-the-blocks) shows and edits these files. The name `emir_runs` is fixed.
+- **Change of the cell:** enter the folder of the new cell in the field **EMIR folder** too. Neither the field **Cell** nor the block selected in the tab **Files** sets it.
+- **Rule file not found:** the field **RA Tcl file** gets, in the mode EM/IR run, the warning "run.ratcl: the sourced file … is not found from the EMIR folder". The warning does not block the run. A name with `$` or `[` is not checked.
 - **EMIR folder:** it is created with the first file a step writes into it; the XA run needs it to exist.
 - **Setup files with the step `config`** (0.2.0 to 0.3.4) load as before. The section `config` is dropped, and one note says so when the step was selected.
 - **Setup files with the former default `{cell}.pwr.spf`** of the power SPF file (up to 0.5.0) get the new default, and one note says so. Any other value is kept.
@@ -355,7 +365,7 @@ A GDS file that exists already is not rewritten: see [Existing result files](#ex
 | Capacitance | `-cap` | `10e-15` | meaning and unit not known; may be empty |
 | Temperature | `-temp` | `125` | temperature; the file name shows it with the letter `C` |
 | Include | `-inc` | `lvs_vconn` | meaning not known; may be empty |
-| Config file | `-cfg` | `emir.cfg` | file generated by EMIRTool, see [The config file](#the-config-file); passed only with `TARGET_PWRA: YES` |
+| Config file | `-cfg` | `emir.cfg` | file generated by EMIRTool, see [The config file](#the-config-file); passed only with `TARGET_PWRA: YES`. `../emir.cfg` for a file at the top of the work area |
 | SPF file | none | `LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.spf` | shown with `TARGET_PWRA: NO`: path or pattern of the file this step writes, see below |
 | Power SPF file | none | `LPE_RUNS/{cell}_{date}/{cell}_{corner}_{temp}C.pwr.spf` | shown with `TARGET_PWRA: YES`: the same |
 | CDL file, GDS file | `-s`, `-l` | from the two steps above | shown as full paths with their state |
@@ -550,14 +560,14 @@ The last line is `RUN PASS`, `RUN FAIL` with the first failed check, or `RUN UNV
 
 ## The results
 
-Phase II of an EM/IR run writes one text table per net and analysis into the output directory: `xa-<net>_<analysis>.ascii`. The tab **Results** reads these tables and draws each resistor in the colour of its violation level. It writes no file and needs no other output of the run.
+Phase II of an EM/IR run writes one text table per net and analysis into the output directory: `xa-<net>_<analysis>.ascii`. The tab **Results** reads these tables and draws each resistor in the colour of its violation level. A second table of the same net can add the shapes that the first one lacks: see [Partner file](#partner-file). The tab writes no file and needs no other output of the run.
 
 ![Results tab with a synthetic power grid](docs/screenshots/results_map.png)
 
 **Steps in the window**
 
 1. Open the tab **Results** (Ctrl+3). **Result folder** is filled with the output directory of the last run, and the table below it lists the files. **Last run** does the same again later, **Browse…** chooses another folder, and **Read folder** or Return reads a path that was typed.
-2. Select a file and press **Load**, or double-click it. **Cancel** stops the reading. The window stays usable meanwhile.
+2. Select a file. **Partner file** below the table is filled in with the file that fits it. Press **Load**, or double-click the file. **Cancel** stops the reading. The window stays usable meanwhile.
 3. Read the text below the buttons: number of rows and nets, the largest value, the rows with I/Imax >= 1, and [notices](#notices).
 4. Click a layer in the list **Layers** to highlight it.
 5. Select a line of the **worst rows**, or click a shape in the map, to see all its fields.
@@ -585,6 +595,7 @@ A file `.ascii` with another name is listed as not recognised, with the reason.
 - **Mark:** a blue frame with four arms around the selected row. When the shape is larger than the map, the frame runs along the edge.
 - **Position and length:** the cursor position stands above the map in um, the scale bar in its lower left corner.
 - **Zoom range:** from 1 database unit (0.0001 um) per pixel to 4 times the area of the shapes.
+- **Small window:** the map and the worst rows share the height; drag the line between them to divide it differently. The list **Violation level** scrolls when it does not fit, with the worst levels on top.
 
 ### Layers
 
@@ -608,12 +619,40 @@ The list **Violation level** shows the colours with the number of rows of the hi
 | 4 | yellow | 9 | red |
 | 5 | gold | 10, at or above the limit | magenta, in place of the blinking red of the tool |
 
+### Partner file
+
+Each kind of table lacks something. The IR-drop table has the ends of the resistors but no width, and an EM table without `x2 y2` has one point per resistor. **Partner file** names a second table of the same net that adds it.
+
+![Results tab with an IR-drop map drawn with the shapes of an EM file](docs/screenshots/results_irdrop.png)
+
+| Selected file | Partner file | Effect |
+|---|---|---|
+| `vmax` | an EM file; by default the first there is of `imax`, `irms`, `iavg`, `iabs`, `acpc` | each resistor is drawn with the shape of its EM row, in the colour of the largest level of its ends (EMIR p. 215) |
+| EM file without `x2 y2` | by default the `vmax` file | each resistor with two ends in that table is drawn as a wire between them |
+| EM file with `x2 y2` | by default `none` | the file has the shapes itself; a partner file is not used, and a notice says so |
+| any | `none` | the table alone |
+
+- **Join:** by the name of the resistor, over the whole file. The rows of a resistor may stand anywhere. Both tables need the column `resname`.
+- **Files of one net,** by their file names, are joined by the resistor name alone. The lines `Processing net:` in them play no part: they may be missing or spell the net differently.
+- **Files of all nets** (`xa_<analysis>.ascii`) are joined by net and resistor name, so that equal names of two nets stay apart. The net comes from the lines `Processing net:`.
+- **EM file without `x2 y2` as the partner file:** the IR-drop map takes the width from the EM row and the ends from its own rows.
+- **Click in an IR-drop map with a partner file:** selects the row with the largest drop of the resistor. **Next** steps through its other rows, then through the other resistors at the point.
+- **Grey resistors** are in the EM table and have no row in the IR-drop table. A click marks the shape and says so; there are no fields to show. The list **Violation level** counts them as "no IR-drop row". All other numbers there count rows, that is ends.
+
 ### Notices
 
 | Notice | Meaning and remedy |
 |---|---|
-| "No columns x2 and y2 in the file: each row is drawn as a square at one point, which is not the real shape" | add `x2 y2` to the line `asciicols em` of the RA Tcl file and repeat phase II. Colours, layers, fields and worst rows are right without them; only the shapes are not |
-| "IR-drop table: the ends of the resistors are drawn as points" | always so for `vmax`: the table has one row per end and no width. The ends are not joined to wires yet |
+| "No columns x2 and y2 in the file: each row is drawn as a square at one point, which is not the real shape" | an EM file without `x2 y2`, loaded without a partner file. Load it with the `vmax` file as **Partner file**, or add `x2 y2` to the line `asciicols em` of the RA Tcl file and repeat phase II. Colours, layers, fields and worst rows are right without them; only the shapes are not |
+| "IR-drop table: the ends of the resistors are drawn as points" | `vmax` without a partner file: the table has one row per end and no width. Select an EM file as **Partner file** |
+| "Partner file …: … resistors drawn with the shape of the EM row and the largest level of the ends" | the number of resistors found in both tables |
+| "… resistors without an IR-drop row: drawn in grey" | the EM table has them, the IR-drop table does not |
+| "… IR-drop rows without an EM row: drawn as points" | the IR-drop table has them, the EM table does not |
+| "… EM rows without x2 and y2 drawn between the two ends of the resistor" | the ends are node positions of the IR-drop table, an approximation of the drawn shape. For the drawn shape add `x2 y2` to `asciicols em` |
+| "… EM rows drawn as squares at one point: …" | the reasons with their numbers: both ends at one point (a via), one end in the IR-drop table, none, or more than two different positions |
+| "The partner file … was not used: no column resname …" | the join needs the names of the resistors. Add `resname` to the line the notice names |
+| "Note: … with the name of an earlier row, kept" | the EM table lists a resistor more than once |
+| "Note: … left out of the join, because different names have the same key" | these resistors are drawn as without a partner file; not expected in practice |
 | "… slanted: drawn as chains of squares, an approximation" | a wire that is neither horizontal nor vertical |
 | "… without a width: drawn as thin as possible" | width 0, or no column `width` in the file |
 | "Note: …" | what the reader found in the file, for example a title that is [not confirmed](#verification-status-and-limitations) or a unit that is not in the header |
@@ -624,8 +663,12 @@ The list **Violation level** shows the colours with the number of rows of the hi
 
 ### Limits of the map
 
-- **One table at a time:** **Load** frees the loaded table before it reads the next one. **Check result files** keeps the map and needs memory for one more table while it runs.
+- **One table at a time:** **Load** frees the loaded table before it reads the next one. The partner file is in memory only until the shapes are made. **Check result files** keeps the map and needs memory for one more table while it runs.
 - **Load time and memory,** measured on synthetic tables on the development machine: about 13 s to read 10 million rows, 15 s until the map is there, and 55 bytes per row for the table. The shapes take 16 bytes per row more.
+- **With a partner file,** measured in the same way with 10 million resistors and 20 million IR-drop rows: 36 s until the map is there, against 20 s without. About 4 s of it is the join. The memory reaches about 3 GB, against 1.5 GB without.
+- **Progress bar:** it counts the bytes read and stands at its end during the join.
+- **Files of all nets need the lines `Processing net:`** in both tables, with the same spelling. Otherwise nothing is joined; the notices show it as 0 resistors drawn with the shape of the EM row.
+- **Names are compared by a 64-bit key.** Two EM rows with different names and the same key are found and left out. An IR-drop row that has the key of another resistor is not noticed. With 10 million resistor names, the chance that any two have the same key is about 3 in 1,000,000 per pair of files.
 - **Drawing:** 0.05 to 0.4 s for 10 million rows. Until the new picture is there, the last one is moved or scaled.
 - **Text files only:** the tool reads neither `.ragds` nor compressed files.
 
@@ -796,7 +839,7 @@ Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` wi
 | File | Content |
 |---|---|
 | `emirtool.json` | the setup, in the start directory or at the path given |
-| `<verification folder>/emir.cfg` | the config file, with `TARGET_PWRA: YES` or on request (path from the form **Parasitic extraction**) |
+| `<verification folder>/emir.cfg` | the config file, with `TARGET_PWRA: YES` or on request. This is the default path; the field **Config file** of the form **Parasitic extraction** sets it |
 | `<work area>/emirtool_runs/prep/<cell>/run.json` | record of the last run: commands, times, exit codes, checks, deleted result files, SHA-256 of the config |
 | `<work area>/emirtool_runs/prep/<cell>/<step>.console.log` | console output of each step of the last run |
 | `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
@@ -810,7 +853,7 @@ Missing directories of these files are created, except the verification folder a
 
 **Verified on synthetic data.** Unit tests cover the commands, the config file, every validation rule, the checks, stop and close, the command line and the window. Stubs in `tests/` take the place of `xcalibre`, `vcd2vec` and `xa`. The commands and the `emir.cfg` with `TARGET_PWRA: YES` are compared with the engineer's description character by character; the path of the GDS file and the name of the power SPF file follow the engineer's statements of 2026-12-23. The libraries folder is tested on synthetic folder trees.
 
-**Results: synthetic files only.** The reader of the result files and the map were tested on files written for the tests, and the map against a second, slow calculation of each pixel. No file of a real run has been read yet. The engineer's report of 2026-12-23 shows the header of one EM table and one IR-drop table:
+**Results: synthetic files only.** The reader of the result files and the map were tested on files written for the tests, and the map against a second, slow calculation of each pixel. The join with a partner file was compared with a slow join, name by name. No file of a real run has been read yet. The engineer's report of 2026-12-23 shows the header of one EM table and one IR-drop table:
 
 | Column titles | EM table | IR-drop table |
 |---|---|---|
@@ -821,7 +864,7 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 
 **Files: synthetic folders only.** The tab **Files** was tested on macOS with Python 3.9 on folders written for the tests. It has not run on the server, on Linux or on a network file system.
 
-**Not verified.** The engineer has tested an earlier version on the server; version 0.11.0 has not been run with the real tools. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
+**Not verified.** The engineer has tested an earlier version on the server; version 0.12.0 has not been run with the real tools. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
 
 **Open questions for the engineer**
 
@@ -836,13 +879,15 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 9. **Single pins:** does the signal file need `<2>` rewritten in the way bus ranges are?
 10. **Initial run:** does `xa.cfg` keep `set_ra_option -pwra 1` during the initial run? EMIRTool leaves the file as it is and shows a warning.
 11. **Signal file layout:** EMIRTool writes the parameter lines before the pin lines. Does `vcd2vec` accept that order?
-12. **Extraction:** in which folder are `xcalibre -cdl`, `-gds` and `-lpe` typed? Assumed: `verification`.
+12. **Path of the config file:** `xcalibre` is typed in `verification`, with `emir.cfg` at the top of the work area (engineer's statement of 2026-12-23). Is the file then given as `-cfg ../emir.cfg`? Assumed: yes.
 13. **Instance, signal and vector files:** in which folder are they kept, and in which one is `vcd2vec` typed? Assumed: the EMIR folder for both.
 14. **Libraries folder:** is every folder in `versic_libs` one library, every folder in a library one cell, and every folder in a cell one view? Assumed: yes.
 15. **Other entries:** does the folder of a library hold folders that are not cells? Assumed: none, except names that begin with a dot; files are ignored.
 16. **Special characters:** do names with characters such as `-` or `.` exist, and is the folder of a cell `my-cell` named `my#2dcell`? Assumed: `#` and two hexadecimal digits stand for one character.
 17. **Keys for the power SPF file:** which keys of the config file make `xcalibre` write the `.pwr.spf` file, for example `TARGET_PWRA: YES` with `POWER_EXTRACT: NO`? EMIRTool expects the power SPF file whenever it passes the config file, and gives no warning about a combination.
-18. **Block folders:** is `emir_runs/<block>` named after the cell? The tab **Files** selects the block with the name of the cell; nothing else depends on it. And in which folder is `xcalibre` typed when `emir.cfg` is kept at the top of the work area? By default EMIRTool writes the file into the verification folder, and it starts `xcalibre` there (question 12).
+18. **Resistor names:** does a resistor have the same name in the EM files and in the `vmax` file of a run? The partner file depends on it. Assumed: yes.
+19. **Net line:** does the `vmax` file of a real run have the line `Processing net:`, with the net spelled as in the EM files? Only the files of all nets depend on it.
+20. **Titles of `x2 y2`:** which titles do these columns have in the header of a real file? `X2` and `Y2` are still a guess.
 
 **Limitations**
 
@@ -855,7 +900,7 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 
 ## First run on the server
 
-Start every command from step 2 on in the work area, `.../workareas/<user>`. `<folder>` is the EMIR folder, with the block folders `emir_runs/<block>`.
+Start every command from step 2 on in the work area, `.../workareas/<user>`. `<folder>` is the EMIR folder, `emir_runs/<cell>`.
 
 | Step | Command | Passes when |
 |---|---|---|
@@ -870,11 +915,14 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | 9. Run tab | tab **Run** in the window, **Run XA** in both modes | the deck shown equals the one of step 7, and the verdict equals that of step 8 |
 | 10. Result files | tab **Results**, **Last run**, **Check result files** | the last line of the dialog is `RESULTS PASS`. Otherwise report the titles it names as unknown, or the line it could not read, in own words |
 | 11. Map | select a file, **Load** | the first line of the worst rows equals the first row XA lists for that net and analysis: resistor, layer and value. The map looks like the layout of the net, or the notice about `x2 y2` is there |
-| 12. Files of a block | tab **Files**, click a file of a block, add a comment line, **Save** | the status bar at the bottom of the window reads `saved <block>/<file>, <n> bytes`, and the log on the tab **Run** ends with the same line with the full path. In a terminal the file shows the new line and no other change, and `ls -l` shows the same permissions as before |
+| 12. Partner file | tab **Results**, **Last run**, select the `vmax` file of a net, check that **Partner file** names an EM file such as `imax (EM)`, **Load** | the IR-drop map shows wires. The text below **Load** gives the number of resistors drawn with the shape of the EM row; the resistors without an IR-drop row and the IR-drop rows without an EM row are a small part of it. Report the three numbers. When the first one is 0, the names differ in the two files (question 18) |
+| 13. Files of a block | tab **Files**, click a file of a block, add a comment line, **Save** | the status bar at the bottom of the window reads `saved <block>/<file>, <n> bytes`, and the log on the tab **Run** ends with the same line with the full path. In a terminal the file shows the new line and no other change, and `ls -l` shows the same permissions as before |
 
+- **Wires in step 12:** with `x2 y2` in the line `asciicols em` they have the drawn shape. Without, they run between the two ends in the `vmax` file, and a resistor with one end there is a square.
 - **Tests alone:** `python3 -m unittest discover -s tests` in `EMIRTool/`. The last line is `OK`, or `OK` with a number of skipped tests when the Qt packages or a shell are missing.
 - **Layout tests in step 1:** `test_forms_fit_the_default_size` and `test_room_for_names_commands_and_keys` measure the forms with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the forms allow at 1200 x 820; the environment and the tool work in spite of `SETUP FAIL: emirtool.tests`, and steps 2 to 5 can go on. Report the two names.
 - **Existing `emir.cfg`:** the second run of step 4 refuses to replace a hand-made file with different content. Compare it first, then add `--force` or load it with **Load file…** in the window.
+- **`emir.cfg` at the top of the work area:** the commands of steps 3 and 4 use the default path and write the file into `verification`. To use the one at the top, enter library, cell and `../emir.cfg` in the window first, close it, and leave out `--lib` and `--cell`.
 
 **What to report back,** in own words and without files or logs: the final line of each step without project names, the names of failed checks, and the answers to the open questions. For step 1, the names of failed tests.
 
@@ -930,7 +978,9 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | The folder is read, but no file is listed | the run has not reached phase II, or `raformat` in the RA Tcl file does not name `ascii` |
 | "… line …: … fields, expected …" after **Load** | the row does not fit the titles. The run may still have been writing: load the file again after its end. Otherwise report the line in own words |
 | "changed after it was read: load it again" | the file was written again since **Load**; the fields of a row are read from the file when it is selected |
-| The map shows dots instead of wires | the file has no columns `x2 y2`: see [Notices](#notices) |
+| The map shows dots instead of wires | the table was loaded without a **Partner file**, or the partner file has no matching rows: see [Notices](#notices) |
+| "0 resistors drawn with the shape of the EM row" after **Load** | the resistor names of the two files differ (question 18), or one of two files of all nets has no lines `Processing net:`. Set **Partner file** to `none` to see the table alone |
+| "the partner file cannot be used: …" | the text names the fault in that file. Choose another partner file, or `none` |
 | "The folder …/emir_runs does not exist yet" on the tab **Files** | **Work area** names another folder, or the block folders are kept elsewhere. Correct the field; the tab reads no other folder |
 | A file or block is missing on the tab **Files** | press **Rescan**. Files in sub-folders of a block are not listed |
 | "Read-only: no write permission in the folder …" on the tab **Files** | saving makes a new file in the block folder, so the folder must be writable too |
@@ -954,6 +1004,7 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `emirtool/runner.py` | processes: chain, console log, stop |
 | `emirtool/results.py`, `asciimap.py` | names of the result files and their check; reader of the tables with the list of the column titles (the only import of numpy) |
 | `emirtool/mapgeom.py`, `mapdata.py`, `mapview.py` | shapes, picture and selection; data of the tab; colours and view |
+| `emirtool/mapjoin.py` | join of an EM and an IR-drop table by resistor name |
 | `emirtool/background.py` | threads of the tab **Results** |
 | `emirtool/blockfiles.py` | text files of the block folders: list, reading, writing, the name `emir_runs` |
 | `emirtool/cli.py` | command line |
@@ -961,7 +1012,7 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `mapfiles.py` (synthetic result files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected config file and decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (about 180 s):
+**Tests** (623 tests, about 205 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests

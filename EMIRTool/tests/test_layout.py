@@ -130,6 +130,23 @@ class Flow(Area):
         argv = json.loads(self.read("xa.jsonl").decode().splitlines()[-1])["argv"]
         self.assertEqual(argv[-5:], ["mycell_emir.sp", "-o", "emir/mycell/run001/xa", "-c", "xa.cfg"])
 
+    def test_config_file_at_the_top_of_the_work_area(self):
+        """xcalibre is started in the verification folder and emir.cfg stays at the top of the work area (engineer's
+        statement of 2026-12-23): the field Config file is seen from the verification folder."""
+        self.s.extraction.cfg_file = "../emir.cfg"
+        steps = ["cdl", "gds", "lpe"]
+        self.assertEqual(P.validate(self.s, steps)[0], [])
+        self.s.save()
+        rc, out = self.emir_py("--prep", "--steps", ",".join(steps))
+        self.assertEqual((rc, out[-1]), (0, "PREP PASS: 3 of 3 steps ok"), out)
+        self.assertEqual(self.read("workareas/me/emir.cfg"), golden("emir.cfg"))
+        self.assertEqual([f for f in self.files() if os.path.basename(f) == "emir.cfg"], ["emir.cfg"])
+        calls = self.trace()
+        self.assertEqual([(c["step"], c["cwd"]) for c in calls], [(s, self.verif) for s in steps])
+        self.assertEqual(["-cfg" in c["argv"] for c in calls], [False, False, True])
+        self.assertEqual(calls[-1]["argv"][-2:], ["-cfg", "../emir.cfg"])
+        self.assertEqual(calls[-1]["cfg"].encode(), golden("emir.cfg"))           # the stub found it there
+
     def test_the_six_steps_in_one_chain(self):
         self.by_hand()
         self.assertEqual(P.validate(self.s)[0], [])

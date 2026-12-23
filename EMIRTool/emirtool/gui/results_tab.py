@@ -2,9 +2,9 @@
 results_tab.py -- the Results tab: files of the result folder on the left with the state of the loading and the selected
 row, the map with the worst rows in the middle, layers and legend on the right.
 
-One table is in memory at a time (self.data, a mapdata.Loaded). Reading runs in a background.Task, one at a time; a
-QTimer looks at it. asciimap.py and mapdata.py bring numpy in and are imported when the tab is shown for the first time,
-so the window opens without it.
+One table is in memory at a time (self.data, a mapdata.Loaded), and that of the partner file only while the shapes are
+made. Reading runs in a background.Task, one at a time; a QTimer looks at it. asciimap.py and mapdata.py bring numpy in
+and are imported when the tab is shown for the first time, so the window opens without it.
 """
 import os
 
@@ -15,7 +15,8 @@ from ..core import FlowError
 from . import theme
 from .mapwidget import MapWidget
 from .qt import QtCore, QtGui, QtWidgets, Signal
-from .widgets import ElidedLabel, FieldEdit, Preview, button, flag, hint, make_table, shortcut, text_item, tool_button
+from .widgets import ChoiceField, ElidedLabel, FieldEdit, Preview, button, flag, hint, make_table, scroll_page, \
+    shortcut, text_item, tool_button
 
 Qt = QtCore.Qt
 
@@ -27,6 +28,11 @@ STOP_S = 15.0                                     # longest wait for a thread wh
 KINDS = {R.EM: "EM", R.IRD: "IR drop"}
 SCALE = 1000                                      # of the progress bar
 CHECK_TITLE = "Check of the result files"
+NO_PARTNER = "none"
+GREY = "A resistor of the partner file without an IR-drop row"
+PARTNER_TIP = "A second table of the same net, joined by the names of the resistors. It adds what the selected one " \
+              "lacks: an EM file gives an IR-drop map the shapes of the resistors, the IR-drop file gives an EM " \
+              "table without x2 and y2 the ends of its wires."
 
 
 def _size(n):
@@ -46,6 +52,12 @@ def _number(text):
     it = text_item(text)
     it.setTextAlignment(int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
     return it
+
+
+def _shrinks(preview):
+    """In a low window a text gives up lines, down to one."""
+    preview.edit.setMinimumHeight(preview.copy_btn.sizeHint().height())
+    return preview
 
 
 def _read_only(table):
@@ -72,7 +84,7 @@ class LayerTable(QtWidgets.QTableWidget):
         super(LayerTable, self).__init__(parent)
         self.setObjectName("layers")
         self.ids = []                             # layer id of each row
-        _read_only(make_table(["Visible", "Layer", "Rows"], 1, 6, self))
+        _read_only(make_table(["Visible", "Layer", "Rows"], 1, 2, self))
         self.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setShowGrid(False)
         self.setColumnWidth(0, 54)
@@ -133,7 +145,8 @@ class LayerTable(QtWidgets.QTableWidget):
 
 
 class Legend(QtWidgets.QWidget):
-    """The colours of the levels, the worst on top, with a number of rows each, and the colour of the other layers."""
+    """The colours of the levels, the worst on top, with a number of rows each, and the colour of the other layers. With
+    an IR-drop table and its partner also the number of resistors without a row, which have the same colour."""
 
     def __init__(self, parent=None):
         super(Legend, self).__init__(parent)
@@ -150,8 +163,14 @@ class Legend(QtWidgets.QWidget):
             grid.addWidget(QtWidgets.QLabel("10, limit reached" if k == 10 else str(k)), row, 1)
             self.rows[k] = QtWidgets.QLabel("")
             grid.addWidget(self.rows[k], row, 2, Qt.AlignmentFlag.AlignRight)
-        self.other = self._swatch(M.DIMMED[theme.colors()["dark"]], grid, len(M.LEVEL_COLORS))
-        grid.addWidget(QtWidgets.QLabel("layers not highlighted"), len(M.LEVEL_COLORS), 1, 1, 2)
+        last, grey = len(M.LEVEL_COLORS), M.DIMMED[theme.colors()["dark"]]
+        self.other = self._swatch(grey, grid, last)
+        grid.addWidget(QtWidgets.QLabel("layers not highlighted"), last, 1, 1, 2)
+        self.unrated = self._swatch(grey, grid, last + 1), QtWidgets.QLabel("no IR-drop row"), QtWidgets.QLabel("")
+        self.unrated[0].setToolTip("Resistors of the partner file without a row in the IR-drop table")
+        grid.addWidget(self.unrated[1], last + 1, 1)
+        grid.addWidget(self.unrated[2], last + 1, 2, Qt.AlignmentFlag.AlignRight)
+        self.set_counts(None)
 
     @staticmethod
     def _swatch(color, grid, row):
@@ -168,12 +187,63 @@ class Legend(QtWidgets.QWidget):
         lab.setPixmap(pixmap)
 
     def recolor(self):
-        self._fill(self.other, M.DIMMED[theme.colors()["dark"]])
+        for lab in (self.other, self.unrated[0]):
+            self._fill(lab, M.DIMMED[theme.colors()["dark"]])
 
-    def set_counts(self, counts):
-        """counts[level], None for no table."""
+    def set_counts(self, counts, unrated=False):
+        """counts[level], None for no table; unrated: show counts[0], the resistors without a row."""
         for k, lab in self.rows.items():
             lab.setText("" if counts is None else format(counts[k], ","))
+        self.unrated[2].setText(format(counts[0], ",") if unrated else "")
+        for lab in self.unrated:
+            lab.setVisible(unrated)
+
+
+class LegendPage(QtWidgets.QScrollArea):
+    """The legend at its full height where there is room, otherwise it scrolls, the worst levels in view first."""
+
+    def __init__(self, legend, parent=None):
+        super(LegendPage, self).__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Maximum)
+        self.setWidget(legend)
+
+    def sizeHint(self):
+        return self.widget().sizeHint()
+
+    def minimumSizeHint(self):
+        """Three levels."""
+        return QtCore.QSize(0, 3 * (self.widget().rows[10].sizeHint().height() + 1))
+
+    def eventFilter(self, watched, ev):
+        if watched is self.widget() and ev.type() == QtCore.QEvent.Type.LayoutRequest:
+            self.updateGeometry()                 # the line for the resistors without a row came or went
+        return super(LegendPage, self).eventFilter(watched, ev)
+
+
+class MapSplitter(QtWidgets.QSplitter):
+    """The map above the worst rows. In a high window the lower part keeps its height, in a low one its share, so that
+    both give up room. The user's own division counts from then on."""
+
+    def __init__(self, upper, lower, height, whole, parent=None):
+        """height: that of the lower part when both together have `whole` or more."""
+        super(MapSplitter, self).__init__(Qt.Orientation.Vertical, parent)
+        self.setChildrenCollapsible(False)
+        self.addWidget(upper)
+        self.addWidget(lower)
+        self.lower, self.whole = height, whole
+        self.splitterMoved.connect(self._moved)
+
+    def _moved(self, _pos, _index):
+        self.lower, self.whole = self.sizes()[1], sum(self.sizes())
+
+    def resizeEvent(self, ev):
+        super(MapSplitter, self).resizeEvent(ev)
+        room = self.height() - self.handleWidth()
+        lower = min(self.lower, self.lower * room // self.whole)
+        self.setSizes([room - lower, lower])
 
 
 class ResultsTab(QtWidgets.QWidget):
@@ -244,17 +314,26 @@ class ResultsTab(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(4)
-        self.files = _read_only(make_table(["Net", "Analysis", "Kind", "Size"], 0, 4))
+        self.files = _read_only(make_table(["Net", "Analysis", "Kind", "Size"], 0, 1))
         for c, w in ((1, 64), (2, 58), (3, 68)):
             self.files.setColumnWidth(c, w)
         self.files.itemSelectionChanged.connect(self._show_buttons)
+        self.files.currentCellChanged.connect(lambda row, _c, old, _o: self._file_chosen() if row != old else None)
         self.files.itemDoubleClicked.connect(lambda _it: self.load())
-        lay.addWidget(self.files, 1)
-        self.unknown_title = hint("")
+        lay.addWidget(self.files, 2)
+        self.unknown_title = hint("", False)      # one line: with a wrapped label the scroll area does not shrink
         lay.addWidget(self.unknown_title)
-        self.unknown = Preview(3, copy_tip="Copy the names and reasons")
+        self.unknown = _shrinks(Preview(3, copy_tip="Copy the names and reasons"))
         lay.addWidget(self.unknown)
         self._show_unknown([])
+        row = QtWidgets.QHBoxLayout()
+        self.partner = ChoiceField([NO_PARTNER], PARTNER_TIP)
+        self.partners = [None]                    # results.Result of each entry
+        lab = QtWidgets.QLabel("Partner file")
+        lab.setBuddy(self.partner)
+        row.addWidget(lab)
+        row.addWidget(self.partner, 1)
+        lay.addLayout(row)
         row = QtWidgets.QHBoxLayout()
         self.load_btn = button("Load", self.load, False, "Read the selected file and show its map")
         self.cancel_btn = button("Cancel", self.cancel, tip="Stop reading")
@@ -265,7 +344,7 @@ class ResultsTab(QtWidgets.QWidget):
         row.addWidget(self.cancel_btn)
         row.addWidget(self.bar, 1)
         lay.addLayout(row)
-        self.state = Preview(7, copy_tip="Copy the text")
+        self.state = _shrinks(Preview(7, copy_tip="Copy the text"))
         lay.addWidget(self.state)
         head = QtWidgets.QHBoxLayout()
         self.where = ElidedLabel("Selected row")
@@ -276,12 +355,14 @@ class ResultsTab(QtWidgets.QWidget):
         head.addWidget(self.back_btn)
         head.addWidget(self.next_btn)
         lay.addLayout(head)
-        self.details = _read_only(make_table(["Field", "Value", "Unit"], 1, 5))
+        self.details = _read_only(make_table(["Field", "Value", "Unit"], 1, 1))
         self.details.setColumnWidth(0, 104)
         self.details.setColumnWidth(2, 48)
         lay.addWidget(self.details, 3)
-        box.setMinimumWidth(270)
-        return box
+        page = scroll_page(box)                   # when even the smallest heights do not fit, with a large font
+        page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page.setMinimumWidth(270)
+        return page
 
     def _middle(self):
         box = QtWidgets.QWidget()
@@ -311,17 +392,13 @@ class ResultsTab(QtWidgets.QWidget):
         low.setSpacing(4)
         self.worst_title = _name("Worst rows")
         low.addWidget(self.worst_title)
-        self.worst = _read_only(make_table(["Worst rows"], 0, 3))
+        self.worst = _read_only(make_table(["Worst rows"], 0, 1))
+        self.worst.setMinimumHeight(self.worst.minimumHeight() + self.worst.horizontalScrollBar().sizeHint().height())
         self.worst.cellClicked.connect(lambda row, _c: self._worst_chosen(row))
         self.worst.currentCellChanged.connect(lambda row, _c, old, _o: self._worst_chosen(row) if row != old else None)
         low.addWidget(self.worst, 1)
-        self.high = QtWidgets.QSplitter(Qt.Orientation.Vertical)
-        self.high.setChildrenCollapsible(False)
-        self.high.addWidget(self.map)
-        self.high.addWidget(below)
-        self.high.setStretchFactor(0, 1)
-        self.high.setStretchFactor(1, 0)
-        self.high.setSizes([430, 150])
+        self.map.setMinimumHeight(120)            # room for a larger font below it in the smallest window
+        self.high = MapSplitter(self.map, below, 150, 540)
         lay.addWidget(self.high, 1)
         return box
 
@@ -348,7 +425,8 @@ class ResultsTab(QtWidgets.QWidget):
         self.legend_of.setObjectName("hint")
         lay.addWidget(self.legend_of)
         self.legend = Legend()
-        lay.addWidget(self.legend)
+        self.legend_page = LegendPage(self.legend)
+        lay.addWidget(self.legend_page)
         box.setMinimumWidth(200)
         return box
 
@@ -410,6 +488,7 @@ class ResultsTab(QtWidgets.QWidget):
     def _list(self, found):
         self.found = found
         files = found.files if found else []
+        old = self.files.blockSignals(True)
         self.files.setRowCount(0)
         self.files.setRowCount(len(files))
         for k, r in enumerate(files):
@@ -418,14 +497,37 @@ class ResultsTab(QtWidgets.QWidget):
                 self.files.setItem(k, c, it)
         if files:
             self.files.setCurrentCell(0, 0)
+        self.files.blockSignals(old)
         self._show_unknown(found.unknown if found else [])
-        self._show_buttons()
+        self._file_chosen()
 
     def _show_unknown(self, unknown):
         self.unknown_title.setText("%d file%s not recognised:" % (len(unknown), "" if len(unknown) == 1 else "s"))
         self.unknown.set_text("\n".join("%s: %s" % (os.path.basename(p), why) for p, why in unknown))
         self.unknown_title.setVisible(bool(unknown))
         self.unknown.setVisible(bool(unknown))
+
+    def _file_chosen(self):
+        """Fill the list of the partner files for the selected row. The default: for an IR-drop file the first EM file;
+        for an EM file the IR-drop file when the header says that x2 or y2 is missing, else none."""
+        row, found, default = self.files.currentRow(), [], 0
+        if self.found is not None and 0 <= row < len(self.found.files):
+            result = self.found.files[row]
+            found = R.partners(self.found.files, result)
+            if found and result.kind == R.EM:
+                from ..mapdata import lacks_ends
+                try:
+                    default = 0 if lacks_ends(result) else len(found)
+                except FlowError:                 # Load says what is wrong with the file
+                    default = len(found)
+        self.partners = found + [None]
+        self.partner.clear()
+        self.partner.addItems(["%s (%s)" % (r.analysis, KINDS[r.kind]) for r in found] + [NO_PARTNER])
+        for k, r in enumerate(found):
+            self.partner.setItemData(k, r.path, Qt.ItemDataRole.ToolTipRole)
+        self.partner.setCurrentIndex(default)
+        self.partner.setEnabled(bool(found))
+        self._show_buttons()
 
     # ================================================================ background work
     def _say(self, text, error=False):
@@ -476,19 +578,20 @@ class ResultsTab(QtWidgets.QWidget):
             self.task.cancel()
 
     def load(self):
-        """Read the selected file; the table in memory is freed first."""
+        """Read the selected file and its partner; the table in memory is freed first."""
         row = self.files.currentRow()
         if self.task is not None or row < 0:
             return
-        result = self.found.files[row]
+        result, partner = self.found.files[row], self.partners[self.partner.currentIndex()]
         self._forget()
         wait = self.map.work.join                 # a picture that is still computed holds the old shapes
 
         def work(task):
             from ..mapdata import load
             wait()
-            return load(result, task.progress, task)
-        self._start(work, self._loaded, "Loading %s…" % os.path.basename(result.path))
+            return load(result, task.progress, task, partner)
+        self._start(work, self._loaded, "Loading %s…" % " and ".join(
+            os.path.basename(r.path) for r in (result, partner) if r))
 
     def _forget(self):
         self.data = None
@@ -502,8 +605,7 @@ class ResultsTab(QtWidgets.QWidget):
     def _loaded(self, data):
         from .. import mapdata
         self.data = data
-        names, counts = data.table.layers, data.counts
-        self.layers.set_layers([(i, names[i], sum(counts[i])) for i in data.layers])
+        self.layers.set_layers([(i, data.names[i], sum(data.counts[i][1:])) for i in data.layers])
         self.title.set_full_text(os.path.basename(data.result.path))
         self._fill_worst()
         self.map.set_map(data.shapes, data.box)
@@ -563,8 +665,9 @@ class ResultsTab(QtWidgets.QWidget):
         visible, highlight = self._shown()
         ids = visible if highlight is None else highlight
         counts = [self.data.counts[i] for i in ids]
-        self.legend.set_counts([sum(c) for c in zip(*counts)] if counts else [0] * (len(M.LEVEL_COLORS) + 1))
-        names = [self.data.table.layers[i] for i in ids]
+        self.legend.set_counts([sum(c) for c in zip(*counts)] if counts else [0] * (len(M.LEVEL_COLORS) + 1),
+                               self.data.shapes.owner is not None)
+        names = [self.data.names[i] for i in ids]
         self.legend_of.set_full_text("rows of all visible layers" if highlight is None else
                                      "rows of " + (", ".join(names) or "no layer"))
 
@@ -575,13 +678,17 @@ class ResultsTab(QtWidgets.QWidget):
     def _clicked(self, x, y, scale):
         if self.data is None:
             return
-        from ..mapdata import rows_at
+        from ..mapdata import grey_at, rows_at
         visible, highlight = self._shown()
         rows = rows_at(self.data, (x, y), NEAR * scale, visible, highlight)
         old = self.worst.blockSignals(True)       # the selection there is another row now
         self.worst.setCurrentCell(-1, -1)
         self.worst.blockSignals(old)
         self._select(rows, "at this point")
+        grey = None if rows else grey_at(self.data, (x, y), NEAR * scale, visible)
+        if grey:
+            self.where.set_full_text(GREY)
+            self.map.set_mark(grey)
 
     def _fill_worst(self):
         """The list of the worst rows, with all fields."""

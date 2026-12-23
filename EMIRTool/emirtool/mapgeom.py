@@ -1,7 +1,8 @@
 """
 mapgeom.py -- shapes of the rows of a violation map, their picture and the rows at a point (numpy, no Qt).
 
-    make_shapes(table)                                 -> Shapes: one rectangle per row (several for a slanted one)
+    make_shapes(table, joined)                         -> Shapes: one rectangle per row (several for a slanted one)
+    resistor_shapes(ird, em, joined)                   -> (Shapes, layer names) of an IR-drop table: one per resistor
     render(shapes, view, size, layers, highlight)      -> (image, dimmed): the worst level of each pixel
     pick(shapes, point, tolerance, layers)             -> rows at a point, the worst level first
 
@@ -17,24 +18,32 @@ Shapes of a row, from the ends of its centre line (x, y) and (x2, y2) (EMIR p. 2
     no x2 and y2 columns   'points' mode: a square of side w at (x, y), not the real shape; Shapes.points is True
     w zero, negative, or no width column   w is 1 database unit, Shapes.thin counts such rows
 An odd w extends one unit further to the right and to the top.
+
+With a partner table (mapjoin.Join) the ends of an EM row without x2 and y2 are the two positions of its resistor in the
+IR-drop table; a row with another number of positions stays a square at its own (x, y).
+
+The shapes of an IR-drop table with a partner stand for resistors: the geometry is that of the EM row, the level the
+largest one of the ends (EMIR p. 215), 0 for a resistor without an IR-drop row. An IR-drop row without an EM row stays a
+point. Shapes.owner leads from the rows to the shapes.
 """
 from .asciimap import COORD_MAX, DBU_PER_UM, LEVELS, need_numpy, np
 from .core import FlowError
 
-__all__ = ["MAX_CHAIN", "Shapes", "make_shapes", "render", "pick"]
+__all__ = ["MAX_CHAIN", "Shapes", "make_shapes", "resistor_shapes", "render", "pick"]
 
 MAX_CHAIN = 4096
 BLOCK = 1 << 18                               # shapes handled at a time: their arrays stay in the cache
 
 
 class Shapes(object):
-    """x1, y1, x2, y2 (int32), level and layer of each rectangle; index: its row, None when it is the position.
+    """x1, y1, x2, y2 (int32), level and layer of each rectangle; index: its item, ascending, None when it is the
+    position. An item is a row of the table (owner None) or a resistor; then owner is the item of each row.
     rows: rows of the table; points, slanted, thin: see the module text."""
 
-    def __init__(self, box, level, layer, index, rows, points, slanted, thin):
+    def __init__(self, box, level, layer, index, rows, points, slanted, thin, owner=None):
         self.x1, self.y1, self.x2, self.y2 = box
         self.level, self.layer, self.index = level, layer, index
-        self.rows, self.points, self.slanted, self.thin = rows, points, slanted, thin
+        self.rows, self.points, self.slanted, self.thin, self.owner = rows, points, slanted, thin, owner
 
     def __len__(self):
         return len(self.x1)
@@ -47,10 +56,63 @@ def _around(centre, width):
             np.clip(low + width, -COORD_MAX, COORD_MAX).astype(np.int32))
 
 
-def make_shapes(table):
-    """Rectangles of all rows of an asciimap.Table. O(rows + squares of slanted rows)."""
+def make_shapes(table, joined=None):
+    """Rectangles of all rows of an asciimap.Table. joined: the mapjoin.Join of an EM table with its IR-drop table, for
+    the ends the table itself does not hold. O(rows + squares of slanted rows)."""
     need_numpy()
-    d, n = table.data, table.rows
+    box, index, points, slanted, thin = _rectangles(_with_ends(table.data, joined), table.rows)
+    level, layer = table.data["level"], table.data["layer"]
+    if index is not None:
+        level, layer = level[index], layer[index]
+    return Shapes(box, level, layer, index, table.rows, points, slanted, thin)
+
+
+def _with_ends(d, joined):
+    """The columns of a table, the ends of the centre lines added from a join when they are not there."""
+    if joined is None or "x2" in d and "y2" in d:
+        return d
+    d, two = dict(d), joined.points == 2
+    for c, own, end in zip(("x", "y", "x2", "y2"), ("x", "y", "x", "y"), joined.ends):
+        d[c] = np.where(two, end, d[own])
+    return d
+
+
+def resistor_shapes(ird, em, joined):
+    """(Shapes, names of their layers) of an IR-drop table with a join. Items: the EM rows, those with one name as one
+    item, then the IR-drop rows without an EM row. The layer is that of the IR-drop row with the largest drop, so that
+    it fits the rows of the table, and that of the EM row for a resistor without one; the layers only the EM table has
+    follow those of the IR-drop table. O(rows of both + squares of slanted rows), and a sort when rows are slanted or
+    names repeated."""
+    need_numpy()
+    box, index, _, slanted, thin = _rectangles(_with_ends(em.data, joined), em.rows)
+    ids = dict((name, i) for i, name in enumerate(ird.layers))
+    of_em = [ids.setdefault(name, len(ids)) for name in em.layers]
+    names = list(ids)
+    kind = np.uint16 if len(names) <= 65536 else np.int32
+    layer = np.array(of_em, kind)[em.data["layer"]]
+    rated = joined.row >= 0
+    layer[rated] = ird.data["layer"][joined.row[rated]]
+    level = joined.level
+    if index is not None:
+        level, layer = level[index], layer[index]
+    if joined.first is not None:
+        index = joined.first if index is None else joined.first[index]
+        order = np.argsort(index, kind="stable")
+        index, level, layer, box = index[order], level[order], layer[order], [b[order] for b in box]
+    owner, alone = joined.owner.copy(), np.flatnonzero(joined.owner < 0)
+    if len(alone):
+        items = np.arange(em.rows, em.rows + len(alone), dtype=np.int64)
+        owner[alone] = items
+        (l, r), (b, t) = (_around(ird.data[c][alone].astype(np.int64), 1) for c in ("x", "y"))
+        box = [np.concatenate(pair) for pair in zip(box, (l, b, r, t))]
+        level = np.concatenate((level, ird.data["level"][alone]))
+        layer = np.concatenate((layer, ird.data["layer"][alone].astype(kind)))
+        index = None if index is None else np.concatenate((index, items))
+    return Shapes(box, level, layer, index, ird.rows, False, slanted, thin, owner), names
+
+
+def _rectangles(d, n):
+    """(box, row of each rectangle or None for one per row, points, number of slanted and of thin rows)."""
     points = not ("x2" in d and "y2" in d)
     box = [np.empty(n, np.int32) for _ in range(4)]
     slanted, thin = [], 0
@@ -69,7 +131,7 @@ def make_shapes(table):
         box[3][s] = np.where(upright, np.maximum(y, v), t)
         slanted.append(np.flatnonzero((x != u) & (y != v)) + a)
     slanted = np.concatenate(slanted) if slanted else np.empty(0, np.int64)
-    level, layer, index = d["level"], d["layer"], None
+    index = None
     if len(slanted):
         extra, rows = _chains(d, slanted)
         keep = np.ones(n, bool)
@@ -78,8 +140,7 @@ def make_shapes(table):
         order = np.argsort(index, kind="stable")
         index = index[order]
         box = [np.concatenate((old[keep], new))[order] for old, new in zip(box, extra)]
-        level, layer = level[index], layer[index]
-    return Shapes(box, level, layer, index, n, points, len(slanted), thin)
+    return box, index, points, len(slanted), thin
 
 
 def _widths(d, rows, count):
@@ -97,8 +158,9 @@ def _chains(d, rows):
     count = steps + 1
     row = np.repeat(np.arange(len(rows)), count)
     k = np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
-    part = k / steps[row]
-    centres = [np.rint(p[row] + (q - p)[row] * part).astype(np.int64) for p, q in ((x, u), (y, v))]
+    # the quotient of two exact integers: from both ends the line gives the same squares
+    centres = [np.rint((p[row] * steps[row] + (q - p)[row] * k) / steps[row]).astype(np.int64)
+               for p, q in ((x, u), (y, v))]
     (l, r), (b, t) = (_around(c, w[row]) for c in centres)
     return (l, b, r, t), rows[row]
 
@@ -132,7 +194,9 @@ def render(shapes, view, size, layers=None, highlight=None):
     pixel, however small it is.
 
     O(shapes + levels x pixels); a shape on one pixel is entered directly, the others by a two-dimensional
-    difference array per level."""
+    difference array per level.
+
+    A shape of level 0 is drawn as one of the other layers, whether its layer is highlighted or not."""
     need_numpy()
     vx1, vy1, vx2, vy2 = (int(c) for c in view)
     width, height = (int(c) for c in size)
@@ -200,8 +264,9 @@ def _span(low, high, start, end, count):
 
 # ======================================================================== selection
 def pick(shapes, point, tolerance=0, layers=None):
-    """Rows of the shapes at a point: x1 - tolerance <= x < x2 + tolerance and the same in y, in database units. Array
-    of row indices, the highest level first, rows of one level in table order. layers: as for render. O(shapes)."""
+    """Items of the shapes at a point: x1 - tolerance <= x < x2 + tolerance and the same in y, in database units. Array
+    of their indices, which are rows when shapes.owner is None, the highest level first, items of one level in their
+    order. layers: as for render. O(shapes)."""
     need_numpy()
     s, (x, y) = shapes, point
     hit = [np.empty(0, np.int64)]

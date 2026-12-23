@@ -7,6 +7,7 @@ Phase II writes one text table per net and analysis, the ASCII violation map: <p
 
     find(folder, prefix)       -> Found: `files`, a sorted list of Result, and `unknown`, the .ascii files that do not
                                   fit, each with the reason
+    partners(files, result)    the files that can add to a table what it lacks, the preferred one first
     default_folder(setup)      the output folder of the last run of a setup
     check(folder, out)         read every map and report on it, for the command line and the window; needs numpy
 """
@@ -21,7 +22,7 @@ from . import xa as XA
 from .core import FlowError
 
 __all__ = ["ANALYSES", "DBU_PER_UM", "EM", "IRD", "SUFFIX", "Analysis", "Result", "Found", "find",
-           "default_folder", "check"]
+           "partners", "default_folder", "check"]
 
 EM, IRD = "em", "ird"                         # the two kinds of tables, named as in the RA Tcl command of the columns
 SUFFIX = ".ascii"
@@ -44,6 +45,7 @@ ANALYSES = (Analysis("vmax", IRD, "IR drop"),
             Analysis("iavg", EM, "electromigration"),
             Analysis("acpc", EM, "electromigration"))
 _BY_NAME = dict((a.name, a) for a in ANALYSES)
+PARTNERS = {IRD: ("imax", "irms", "iavg", "iabs", "acpc"), EM: ("vmax",)}         # kind of a table -> its partners
 
 Result = namedtuple("Result", "path net analysis kind size")            # net '': one file for all nets; size in bytes
 Found = namedtuple("Found", "files unknown")                            # unknown: [(path, reason)]
@@ -83,6 +85,15 @@ def find(folder, prefix=XA.PREFIX):
             unknown.append((path, str(e)))
     order = [a.name for a in ANALYSES]
     return Found(sorted(files, key=lambda r: (r.net, order.index(r.analysis), r.path)), unknown)
+
+
+def partners(files, result):
+    """The files among `files` that go with a result: for an IR-drop table the EM tables of the same net, which have the
+    shapes, for an EM table the IR-drop table of the same net, which has the ends of the resistors. In the order of
+    PARTNERS; they all list the same resistors."""
+    order = PARTNERS[result.kind]
+    return sorted((r for r in files if r.net == result.net and r.analysis in order),
+                  key=lambda r: order.index(r.analysis))
 
 
 def default_folder(setup):

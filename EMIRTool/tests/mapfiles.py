@@ -1,6 +1,7 @@
 """Synthetic ASCII violation maps for the tests of the result viewer; all names and numbers are invented. The headers
 have the form the engineer described on 2026-12-23."""
 import math
+from collections import namedtuple
 
 EM_TITLES = ("Resistor       Layer     I,current      I/Imax    I,threshold      X           Y        Violation  EM "
              "Length      Width      Length    Wire Length1  Wire Length2  Wire Width1   Wire Width2")
@@ -100,3 +101,94 @@ def power_grid(wide=200, high=150, hot=(128.0, 88.0)):
                     x, y = (a, line) if flat else (line, a)
                     add("V%d" % (k + 3), x, y, x, y, min(width, layers[k - 1][2]), share * 0.9)
     return GRID_TITLES + "\n" + GRID_UNITS + "\n\n\n" + NET % "NETA" + "".join(rows)
+
+
+def grid_drops(grid, hot=(128.0, 88.0), bare=(45.0, 40.0)):
+    """The IR-drop table that goes with the text of power_grid(): a row for each end of a resistor, sorted by the drop,
+    the largest at the hot spot. The resistors that begin below `bare` (um, both coordinates) have no row."""
+    rows = []
+    for line in grid.splitlines():
+        f = line.split()
+        if len(f) != 12 or not f[0].startswith("R") or f[0] == "Resistor":
+            continue
+        ends = [(float(f[5]), float(f[6])), (float(f[7]), float(f[8]))]
+        if ends[0][0] < bare[0] and ends[0][1] < bare[1]:
+            continue
+        for x, y in ends:                             # the lower layers are farther from the supply pins
+            far = math.hypot(x - hot[0], y - hot[1])
+            drop = (3.0 + 39.0 * math.exp(-(far / 60.0) ** 2)) * (1.15 - 0.05 * (int(f[1][1:]) - 4))
+            rows.append((-drop, len(rows), f[0], f[1], x, y))
+    return IRD_HEADER + NET % "NETA" + "".join(
+        " %s     %-4s %12.6f %12.3fns %11.5f %11.6f %11.2f %11.3f %11.3f %5d\n" % (
+            name, layer, 0.9 + drop / 1000, 80.5, -drop, 0.9, -drop / 9.0, x, y, min(10, int(-drop / 5.0) + 1))
+        for drop, _, name, layer, x, y in sorted(rows))
+
+
+Pair = namedtuple("Pair", "em ird em_rows ird_rows")
+Pair.__doc__ = """An EM and an IR-drop table of the same nets: their texts and their rows in the order of the file,
+em_rows: (net, name, layer, x, y, x2, y2, width, level), ird_rows: (net, name, layer, x, y, level, drop in mV). Lengths
+are integers in units of 1e-4 um."""
+
+
+def pair_of(em_rows, ird_rows, ends=False):
+    """The Pair of given rows; those of a net must stand together. ends: the EM table has the columns x2 and y2."""
+    def um(*values):
+        return tuple("%.4f" % (v / 1e4) for v in values)
+
+    def text(head, rows, line):
+        out, net = [head], None
+        for r in rows:
+            if r[0] != net:
+                net = r[0]
+                out.append(NET % net)
+            out.append(line(r))
+        return "".join(out)
+    head = "Resistor  Layer  I/Imax  X  Y%s  Violation  Width\n   (um) (um)%s Level (um)\n\n" % (
+        ("  X2  Y2", " (um) (um)") if ends else ("", ""))
+    em = text(head, em_rows, lambda r: "%s   %s  %.3f  %s  %d  %s\n" % (
+        r[1], r[2], r[8] / 9.0, "  ".join(um(*r[3:7 if ends else 5])), r[8], um(r[7])[0]))
+    line = " %s   %s   0.700000   80.500ns   %.5f   0.750000   0.65   %s   %s   %d\n"
+    ird = text(IRD_HEADER, ird_rows, lambda r: line % (r[1:3] + (r[6],) + um(*r[3:5]) + (r[5],)))
+    return Pair(em, ird, list(em_rows), list(ird_rows))
+
+
+def pair(rng, count, ends=False, nets=("NETA",), odd=True, slanted=False, span=300000):
+    """A random Pair with `count` resistors per net: wires and vias. The IR-drop rows of a net are sorted by the drop,
+    so the two ends of a resistor are far apart, except where their drops are equal. odd: also resistors with one end or
+    none in the IR-drop table, some that the EM table lacks, some with a third position, and names that the EM table has
+    twice. slanted: also wires in all four slanted directions. The nets use the same names."""
+    em, ird = [], []
+    for net in nets:
+        names = rng.sample(range(1001, 1001 + 20 * count), count)
+        rows, drops = [], []
+        for n in names:
+            layer = rng.choice(LAYERS)
+            x, y = rng.randrange(span), rng.randrange(span)
+            u, v = x, y
+            if layer[0] == "M":
+                far = rng.randrange(1, 60000)
+                u, v = rng.choice([(x + far, y), (x, y + far)] + (
+                    [(x + a * far, y + b * (far // 2 + 1)) for a in (1, -1) for b in (1, -1)] if slanted else []))
+            wire = (net, "R%d_%d" % (1 + n % 3, n), layer, x, y, u, v, rng.randrange(400, 9000), rng.randint(1, 10))
+            kind = rng.random() if odd else 1.0
+            if kind > 0.1:
+                rows.append(wire)
+            if 0.1 < kind < 0.2:                      # the name once more, with another shape
+                rows.append(wire[:3] + (y, x, y, x) + wire[7:])
+            at = [(x, y), (u, v)]
+            if 0.15 < kind < 0.3:
+                at = [rng.choice(at)]
+            elif 0.3 < kind < 0.35:
+                at = []
+            elif 0.35 < kind < 0.4:
+                at.append((x + 7, y))
+            drop = rng.uniform(0, 9)
+            for k, place in enumerate(at):
+                if k and rng.random() < 0.8:
+                    drop = rng.uniform(0, 9)
+                drops.append((net, wire[1], layer) + place + (min(10, 1 + int(drop)), round(drop, 5)))
+        rng.shuffle(rows)
+        rng.shuffle(drops)
+        em += rows
+        ird += sorted(drops, key=lambda r: -r[6])
+    return pair_of(em, ird, ends)

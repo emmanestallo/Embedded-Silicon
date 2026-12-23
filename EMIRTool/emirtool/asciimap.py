@@ -7,14 +7,18 @@ which title stands for which column: the titles the engineer has reported are ve
 the column names of the manual and are listed by unchecked_report(). Reference: PrimeSim EMIR Reference Manual
 Y-2026.03, cited as EMIR.
 
-    read(path, kind, progress, cancel)  -> Table; FlowError with file, line and what was expected; Cancelled
+    read(path, kind, progress, cancel)  -> Table; FlowError with file, line and what was expected; Cancelled.
+                                        columns: only these of the STORED ones; keys: a key of the resistor name per row
+    columns(path, kind)                 the columns of a file from its header alone
     Table: .kind .fields .nets .layers .notes .unknown .rows .bytes_per_row(), the numpy arrays in .data
-           .row(i) .summary() .worst(n)
+           .row(i) .names(rows) .summary() .worst(n)
+    name_keys, keys_of                  the 64-bit keys of names, for mapjoin.py
     unchecked_report()                  the titles and units that are not confirmed
     need_numpy()                        FlowError when numpy cannot be imported
 
-Memory: only STORED columns, layer, net and the file offset of each row are kept, at most 59 bytes per row; row(i)
-reads its line from the file again and gives all fields. Only the stored columns are checked for numbers.
+Memory: only STORED columns, layer, net and the file offset of each row are kept, at most 59 bytes per row, and 8 more
+with keys; row(i) reads its line from the file again and gives all fields. Only the columns that are kept are checked
+for numbers.
 Time O(file size). A chunk is converted in one go; when anything in it does not fit, the chunk is read again line by
 line, so that the error names the line.
 """
@@ -36,8 +40,8 @@ except Exception as _e:                       # also a numpy that does not fit t
     np = None
     _NO_NUMPY = "%s: %s" % (type(_e).__name__, _e)
 
-__all__ = ["Title", "TITLES", "Field", "Table", "Summary", "Cancelled", "DBU_PER_UM", "read", "unchecked_report",
-           "need_numpy", "np"]
+__all__ = ["Title", "TITLES", "Field", "Table", "Summary", "Cancelled", "DBU_PER_UM", "read", "columns",
+           "name_keys", "keys_of", "unchecked_report", "need_numpy", "np"]
 
 COORD_MAX = 2 ** 31 - 1
 CHUNK = 1 << 22                               # bytes read at a time
@@ -116,6 +120,7 @@ COORDS_XY = (("x", "x2"), ("y", "y2"))
 FLOATS = ("width", "length", "area", "current", "threshold", "i_imax", "time", "volt", "dV", "vmax", "dVperc")
 STORED = COORDS + FLOATS + ("level", "layer")
 NEEDED = ("layer", "x", "y", "level")
+NAME = "resname"                              # the column of the resistor name; its key is the column 'key' of a table
 TIME_UNIT = "ns"
 _KIND_NAMES = {EM: "EM", IRD: "IR-drop"}
 RANKED = {EM: "i_imax", IRD: "dV"}            # the column worst() sorts by
@@ -381,9 +386,62 @@ def _read_header(fh, path, kind):
     return _Header(path, lines, None, kind), body or (number + 1, offset)
 
 
+def columns(path, kind=""):
+    """Canonical names of the columns of a file, in its order. Reads the header only; FlowError as read()."""
+    path = os.path.abspath(path)
+    try:
+        with open(path, "rb") as fh:
+            _refuse_gzip(fh, path)
+            return [f.column for f in _read_header(fh, path, kind)[0].fields]
+    except OSError as e:
+        raise FlowError("%s cannot be read: %s" % (path, e.strerror or e))
+
+
+def _refuse_gzip(fh, path):
+    if fh.read(2) == core.GZIP_MAGIC:
+        raise FlowError("%s is compressed (gzip): unpack it first" % path)
+    fh.seek(0)
+
+
+# ======================================================================== keys of names
+_MIX = (0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB)       # odd: each step maps 64 bits one to one
+
+
+def name_keys(buf, starts, lengths):
+    """uint64 key of each name buf[start:start + length] (bytes; arrays of int64). A key depends on the bytes of the
+    name and its length alone, the same on every machine: the name is taken as little-endian 64-bit words, filled up
+    with zeros, each mixed into the key. Different names of up to 8 bytes and equal length have different keys; for
+    others an equal key is a matter of chance, 1 in 2**64 per pair. O(bytes of the names), no loop over names."""
+    words = np.ndarray((len(buf) + 1,), "<u8", bytes(buf) + bytes(8), strides=(1,))           # the word at each byte
+    masks = np.array([(1 << 8 * k) - 1 for k in range(9)], np.uint64)
+    m0, m1, m2 = (np.array([m], np.uint64) for m in _MIX)                 # arrays: their overflow is silent
+    starts, lengths = np.asarray(starts, np.int64), np.asarray(lengths, np.int64)
+    keys = lengths.astype(np.uint64) * m0
+    for k in range(0, int(lengths.max()) if len(lengths) else 0, 8):
+        live = np.flatnonzero(lengths > k)
+        v = (words[starts[live] + k] & masks[np.minimum(lengths[live] - k, 8)]) ^ keys[live]
+        v *= m0
+        v ^= v >> np.uint64(32)
+        v *= m1
+        v ^= v >> np.uint64(29)
+        keys[live] = v
+    keys ^= keys >> np.uint64(30)
+    keys *= m1
+    keys ^= keys >> np.uint64(27)
+    keys *= m2
+    keys ^= keys >> np.uint64(31)
+    return keys
+
+
+def keys_of(names):
+    """name_keys() of a list of names (bytes)."""
+    lengths = np.fromiter(map(len, names), np.int64, len(names))
+    return name_keys(b"".join(names), np.cumsum(lengths) - lengths, lengths)
+
+
 # ======================================================================== rows
 def _dtype(column):
-    return {"level": np.uint8, "layer": np.uint16, "net": np.int32, "offset": np.int64}.get(
+    return {"level": np.uint8, "layer": np.uint16, "net": np.int32, "offset": np.int64, "key": np.uint64}.get(
         column, np.int32 if column in COORDS else np.float32)
 
 
@@ -438,9 +496,12 @@ _SINGLE = 3.4028235e38                                # largest float32
 class _Rows(object):
     """Converts chunks of whole lines; keeps the lists of nets and layers, the current net and the line number."""
 
-    def __init__(self, path, fields, line):
+    def __init__(self, path, fields, line, keep=None, keys=False):
+        """keep: the columns to keep, None for all; keys: make the column 'key', when the file has the names."""
         self.path, self.fields, self.line = path, fields, line
-        self.at = OrderedDict((f.column, k) for k, f in enumerate(fields) if f.known and f.column in STORED)
+        self.at = OrderedDict((f.column, k) for k, f in enumerate(fields) if f.known and f.column in STORED
+                              and (keep is None or f.column in keep))
+        self.name = next((k for k, f in enumerate(fields) if f.known and f.column == NAME), None) if keys else None
         self.nets, self.layers, self.net, self.early = OrderedDict(), OrderedDict(), None, 0
 
     def _net(self, name):
@@ -494,6 +555,9 @@ class _Rows(object):
                     return None
         else:
             part.update((c, np.empty(0, _dtype(c))) for c in self.at)
+        if self.name is not None:
+            part["key"] = name_keys(work, first[self.name::n],
+                                    np.fromiter(map(len, tokens[self.name::n]), np.int64, len(lines)))
         # from here on nothing fails: the lists change
         early = len(lines) if not found else int(np.searchsorted(starts, found[0][0]))
         ids = [self.net if self.net is not None else self._nameless(early) if early else 0]
@@ -530,7 +594,7 @@ class _Rows(object):
 
     def _slow(self, buf, offset):
         """The same line by line; FlowError for the first line that does not fit."""
-        part, line = OrderedDict((c, []) for c in ("offset", "net") + tuple(self.at)), self.line
+        part, line, names = OrderedDict((c, []) for c in ("offset", "net") + tuple(self.at)), self.line, []
         for raw in buf.split(b"\n")[:-1]:
             name, texts = _net_name(raw), raw.split()
             if name is not None:
@@ -543,9 +607,14 @@ class _Rows(object):
                 part["net"].append(self.net if self.net is not None else self._nameless(1))
                 for c, k in self.at.items():
                     part[c].append(self._layer(texts[k]) if c == "layer" else self._value(line, c, _text(texts[k])))
+                if self.name is not None:
+                    names.append(texts[self.name])
             offset += len(raw) + 1
             line += 1
-        return dict((c, np.array(v, _dtype(c))) for c, v in part.items())
+        part = dict((c, np.array(v, _dtype(c))) for c, v in part.items())
+        if self.name is not None:
+            part["key"] = keys_of(names)
+        return part
 
     def _value(self, line, c, text):
         def bad(expected):
@@ -574,10 +643,13 @@ class _Rows(object):
         return value
 
 
-def read(path, kind="", progress=None, cancel=None, chunk=CHUNK):
+def read(path, kind="", progress=None, cancel=None, chunk=CHUNK, columns=None, keys=False):
     """Read a violation map. kind: 'em' or 'ird' as the name of the file says (results.find), '' to take it from the
     titles. progress(done, total): called after each chunk, in bytes. cancel: an object with is_set(), as
-    threading.Event, looked at before each chunk; Cancelled is raised. chunk: bytes per chunk."""
+    threading.Event, looked at before each chunk; Cancelled is raised. chunk: bytes per chunk. columns: the STORED
+    columns to keep, None for all; 'net' and 'offset' are always there, a column that is not in the file never is, and
+    summary() needs layer and level. keys: add the column 'key', the key of the resistor name; a file without the names
+    gets a note instead."""
     need_numpy()
     path = os.path.abspath(path)
     try:
@@ -585,13 +657,11 @@ def read(path, kind="", progress=None, cancel=None, chunk=CHUNK):
         if before is None:
             raise FlowError("%s does not exist" % path)
         with open(path, "rb") as fh:
-            if fh.read(2) == core.GZIP_MAGIC:
-                raise FlowError("%s is compressed (gzip): unpack it first" % path)
-            fh.seek(0)
+            _refuse_gzip(fh, path)
             header, (line, offset) = _read_header(fh, path, kind)
             fh.seek(offset)
-            rows = _Rows(path, header.fields, line)
-            store = _Store(list(rows.at) + ["net", "offset"])
+            rows = _Rows(path, header.fields, line, columns, keys)
+            store = _Store(list(rows.at) + ["net", "offset"] + (["key"] if rows.name is not None else []))
             try:
                 _read_rows(fh, rows, store, offset, before[1], progress, cancel, chunk)
             except Cancelled:
@@ -606,6 +676,8 @@ def read(path, kind="", progress=None, cancel=None, chunk=CHUNK):
     if rows.early:
         notes.append("%d row%s before the first '%s' line: kept with an empty net name" % (
             rows.early, "" if rows.early == 1 else "s", NET_LINE))
+    if keys and rows.name is None:
+        notes.append("no title for the column %s: the rows cannot be joined with those of another table" % NAME)
     if not store.rows:
         notes.append("the file holds no rows")
     return Table(path, header, list(rows.nets), [_text(n) for n in rows.layers], store.close(), notes, before)
@@ -642,9 +714,9 @@ def _read_rows(fh, rows, store, offset, size, progress, cancel, chunk):
 
 class Table(object):
     """A violation map. fields: list of Field in file order; data: {column: array}, for the STORED columns of the file
-    and 'net' (index into nets) and 'offset'; 'layer' is an index into layers. Coordinates are integers in database
-    units (DBU_PER_UM), the other values float32 in the unit of their field. notes: what the engineer should know;
-    unknown: titles that are not in TITLES."""
+    that were kept, 'net' (index into nets), 'offset' and, if asked for, 'key'; 'layer' is an index into layers.
+    Coordinates are integers in database units (DBU_PER_UM), the other values float32 in the unit of their field. notes:
+    what the engineer should know; unknown: titles that are not in TITLES."""
 
     def __init__(self, path, header, nets, layers, data, notes, signature):
         self.path, self.kind, self.fields, self.unknown = path, header.kind, header.fields, header.unknown
@@ -656,19 +728,32 @@ class Table(object):
 
     def row(self, i):
         """All fields of row i as {column: text}, read from the file again; FlowError when the file has changed."""
-        if not 0 <= i < self.rows:
-            raise IndexError("row %d of %d" % (i, self.rows))
+        return OrderedDict((f.column, _text(t)) for f, t in zip(self.fields, self._texts([i])[0]))
+
+    def names(self, rows):
+        """The resistor names of some rows, read from the file again, in one pass when the rows are in order; FlowError
+        as row()."""
+        at = [f.column for f in self.fields].index(NAME)
+        return [_text(texts[at]) for texts in self._texts(rows)]
+
+    def _texts(self, rows):
+        """The fields of some rows as bytes."""
+        for i in rows:
+            if not 0 <= i < self.rows:
+                raise IndexError("row %d of %d" % (i, self.rows))
+        out = []
         try:
             same = core.signature(self.path) == self._signature
             if same:
                 with open(self.path, "rb") as fh:
-                    fh.seek(int(self.data["offset"][i]))
-                    texts = fh.readline(MAX_LINE).split()
+                    for i in rows:
+                        fh.seek(int(self.data["offset"][i]))
+                        out.append(fh.readline(MAX_LINE).split())
         except OSError as e:
             raise FlowError("%s cannot be read: %s" % (self.path, e.strerror or e))
         if not same:
             raise FlowError("%s changed after it was read: load it again" % self.path)
-        return OrderedDict((f.column, _text(t)) for f, t in zip(self.fields, texts))
+        return out
 
     def _ranked(self):
         """Values worst() sorts by, None when the file does not hold the column."""

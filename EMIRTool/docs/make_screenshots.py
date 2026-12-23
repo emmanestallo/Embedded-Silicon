@@ -19,9 +19,10 @@ Output, light theme, window 1200 x 820:
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
     results_map.png       Results tab with an invented power grid that has a hot spot
     results_layer.png     the same with one layer highlighted and the worst row selected
+    results_irdrop.png    an IR-drop map of the same grid with an EM file as the partner file
     files_tab.png         Files tab with a modified file of the block of the cell
 Prints one line per image and the final line
-    PASS: 9/9 screenshots written, <total> MB in <dir>
+    PASS: 10/10 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -42,7 +43,7 @@ from emirtool import blockfiles  # noqa: E402  (no Qt)
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
 NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result",
-         "results_map", "results_layer", "files_tab")
+         "results_map", "results_layer", "results_irdrop", "files_tab")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
@@ -208,8 +209,8 @@ def shoot(out):
         bar.setValue(bar.maximum())
         if good:
             save(NAMES[5])
-        for name, text in (("irms", mapfiles.power_grid()), ("imax", mapfiles.power_grid(60, 50)),
-                           ("vmax", mapfiles.IRD_HEADER + mapfiles.NET % "NETA" + mapfiles.IRD_ROW)):
+        grid = mapfiles.power_grid()              # all tables of a run list the same resistors
+        for name, text in (("irms", grid), ("imax", grid), ("vmax", mapfiles.grid_drops(grid))):
             with open(os.path.join(win.last_output, "xa-NETA_%s.ascii" % name), "w", encoding="utf-8") as fh:
                 fh.write(text)
         win.tabs.setCurrentIndex(2)               # fills in the folder of the run above
@@ -224,13 +225,20 @@ def shoot(out):
             save(NAMES[7])
         else:
             print("error: the map did not load: %s" % tab.state.text())
+        chosen = [r.analysis for r in tab.found.files].index("vmax")
+        tab.files.setCurrentCell(chosen, 0)       # the partner file is filled in: the first EM file
+        tab.load()
+        if spin(app, lambda: tab.data is not None and tab.data.partner is not None and not tab.map.busy(), 20):
+            save(NAMES[8])
+        else:
+            print("error: the map with a partner file did not load: %s" % tab.state.text())
         win.tabs.setCurrentIndex(3)               # shows the block of the cell
         tab = win.files
         if tab.open_file(os.path.join(tab.root, "mycell", "ra.ratcl")):
             tab.tree.select(tab.tree.files[tab.path])
             tab.edit.go(5, 0, 0)
             tab.edit.insertPlainText("# second window from the initial run\n")
-            save(NAMES[8])
+            save(NAMES[9])
             tab.save()                            # the window then closes without a question
         else:
             print("error: the file did not open: %s" % tab.last_message)

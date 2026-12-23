@@ -77,6 +77,23 @@ class Rectangles(Geometry):
             b = self.boxes(self.shapes([("M1", 0, 0, x, y, w, 1)]))
             self.assertTrue(all(p[2] >= q[0] and p[3] >= q[1] for p, q in zip(b, b[1:])), (x, y, w))
 
+    def test_slanted_from_both_ends(self):
+        """The same squares whichever end comes first, also where a centre lies in the middle of two units, and those of
+        exact fractions, rounded half to even."""
+        rng = random.Random(8)
+        lines = [(271, -167, 37), (393, 6, 22), (167, -198, 37)]          # a rounded quotient differs here
+        lines += [(rng.randint(-900, 900), rng.randint(-900, 900), rng.randint(1, 60)) for _ in range(300)]
+        for p, q, w in lines:
+            if p == q:
+                continue
+            for y, v in ((p, q), (-p, -q)):                               # rising and falling
+                there = self.boxes(self.shapes([("M1", p, y, q, v, w, 1)]))
+                back = self.boxes(self.shapes([("M1", q, v, p, y, w, 1)]))
+                self.assertEqual(there, back[::-1], (p, q, w))
+                steps = -(-abs(q - p) // w)
+                centres = [round(Fraction(p * steps + (q - p) * k, steps)) for k in range(steps + 1)]
+                self.assertEqual([b[0] + w // 2 for b in there], centres)
+
     def test_ends_of_the_range(self):
         m = A.COORD_MAX
         s = self.shapes([("M1", m, m, m, m, 1, 1), ("M1", -m, -m, -m, -m, 9, 1), ("M1", m, m, m, m, 9, 1)])
