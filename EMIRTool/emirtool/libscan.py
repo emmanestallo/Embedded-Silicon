@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 
 from .core import Issue, join
 
-__all__ = ["Listing", "decode", "folder", "listing", "find", "libraries", "library", "cells", "check_selection",
-           "unchecked_report"]
+__all__ = ["Listing", "decode", "natural_order", "folder", "listing", "find", "libraries", "library", "cells",
+           "check_selection", "unchecked_report"]
 
 _ASSUMED = (
     "every folder in the libraries folder is a library, every folder in it a cell, every folder in that a view",
@@ -40,7 +40,7 @@ def decode(name):
     return re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), name)
 
 
-def _order(name):
+def natural_order(name):
     """Natural order without case (c2 before c10), then the exact name."""
     return [int(t) if k % 2 else t for k, t in enumerate(re.split(r"([0-9]+)", name.lower()))], name
 
@@ -67,7 +67,7 @@ def listing(path):
         name = decode(disk)
         if name.isprintable():
             paths.setdefault(name, os.path.join(path, disk))
-    return Listing(path, tuple(sorted(paths, key=_order)), paths)
+    return Listing(path, tuple(sorted(paths, key=natural_order)), paths)
 
 
 def find(path, name):

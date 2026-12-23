@@ -1,14 +1,15 @@
 # EMIRTool
 
-EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has three parts:
+EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has four parts:
 
 - **Preprocessing:** CDL netlist, GDS stream, parasitic extraction, instance file, signal file and vector file, up to six steps in one chain.
 - **XA run:** the simulation deck, the time windows in the RA Tcl file, the start of `xa` and the check of what it leaves.
 - **Results:** a map of the EM and IR-drop violations of a run, with the metal layers to highlight.
+- **Files:** an editor for the text files of the blocks, such as stimulus, SPICE deck and `ra.ratcl`.
 
 By default the parasitic extraction is a plain one, without a config file. The EM/IR flow needs the power SPF file: set `TARGET_PWRA` to `YES` in the [config table](#switch-of-the-config-file).
 
-The window has one tab for each part. The command line runs the steps of the first two from the same setup file and checks the result files of the third. Every step is judged from the files it leaves.
+The window has one tab for each part. The command line runs the steps of the first two from the same setup file and checks the result files of the third; it has nothing for the fourth. Every step is judged from the files it leaves.
 
 **Workflow in the window**
 
@@ -18,9 +19,11 @@ The window has one tab for each part. The command line runs the steps of the fir
 4. Enter the time windows, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
 5. On the tab **Results**, select a result file of the run and press **Load**. Click a layer to highlight it.
 
+The tab **Files** is for the input files of the blocks at any time in between: select a file, edit it, press **Save**.
+
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.10.0 has not run there yet, and the tab **Results** has never read a file of a real run. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.11.0 has not run there yet, the tab **Results** has never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -32,6 +35,7 @@ The window has one tab for each part. The command line runs the steps of the fir
 - [The config file](#the-config-file)
 - [The XA run](#the-xa-run)
 - [The results](#the-results)
+- [The files of the blocks](#the-files-of-the-blocks)
 - [Checks and step statuses](#checks-and-step-statuses)
 - [Command line](#command-line)
 - [Files written by the tool](#files-written-by-the-tool)
@@ -42,7 +46,7 @@ The window has one tab for each part. The command line runs the steps of the fir
 
 ## Directories
 
-EMIRTool works with the work area and three folders, by default all in the work area. The assumptions below are the [open questions](#verification-status-and-limitations) 12 to 16.
+EMIRTool works with the work area and three folders, by default all in the work area. The tab **Files** reads a fourth one, `emir_runs`. The assumptions below are the [open questions](#verification-status-and-limitations) 12 to 16.
 
 ```text
 <work area>/                         .../workareas/<user>
@@ -61,6 +65,9 @@ EMIRTool works with the work area and three folders, by default all in the work 
     I0.subckt   <cell>.sig   <cell>.vec
     <cell>_<mode>.sp                 deck
     <mode>/<cell>/run001/            results of xa
+  emir_runs/                         block folders; shown by the tab Files
+    <block>/                         stimulus, SPICE deck, ra.ratcl and the other inputs of this block or run;
+                                     with this layout it is the EMIR folder
   emirtool.json   emirtool_runs/     setup and records of EMIRTool
 ```
 
@@ -68,7 +75,7 @@ EMIRTool works with the work area and three folders, by default all in the work 
 |---|---|---|
 | `xcalibre -cdl`, `-gds`, `-lpe` | verification folder | assumption; `LPE_RUNS` lies in it (engineer's statement of 2026-12-23) |
 | `vcd2vec` | EMIR folder | assumption; the instance, raw pin, signal and vector files are kept there |
-| `xa` | EMIR folder | a folder of its own beside `verification`: reported by the engineer (2026-12-23) |
+| `xa` | EMIR folder | a folder of its own beside `verification`, with the block folders `emir_runs/<block>`: reported by the engineer (2026-12-23) |
 
 - **Files of the extraction:** EMIRTool is started in the work area, `xcalibre` in the verification folder. The step `cdl` writes with `-s` into `verification/CDLOUT`, the step `gds` with `-l` into `verification/STREAMOUT` (engineer's statement of 2026-12-23).
 - **SPF file and power SPF file:** `xcalibre -lpe` makes the folder `LPE_RUNS/<cell>_<yyyymmdd>` in the verification folder and chooses the file name. EMIRTool never names these files, it finds them: see [Power SPF file](#power-spf-file).
@@ -76,6 +83,9 @@ EMIRTool works with the work area and three folders, by default all in the work 
 - **Another layout:** the fields **Verification folder**, **Libraries folder** and **EMIR folder** take any path, relative to the work area or absolute. `.` stands for the work area itself. Every file field takes an absolute path as well.
 - **Paths in the deck and in the `xa` command** are relative to the EMIR folder, for example `../verification/CDLOUT/mycell.cdl`. A file outside the work area is named by its absolute path. So is every file outside the EMIR folder when the verification folder is the work area itself.
 - **Verification folder:** it must exist with the folders in it. The engineer runs the technology config (`xcalibre -config`) by hand, once per work area, outside EMIRTool (engineer's decision of 2026-12-23). EMIRTool creates neither this folder nor a folder in it.
+- **Block folders:** each block to run has a folder `emir_runs/<block>/` with the stimulus, the SPICE deck, `ra.ratcl` and every other input of that block or run (engineer's statement of 2026-12-23). The tab [Files](#the-files-of-the-blocks) shows and edits these files. The name `emir_runs` is fixed.
+- **Run with the block folders:** set the field **EMIR folder** to `emir_runs/<block>`. "xa is started in emir_runs/<block>" is the engineer's statement of 2026-12-23. Every path of the tab **Run** is seen from there, as from any other EMIR folder. EMIRTool has not run with this layout on the server. Nothing sets the field from the block selected in the tab **Files**.
+- **Rule file at the top of the work area:** from `emir_runs/<block>` it is two levels up, so the `source` line of `ra.ratcl` reads `source ../../<file>`. When the file is not found, the field **RA Tcl file** gets, in the mode EM/IR run, the warning "run.ratcl: the sourced file … is not found from the EMIR folder". The warning does not block the run. A name with `$` or `[` is not checked.
 - **EMIR folder:** it is created with the first file a step writes into it; the XA run needs it to exist.
 - **Setup files with the step `config`** (0.2.0 to 0.3.4) load as before. The section `config` is dropped, and one note says so when the step was selected.
 - **Setup files with the former default `{cell}.pwr.spf`** of the power SPF file (up to 0.5.0) get the new default, and one note says so. Any other value is kept.
@@ -248,7 +258,9 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 **Tab Results.** The files are on the left, the map is in the middle, the layers and the colours are on the right: see [The results](#the-results). The run bar and the log below the tabs are hidden here to give the map their room; a run that is active goes on, and Ctrl+. stops it.
 
-**Problems.** The badge in the top right corner counts the problems and warnings of the current tab (the tab **Results** has none), and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
+**Tab Files.** The blocks and their files are on the left, the text is on the right: see [The files of the blocks](#the-files-of-the-blocks). The run bar and the log are hidden here too.
+
+**Problems.** The badge in the top right corner counts the problems and warnings of the current tab (the tabs **Results** and **Files** have none), and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
 
 | Control | Tab Preprocessing | Tab Run |
 |---|---|---|
@@ -260,10 +272,10 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 - **One chain at a time:** while one runs, the first two tabs are blocked for a new run. The status bar names the one that is running.
 - **Stop** sends SIGTERM to the process group, and SIGKILL after 5 s. Closing the window during a run asks first, then stops in the same way.
-- **Log:** commands, console output with the step as prefix, check lines and verdicts of all tabs; the last 5000 lines.
-- **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. Result files of the extraction that exist already are shown in [a second one](#existing-result-files). **Cancel** starts nothing.
+- **Log:** commands, console output with the step as prefix, check lines and verdicts of all tabs, and every file saved from the tab **Files**; the last 5000 lines. It is shown on the first two tabs.
+- **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. Result files of the extraction that exist already are shown in [a second one](#existing-result-files). An unsaved text in the tab **Files** is [asked about](#questions-about-unsaved-text) before both. **Cancel** starts nothing.
 - **File states:** the lines under the file fields are updated 150 ms after an edit, when a tab is shown, when the window is activated and after a run.
-- **Further keys:** Ctrl+1, Ctrl+2 and Ctrl+3 select the tab, Ctrl+S saves now, Ctrl+Q closes. The theme button switches between dark and light.
+- **Further keys:** Ctrl+1 to Ctrl+4 select the tab, Ctrl+S saves the setup now (on the tab **Files** the [open file](#editing) too), Ctrl+Q closes. The theme button switches between dark and light.
 
 ### Confirmations
 
@@ -617,6 +629,55 @@ The list **Violation level** shows the colours with the number of rows of the hi
 - **Drawing:** 0.05 to 0.4 s for 10 million rows. Until the new picture is there, the last one is moved or scaled.
 - **Text files only:** the tool reads neither `.ragds` nor compressed files.
 
+## The files of the blocks
+
+The tab **Files** shows the text files of the blocks, to edit them without another program. It reads the folder `emir_runs` of the work area; the line at the top names the path. It has no setting and starts nothing.
+
+![Files tab with a modified file](docs/screenshots/files_tab.png)
+
+**Steps in the window**
+
+1. Open the tab **Files** (Ctrl+4). The list on the left shows every folder in `emir_runs` as a block, with the number of its text files. The block with the name in the field **Cell** is open and selected, if there is one.
+2. Click a file, or press Return on it. The arrow keys only move in the list.
+3. Edit the text. **modified** appears above it.
+4. Press **Save** (Ctrl+S). The status bar at the bottom of the window says `saved <block>/<file>, <n> bytes`.
+
+- **Files in the list:** only files directly in the block folder. Sub-folders hold run output and are not looked into. Folders whose name begins with a dot are no blocks.
+- **Grey files** are not opened: larger than 2 MiB, binary, or not readable. The tool tip gives the reason.
+- **Links:** a link is marked with `(link)`. Saving writes the file it leads to.
+- **Rescan** reads the folders again, for example after a file was added. The open file and its unsaved text stay.
+
+### Editing
+
+- **Save** (Ctrl+S) replaces the file in one step and keeps its encoding, line endings and permissions. With the focus above the tabs, for example in the field **Cell**, Ctrl+S saves the open file and then the setup, and the status bar names both.
+- **Revert** reads the file again and drops the changes, after a question.
+- **Find** (Ctrl+F) searches from the cursor and continues at the other end. F3 and Shift+F3 go to the next and previous match, Esc closes the bar.
+- **Wrap lines** shows long lines on several rows. The file is not changed.
+- **Mixed line endings:** `␍` marks a line that ends with CR LF.
+- **Read-only:** a file is shown with a notice and cannot be edited when it, or its folder, has no write permission.
+- **Log:** every saved file gives the line `saved <path>, <n> bytes` in the log below the first two tabs. The log therefore shows which inputs were edited before a run.
+
+### Questions about unsaved text
+
+| Case | Choices |
+|---|---|
+| Another file is opened, the window is closed, or **Rescan** is pressed after a change of the work area | **Save**, **Discard**, **Cancel**. Cancel changes nothing: an active run goes on and the window stays open |
+| A run is started on the tab **Preprocessing** or **Run** | **Save and run**, **Run without saving**, **Cancel**. The run reads the file on disk. When saving fails, the run is not started |
+| The file was changed on disk, and it is modified here | **Reload** or **Keep mine**. After **Keep mine**, Save asks before it overwrites the file |
+| The file was changed on disk, and **Save** is pressed | **Overwrite**, **Reload** or **Keep mine, do not save** |
+| The file was deleted on disk, and **Save** is pressed | **Create** or **Cancel**. The text stays in the editor until then |
+
+- **Changes on disk:** a file that was changed by another program is read again without a question when nothing is modified here. An EM/IR run with time windows changes one line of `ra.ratcl`.
+- **When the tab looks at the disk:** when it comes to the front, at a click on the open file, at **Rescan** and **Save**, and at the end of a run while the tab is shown. It does not watch the file in between.
+- **Work area:** the tab follows the field **Work area** only while it is shown. With unsaved text it keeps the old folder and says so in the status bar, without a question. It changes to the new folder by itself after the file was saved, or at once with **Rescan**, which asks about the text.
+
+### Limits of the editor
+
+- **New file on every save:** a hard link to the file is separated from it, and the group of the file may become that of the folder.
+- **Long lines:** a file with one very long line without a line break is slow to show.
+- **Size:** files over 2 MiB are not opened.
+- **One file at a time,** and no way to create, rename or delete a file.
+
 ## Checks and step statuses
 
 A step is judged from its files and its exit code. Console messages are saved and shown, never interpreted, because their texts are not known.
@@ -741,6 +802,7 @@ Ctrl+C, SIGTERM and SIGHUP stop the running step and end `--prep` and `--run` wi
 | `<work area>/emirtool_runs/xa/<cell>/<mode>/` | record and console log of the last XA run: command, deck and its SHA-256, names of the variables set, `XA_SSL2`, change of the `swin` line, checks |
 | `<work area>/emirtool_runs/written.json` | hashes of the files EMIRTool wrote |
 | instance file, signal file, deck, output directory | in the EMIR folder, paths from the setup |
+| `<work area>/emir_runs/<block>/<file>` | the text files saved with **Save** in the tab **Files** |
 
 Missing directories of these files are created, except the verification folder and folders in it. The records hold no values of environment variables except `XA_SSL2`. All other files come from the tools.
 
@@ -757,7 +819,9 @@ Missing directories of these files are created, except the verification folder a
 
 The header of the IR-drop table states no unit for X and Y; um is assumed. A guessed title that turns out to be different is not lost: the column is kept, the text below **Load** names it as unknown, and **Check result files** ends with `RESULTS FAIL`. `python3 emir.py --unchecked` lists every guess.
 
-**Not verified.** The engineer has tested an earlier version on the server; version 0.10.0 has not been run with the real tools. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
+**Files: synthetic folders only.** The tab **Files** was tested on macOS with Python 3.9 on folders written for the tests. It has not run on the server, on Linux or on a network file system.
+
+**Not verified.** The engineer has tested an earlier version on the server; version 0.11.0 has not been run with the real tools. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
 
 **Open questions for the engineer**
 
@@ -778,6 +842,7 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 15. **Other entries:** does the folder of a library hold folders that are not cells? Assumed: none, except names that begin with a dot; files are ignored.
 16. **Special characters:** do names with characters such as `-` or `.` exist, and is the folder of a cell `my-cell` named `my#2dcell`? Assumed: `#` and two hexadecimal digits stand for one character.
 17. **Keys for the power SPF file:** which keys of the config file make `xcalibre` write the `.pwr.spf` file, for example `TARGET_PWRA: YES` with `POWER_EXTRACT: NO`? EMIRTool expects the power SPF file whenever it passes the config file, and gives no warning about a combination.
+18. **Block folders:** is `emir_runs/<block>` named after the cell? The tab **Files** selects the block with the name of the cell; nothing else depends on it. And in which folder is `xcalibre` typed when `emir.cfg` is kept at the top of the work area? By default EMIRTool writes the file into the verification folder, and it starts `xcalibre` there (question 12).
 
 **Limitations**
 
@@ -785,11 +850,12 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 - **Setup file open twice:** the window keeps its setup in memory and overwrites changes made to the file by another program.
 - **Processes outside the group:** **Stop** reaches the process group of the step. A process that starts a session of its own, or a job on another host, is not stopped.
 - **Results:** see [Limits of the map](#limits-of-the-map).
+- **Files:** see [Limits of the editor](#limits-of-the-editor).
 - **Process left behind:** a step ends with the process EMIRTool started. A helper process that outlives it is left running and is not waited for.
 
 ## First run on the server
 
-Start every command from step 2 on in the work area, `.../workareas/<user>`. `<folder>` is the name of the EMIR folder.
+Start every command from step 2 on in the work area, `.../workareas/<user>`. `<folder>` is the EMIR folder, with the block folders `emir_runs/<block>`.
 
 | Step | Command | Passes when |
 |---|---|---|
@@ -804,6 +870,7 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | 9. Run tab | tab **Run** in the window, **Run XA** in both modes | the deck shown equals the one of step 7, and the verdict equals that of step 8 |
 | 10. Result files | tab **Results**, **Last run**, **Check result files** | the last line of the dialog is `RESULTS PASS`. Otherwise report the titles it names as unknown, or the line it could not read, in own words |
 | 11. Map | select a file, **Load** | the first line of the worst rows equals the first row XA lists for that net and analysis: resistor, layer and value. The map looks like the layout of the net, or the notice about `x2 y2` is there |
+| 12. Files of a block | tab **Files**, click a file of a block, add a comment line, **Save** | the status bar at the bottom of the window reads `saved <block>/<file>, <n> bytes`, and the log on the tab **Run** ends with the same line with the full path. In a terminal the file shows the new line and no other change, and `ls -l` shows the same permissions as before |
 
 - **Tests alone:** `python3 -m unittest discover -s tests` in `EMIRTool/`. The last line is `OK`, or `OK` with a number of skipped tests when the Qt packages or a shell are missing.
 - **Layout tests in step 1:** `test_forms_fit_the_default_size` and `test_room_for_names_commands_and_keys` measure the forms with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the forms allow at 1200 x 820; the environment and the tool work in spite of `SETUP FAIL: emirtool.tests`, and steps 2 to 5 can go on. Report the two names.
@@ -864,6 +931,9 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | "… line …: … fields, expected …" after **Load** | the row does not fit the titles. The run may still have been writing: load the file again after its end. Otherwise report the line in own words |
 | "changed after it was read: load it again" | the file was written again since **Load**; the fields of a row are read from the file when it is selected |
 | The map shows dots instead of wires | the file has no columns `x2 y2`: see [Notices](#notices) |
+| "The folder …/emir_runs does not exist yet" on the tab **Files** | **Work area** names another folder, or the block folders are kept elsewhere. Correct the field; the tab reads no other folder |
+| A file or block is missing on the tab **Files** | press **Rescan**. Files in sub-folders of a block are not listed |
+| "Read-only: no write permission in the folder …" on the tab **Files** | saving makes a new file in the block folder, so the folder must be writable too |
 | "setup … is not valid JSON" | the file is left as it is. Correct it, or move it away to start with the defaults |
 
 ## Files and development
@@ -885,12 +955,13 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `emirtool/results.py`, `asciimap.py` | names of the result files and their check; reader of the tables with the list of the column titles (the only import of numpy) |
 | `emirtool/mapgeom.py`, `mapdata.py`, `mapview.py` | shapes, picture and selection; data of the tab; colours and view |
 | `emirtool/background.py` | threads of the tab **Results** |
+| `emirtool/blockfiles.py` | text files of the block folders: list, reading, writing, the name `emir_runs` |
 | `emirtool/cli.py` | command line |
-| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py` and `results_tab.py`, `mapwidget.py` (map), `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
+| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py`, `results_tab.py` and `editor_tab.py` (tab **Files**), `mapwidget.py` (map), `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
 | `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `mapfiles.py` (synthetic result files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected config file and decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (about 150 s):
+**Tests** (about 180 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests

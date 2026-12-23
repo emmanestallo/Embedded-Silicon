@@ -19,8 +19,9 @@ Output, light theme, window 1200 x 820:
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
     results_map.png       Results tab with an invented power grid that has a hot spot
     results_layer.png     the same with one layer highlighted and the worst row selected
+    files_tab.png         Files tab with a modified file of the block of the cell
 Prints one line per image and the final line
-    PASS: 8/8 screenshots written, <total> MB in <dir>
+    PASS: 9/9 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -37,10 +38,11 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 
 import mapfiles  # noqa: E402  (tests/, synthetic result files)
+from emirtool import blockfiles  # noqa: E402  (no Qt)
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
 NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result",
-         "results_map", "results_layer")
+         "results_map", "results_layer", "files_tab")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
@@ -53,6 +55,23 @@ FILES = {
     "work/emir_mycell/ra.ratcl": "# synthetic\ntemp 125\nsource rules.tcl\nswin 1n 2n\n",
     "work/emir_mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n",
 }
+# the block folders of the tab Files, invented too
+RA_TCL = """# EM/IR setup of mycell, synthetic
+temp 125
+source rules.tcl
+
+# time windows of the peak supply current
+swin 1.2u 1.3u 1.8u 1.9u
+"""
+DECK = "* synthetic deck\n.include 'I0.subckt'\n.tran 10n 2.5u\n.end\n"
+STIMULUS = "* synthetic stimulus\nVA A 0 PWL 0 0 10n 0 10.1n 0.9\nVB B 0 0.9\n"
+BLOCKS = {
+    "mycell/mycell_emir.sp": DECK, "mycell/stimulus.sp": STIMULUS, "mycell/ra.ratcl": RA_TCL,
+    "mycell/xa.cfg": "set_ra_option -pwra 1 -ratcl ra.ratcl\n", "mycell/waves.bin": "\0\1\2",
+    "blk_a/blk_a_emir.sp": DECK, "blk_a/ra.ratcl": RA_TCL, "blk_a/xa.cfg": "set_ra_option -pwra 1\n",
+    "blk_b/blk_b_emir.sp": DECK, "blk_b/stimulus.sp": STIMULUS,
+}
+BLOCK_LINK = ("mycell/models.list", "../../emir_mycell/models.list")          # (link, file it leads to)
 SETUP = {
     "version": 4,
     "extraction": {"lib": "mylib", "cell": "mycell"},
@@ -82,6 +101,12 @@ def make_demo_dir():
     for name, text in FILES.items():
         with open(os.path.join(top, name), "w", encoding="utf-8") as fh:
             fh.write(text)
+    blocks = blockfiles.root_of(os.path.join(top, "work"))
+    for name, text in BLOCKS.items():
+        os.makedirs(os.path.dirname(os.path.join(blocks, name)), exist_ok=True)
+        with open(os.path.join(blocks, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    os.symlink(BLOCK_LINK[1], os.path.join(blocks, BLOCK_LINK[0]))
     path = os.path.join(top, "work", "emirtool.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(SETUP, fh)
@@ -199,6 +224,16 @@ def shoot(out):
             save(NAMES[7])
         else:
             print("error: the map did not load: %s" % tab.state.text())
+        win.tabs.setCurrentIndex(3)               # shows the block of the cell
+        tab = win.files
+        if tab.open_file(os.path.join(tab.root, "mycell", "ra.ratcl")):
+            tab.tree.select(tab.tree.files[tab.path])
+            tab.edit.go(5, 0, 0)
+            tab.edit.insertPlainText("# second window from the initial run\n")
+            save(NAMES[8])
+            tab.save()                            # the window then closes without a question
+        else:
+            print("error: the file did not open: %s" % tab.last_message)
         win.close()
         QtCore.qInstallMessageHandler(None)
     finally:

@@ -1,10 +1,12 @@
 """
-mainwindow.py -- the window: header, design block, the tabs Preprocessing, Run and Results, run panel,
-status bar.
+mainwindow.py -- the window: header, design block, the tabs Preprocessing, Run, Results and Files, run
+panel, status bar.
 
 The window holds one Setup object (self.setup), the single source of truth: forms.Binder and the tabs edit it and call
 changed(), which saves it (debounced 500 ms, atomic) and refreshes the window (debounced 150 ms, because validation and
 previews look at files). Badge, red fields and Run button follow the problems of the current tab only.
+The tab Files edits files, not the setup. It follows the work area and the cell only while it is on screen, so that no
+other tab waits for its folders or shows its questions.
 The lists of Library and Cell are read (libscan.py) when their folder changes and when they are opened, in the GUI
 thread: one list of 5000 folders takes about 10 ms on a local disk.
 Nothing here composes a command, a file text or a verdict: they come from prep.py and xarun.py. The jobs run in
@@ -18,6 +20,7 @@ import queue
 import traceback
 import weakref
 
+from .. import blockfiles as F
 from .. import core
 from .. import extract as E
 from .. import libscan as S
@@ -28,6 +31,7 @@ from .. import xarun
 from .. import xcalibre as X
 from ..setup import SetupError
 from . import qtenv, theme
+from .editor_tab import EditorTab
 from .forms import Binder, texts
 from .prep_tab import PrepTab
 from .qt import QtCore, QtGui, QtWidgets
@@ -43,7 +47,8 @@ __all__ = ["MainWindow"]
 AUTOSAVE_MS = 500
 REFRESH_MS = 150
 POLL_MS = 100
-TITLES = {"prep": "Preprocessing", "run": "Run", "results": "Results"}        # in the order of the tabs
+TITLES = {"prep": "Preprocessing", "run": "Run", "results": "Results", "files": "Files"}      # in the order of the tabs
+NO_RUN = ("results", "files")             # tabs that run nothing: no problems, no run panel
 # design fields in the order of the Tab key -> (row, column of the label, columns of the field)
 DESIGN = {"workdir": (0, 0, 3), "lib_dir": (0, 4, 3), "verif_dir": (2, 0, 1), "run.rundir": (2, 2, 1), "lib": (2, 4, 1),
           "cell": (2, 6, 1)}
@@ -67,6 +72,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.last_output = ""             # output directory of the last XA run
         self._dirty = False
         self._stopping = False            # stop_and_wait is running (a second close is ignored)
+        self._closing = False             # closeEvent is asking its questions
+        self._files_at = None             # (folder, cell) the tab Files shows
         self._problems_dialog = None
         self.dialogs = []                 # open text dialogs
         self.ask = self._ask_dialog       # ask(title, text, [(key, button text), ...]) -> key; the last one = Escape
@@ -128,7 +135,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.prep = PrepTab(self.setup, self.binder, self)
         self.run_tab = RunTab(self.setup, self.binder, self)
         self.results = ResultsTab(self.setup, self)
-        for k, (page, title) in enumerate(zip((self.prep, self.run_tab, self.results), TITLES.values())):
+        self.files = EditorTab(self)
+        self.files.saved.connect(lambda path, size: self.log("saved %s, %d bytes" % (F.printable(path), size)))
+        self.files.settled.connect(lambda: self._refresh_timer.start())       # the tab follows the work area now
+        pages = (self.prep, self.run_tab, self.results, self.files)
+        for k, (page, title) in enumerate(zip(pages, TITLES.values())):
             self.tabs.addTab(page, title)
             self.tabs.setTabToolTip(k, "Ctrl+%d" % (k + 1))
             shortcut("Ctrl+%d" % (k + 1), self, lambda k=k: self.tabs.setCurrentIndex(k))
@@ -214,17 +225,37 @@ class MainWindow(QtWidgets.QMainWindow):
                 read()
 
     def current(self):
-        """The tab on screen: 'prep', 'run' or 'results'."""
+        """The tab on screen: a key of TITLES."""
         return list(TITLES)[self.tabs.currentIndex()]
 
     def _tab_changed(self, _index):
         which = self.current()
-        self.panel.setVisible(which != "results")     # it runs nothing: the room is for the map
+        self.panel.setVisible(which not in NO_RUN)    # the room is for the map and the text
         if which == "results":
             self.results.shown()
-        else:
+        elif which not in NO_RUN:
             self.panel.show_tab(which)
-        self.refresh()
+        self.refresh(front=True)
+
+    def _follow(self, front):
+        """The tab Files on the block folders of the work area, with the block of the cell. front: the tab has just come
+        to the front, so the open file is compared with the disk too, and the status bar shows the state of this tab.
+        Only an error takes the place of the message of an active run then."""
+        if self._closing:
+            return
+        ex = self.setup.extraction
+        self.files.set_root(F.root_of(ex.workdir))
+        at = (self.files.root, ex.cell)
+        if front or at != self._files_at:
+            self._files_at = at
+            self.files.select_block(ex.cell)
+        if front:
+            self.files.shown()
+        news, error = self.files.news(), self.files.last_error
+        if front and self.running and not (news and error):
+            return
+        if front or news:
+            self.message(self.files.last_message, error)
 
     # ================================================================ messages and dialogs
     def message(self, text, error=False):
@@ -355,11 +386,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_timer.start()
         self._refresh_timer.start()
 
-    def refresh(self):
-        """Validation, previews and file states of the current setup; no save."""
+    def refresh(self, front=False):
+        """Validation, previews and file states of the current setup; no save. front: the tab has just been selected."""
         self._refresh_timer.stop()
         which = self.current()
-        self.problems, self.warnings = ([], []) if which == "results" else (
+        self.problems, self.warnings = ([], []) if which in NO_RUN else (
             P if which == "prep" else xarun).validate(self.setup)
         text = _count(len(self.problems), "problem") if self.problems else "No problems"
         if self.warnings:
@@ -375,11 +406,13 @@ class MainWindow(QtWidgets.QMainWindow):
         for field, path, state in P.folders(self.setup):
             self.folder_states[field].set_full_text(state)
             self.folder_states[field].setToolTip("\n".join(t for t in (path, state) if t))
-        if which != "results":
+        if which not in NO_RUN:
             (self.prep if which == "prep" else self.run_tab).refresh(by_field)
         self._update_buttons()
         if self._problems_dialog is not None and self._problems_dialog.isVisible():
             self._problems_dialog.show_issues(self.problems, self.warnings, TITLES[self.current()])
+        if which == "files":                          # last: it may ask a question
+            self._follow(front)
 
     def _update_buttons(self):
         self.panel.run_btn.setEnabled(not self.problems and not self.running)
@@ -403,10 +436,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.prep.commit()
 
     def save_now(self):
+        """Ctrl+S: the setup and, on the tab Files, the open file. With the focus in that tab the key goes to the tab,
+        which saves the file only."""
         self._commit()
+        done, refused = [], ""
+        if self.current() == "files" and self.files.has_unsaved():
+            if self.files.save():
+                done.append(self.files.short_name())
+            else:
+                refused = self.files.last_message
         self._dirty = True
         if self.save():
-            self.message("Saved: %s" % self.setup.path)
+            done.append(self.setup.path)
+            self.message("; ".join(t for t in (refused, "Saved: " + " and ".join(done)) if t),
+                         bool(refused))
 
     # ================================================================ run
     def run(self):
@@ -414,10 +457,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.running:
             return
         which = self.current()
-        if which == "results":                        # Ctrl+R; the button is on the other tabs
+        if which in NO_RUN:                           # Ctrl+R; the button is on the other tabs
             return
         try:
             self._commit()
+            if not self._inputs_saved():
+                return
             self.refresh()
             if self.problems:
                 self.message("Not started: %s" % self.problems[0], error=True)
@@ -449,6 +494,21 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self._poll.isActive():
                 self.running = ""
             self._update_buttons()
+
+    def _inputs_saved(self):
+        """Ask about the unsaved text of the tab Files; True when the run may start. Before the validation, which reads
+        the files on disk too."""
+        if not self.files.has_unsaved():
+            return True
+        key = self.ask("Unsaved changes", "%s is modified in the tab Files and not saved. The run reads the file on "
+                       "disk." % self.files.short_name(),
+                       [("save", "Save and run"), ("run", "Run without saving"), ("cancel", "Cancel")])
+        if key == "save" and not self.files.save():
+            self.message("Not started: %s" % self.files.last_message, error=True)
+            return False
+        if key == "cancel":
+            self.message("Cancelled: nothing was started")
+        return key != "cancel"
 
     def _may_overwrite(self, found):
         """Ask about the result files that are in the way of the checked steps; True when the run may start."""
@@ -550,6 +610,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.log(text)
         self.message(text, error=state == "FAIL")
         self.refresh()                                # states of the files the run wrote
+        if self.current() == "files" and not self._closing:
+            self.files.shown()                        # the XA run writes the time windows into the RA Tcl file
+            news = self.files.news()                  # behind the verdict, which must stay
+            self.message("; ".join(t for t in (text, news) if t),
+                         error=state == "FAIL" or bool(news) and self.files.last_error)
 
     # ================================================================ theme and window events
     def toggle_theme(self):
@@ -592,22 +657,15 @@ class MainWindow(QtWidgets.QMainWindow):
             dlg.deleteLater()
 
     def closeEvent(self, ev):
-        if self._stopping:                            # a second close while the run is being stopped
+        if self._stopping or self._closing:           # a second close during the first one
             ev.ignore()
             return
-        if self.running:
-            if self.ask("A run is active", "%s is still running. Stop it and close the window, or keep it "
-                        "running?" % ("The preprocessing" if self.running == "prep" else "The XA run"),
-                        [("stop", "Stop and close"), ("wait", "Keep running")]) != "stop":
-                ev.ignore()
-                return
-            if self.running:                          # it may have ended while the question was open
-                self.stop_and_wait()
-                self._poll_runner()
-        self._commit()
-        if not self.save() and self.ask(
-                "Setup not saved", "%s cannot be written. Close and lose the changes?" % self.setup.path,
-                [("close", "Close without saving"), ("keep", "Keep the window open")]) != "close":
+        self._closing = True
+        try:
+            leave = self._may_close()
+        finally:
+            self._closing = False
+        if not leave:
             ev.ignore()
             return
         self.results.stop()
@@ -618,3 +676,21 @@ class MainWindow(QtWidgets.QMainWindow):
         for d in self.dialogs + ([self._problems_dialog] if self._problems_dialog is not None else []):
             d.close()
         super(MainWindow, self).closeEvent(ev)
+
+    def _may_close(self):
+        """The questions before the window closes; the run is stopped and the setup saved on the way. The unsaved file
+        comes first: Cancel there leaves everything as it is."""
+        if not self.files.confirm_close():
+            return False
+        if self.running:
+            if self.ask("A run is active", "%s is still running. Stop it and close the window, or keep it "
+                        "running?" % ("The preprocessing" if self.running == "prep" else "The XA run"),
+                        [("stop", "Stop and close"), ("wait", "Keep running")]) != "stop":
+                return False
+            if self.running:                          # it may have ended while the question was open
+                self.stop_and_wait()
+                self._poll_runner()
+        self._commit()
+        return self.save() or self.ask(
+            "Setup not saved", "%s cannot be written. Close and lose the changes?" % self.setup.path,
+            [("close", "Close without saving"), ("keep", "Keep the window open")]) == "close"
