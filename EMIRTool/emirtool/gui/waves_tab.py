@@ -17,7 +17,7 @@ from ..background import Task
 from ..core import FlowError
 from .plotwidget import SERIES, PlotWidget, Trace, color
 from .qt import QtCore, QtGui, QtWidgets
-from .results_tab import MapSplitter
+from .results_parts import MapSplitter
 from .widgets import ElidedLabel, FieldEdit, Preview, button, flag, hint, make_table, scroll_page, shortcut, \
     text_item, tool_button
 

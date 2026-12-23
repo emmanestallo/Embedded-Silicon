@@ -150,6 +150,7 @@ QLabel#state[good="true"] {{ color: {success}; }}
 QLabel#state[error="true"] {{ color: {error}; }}
 QTableWidget[error="true"] {{ border: 1px solid {error}; }}
 QLabel#name {{ color: {titleFG}; font-weight: bold; }}
+QLabel#name[error="true"], QLabel#hint[error="true"] {{ color: {error}; }}
 QToolButton#badge {{ border: 1px solid {widgetBorder}; padding: 2px 8px; }}
 QToolButton#badge[problems="true"] {{ color: {error}; border: 1px solid {error}; }}
 QToolButton#badge[problems="false"] {{ color: {success}; }}

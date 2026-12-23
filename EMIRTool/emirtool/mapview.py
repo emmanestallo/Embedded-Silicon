@@ -1,6 +1,6 @@
 """
-mapview.py -- what the map of the Results tab needs besides the data: colours, view arithmetic, scale bar, order of the
-layers (no Qt, no numpy).
+mapview.py -- what the map of the results viewer needs besides the data: colours, view arithmetic, scale bar, order of
+the layers (no Qt, no numpy).
 
     LEVEL_COLORS, DIMMED               the colours of the violation levels and of layers that are not highlighted
     View                               the part of the plane a map shows: position, scale and size in pixels
@@ -151,4 +151,4 @@ def scale_bar(scale, most):
 def natural(name):
     """Sort key: numbers in a name compare by value and stand before letters; letters compare without case, and with it
     only when nothing else differs."""
-    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split("([0-9]+)", name.lower()) if p], name
+    return [(0, int(p), "") if p.isdecimal() else (1, 0, p) for p in re.split("([0-9]+)", name.lower()) if p], name

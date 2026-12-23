@@ -1,4 +1,4 @@
-"""Load and drawing time of the result viewer core on synthetic tables, alone and with a partner file; not a unit test.
+"""Load and drawing time of the result viewer core on synthetic tables, alone and with a second table; not a unit test.
 
     python3 tests/bench_results.py [ROWS] [--dir DIR]
 

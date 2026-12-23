@@ -19,13 +19,15 @@ The window has one tab for each part. The command line runs the steps of the fir
 3. On the tab **Run**, fill in the form, check **Text waveform file** and start the **Initial run**.
 4. On the tab **Waves**, press **Load**, drag across the peak of the supply current and press **Add window to Time windows**.
 5. On the tab **Run**, uncheck **Text waveform file**, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
-6. On the tab **Results**, select a result file of the run and press **Load**. Click a layer to highlight it.
+6. On the tab **Results**, select a result table of the run and press **Load**. Click a layer to highlight it.
+
+To look at result tables only, without a setup and from any folder, start [the results viewer on its own](#the-results-viewer-on-its-own): `python3 <path>/EMIRTool/emirview.py`.
 
 The tab **Files** is for the input files of the blocks at any time in between: select a file, edit it, press **Save**.
 
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.15.0 has not run there yet, the tab **Waves** has never read a waveform file of `xa` and its layout is [not confirmed](#the-waveforms), the tab **Results** has never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches of `xcalibre`, the switches and parameters of `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.16.0 has not run there yet, the tab **Waves** has never read a waveform file of `xa` and its layout is [not confirmed](#the-waveforms), the tab **Results** and the viewer on its own have never read a file of a real run, and the tab **Files** has edited synthetic files only. The switches of `xcalibre`, the switches and parameters of `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -38,6 +40,7 @@ The tab **Files** is for the input files of the blocks at any time in between: s
 - [The XA run](#the-xa-run)
 - [The waveforms](#the-waveforms)
 - [The results](#the-results)
+- [The results viewer on its own](#the-results-viewer-on-its-own)
 - [The files of the blocks](#the-files-of-the-blocks)
 - [Checks and step statuses](#checks-and-step-statuses)
 - [Command line](#command-line)
@@ -111,11 +114,40 @@ EMIRTool works with the work area and three folders, by default all in the work 
 | System | Linux, with `bash` for the setup script |
 | Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation). Use 3.9 to 3.12 for the tabs **Waves** and **Results**: `numpy` 2.0.2 has wheels for these versions only. With 3.8 the installation of the packages fails, above 3.12 pip has to compile numpy |
 | Packages for the window | `PyQt5==5.15.11` and `PyQt5-Qt5==5.15.19` (`requirements.txt`). The versions are exact because PyQt5 5.15.12 does not find its own Qt plugins and must not be installed |
-| Package for waveforms and results | `numpy==2.0.2`: the last version for Python 3.9, with a wheel for Python 3.10 on Linux too. Only the tabs **Waves** and **Results** with `--waves` and `--results` use it; without it everything else works |
+| Package for waveforms and results | `numpy==2.0.2`: the last version for Python 3.9, with a wheel for Python 3.10 on Linux too. Only the tabs **Waves** and **Results**, `--waves`, `--results` and `emirview.py` use it; without it everything else works |
 | Packages for the other modes of the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
 Plotting tools that are added to this environment later will need `pyqtgraph`, and with it a Python that has the standard module `ctypes`.
+
+**Home folder.** Install EMIRTool in the home folder: clone the repository, then run the setup script.
+
+```bash
+cd ~
+git clone https://github.com/emmanestallo/Embedded-Silicon.git
+cd Embedded-Silicon/EMIRTool
+./setup_emirpy.sh
+```
+
+The last line begins with `SETUP PASS`. `<path>` in the rest of this README is then `~/Embedded-Silicon`.
+
+**Aliases.** Add three lines to the start file of the shell, `~/.cshrc` or `~/.bashrc`:
+
+```csh
+# ~/.cshrc (csh, tcsh)
+alias emirpy 'source ~/Embedded-Silicon/EMIRTool/emirpy/bin/activate.csh'
+alias emir 'python3 ~/Embedded-Silicon/EMIRTool/emir.py'
+alias emirview 'python3 ~/Embedded-Silicon/EMIRTool/emirview.py'
+```
+
+```bash
+# ~/.bashrc (bash)
+alias emirpy='source ~/Embedded-Silicon/EMIRTool/emirpy/bin/activate'
+alias emir='python3 ~/Embedded-Silicon/EMIRTool/emir.py'
+alias emirview='python3 ~/Embedded-Silicon/EMIRTool/emirview.py'
+```
+
+In a new shell, `emirpy` enables the environment; type it first, once per shell. Then type `emir` in the work area, or `emirview` in any folder with result tables. The aliases were tried under `tcsh` and `bash` on macOS, not on the server.
 
 **Setup script.** `setup_emirpy.sh` creates the Python environment `emirpy` beside the script, installs the packages of `requirements.txt` into it and checks the result. It needs no root and installs nothing outside the environment directory; pip keeps its usual download cache.
 
@@ -237,6 +269,8 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
    <path>/EMIRTool/emirpy/bin/python <path>/EMIRTool/emir.py            # without enabling it
    ```
 
+   With the [aliases](#requirements-and-installation): `emirpy`, then `emir`.
+
 2. **Design:** select **Library** and **Cell** from their lists, or type them. **EMIR folder** shows `emir_runs/{cell}` and follows the cell; type this text once when a saved setup holds another one. The folder `verification` must exist in the work area; when it is missing, run `xcalibre -config` there first.
 3. **Config file:** the default run is a plain extraction without it. For the EM/IR flow, check the box **Give the config file (power SPF file)** in the step **Parasitic extraction**. The line below the field **Config file** must read `exists`: the file is made by hand, at the top of the work area.
 4. **Result file:** in the same form, keep the default of **SPF file** or **Power SPF file**, which finds the file of the cell, corner and temperature in the form. After a run, the line below the field shows the file and its time. With an empty field the step ends `unverified`.
@@ -269,7 +303,7 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 **Tab Waves.** The files and their signals are on the left, the plot with two cursors and the values are on the right: see [The waveforms](#the-waveforms). The run bar and the log below the tabs are hidden here and on the next two tabs to give the pictures their room; a run that is active goes on, and Ctrl+. stops it.
 
-**Tab Results.** The files are on the left, the map is in the middle, the layers and the colours are on the right: see [The results](#the-results).
+**Tab Results.** The tables of a folder are on the left, the map with a list of rows is in the middle, the layers and the colours are on the right: see [The results](#the-results).
 
 **Tab Files.** The blocks and their files are on the left, the text is on the right: see [The files of the blocks](#the-files-of-the-blocks).
 
@@ -652,24 +686,32 @@ The time unit also needs a complete file: a run that ended with exit code 0, and
 
 ## The results
 
-Phase II of an EM/IR run writes one text table per net and analysis into the output directory: `xa-<net>_<analysis>.ascii`. The tab **Results** reads these tables and draws each resistor in the colour of its violation level. A second table of the same net can add the shapes that the first one lacks: see [Partner file](#partner-file). The tab writes no file and needs no other output of the run.
+Phase II of an EM/IR run writes one text table per net and analysis into the output directory: `xa-<net>_<analysis>.ascii`. The tab **Results** reads these tables and draws each resistor in the colour of its violation level. A second table of the same net can add the shapes that the first one lacks: see [Shapes from a second table](#shapes-from-a-second-table). The tab writes no file and needs no other output of the run.
 
 ![Results tab with a synthetic power grid](docs/screenshots/results_map.png)
 
 **Steps in the window**
 
-1. Open the tab **Results** (Ctrl+4). **Result folder** is filled with the output directory of the last run, and the table below it lists the files. **Last run** does the same again later: after a change of the cell, the folder shown stays until it is pressed. **Browse…** chooses another folder, and **Read folder** or Return reads a path that was typed.
-2. Select a file. **Partner file** below the table is filled in with the file that fits it. Press **Load**, or double-click the file. **Cancel** stops the reading. The window stays usable meanwhile.
-3. Read the text below the buttons: number of rows and nets, the largest value, the rows with I/Imax >= 1, and [notices](#notices).
-4. Click a layer in the list **Layers** to highlight it.
-5. Select a line of the **worst rows**, or click a shape in the map, to see all its fields.
+1. Open the tab **Results** (Ctrl+4). **Folder** is filled with the output directory of the last run, and its tables are listed below. **Last run** does the same again later: after a change of the cell, the folder shown stays until it is pressed.
+2. For other tables press **Browse…** (Ctrl+O), or type a path and press Return. The subfolders are searched too. **Rescan** (F5) repeats the search.
+3. Select a table and press **Load**, or double-click it, or press Return in the list. The button then reads **Cancel**; Esc does the same. The window stays usable meanwhile.
+4. Read the line above the map: name of the table, rows, nets, the largest value and the rows with I/Imax >= 1. The line below it has the first of the [notices](#notices); **Details…** shows all.
+5. Click a layer in the list **Layers** to highlight it.
+6. Click a shape in the map, or a row in the list below it. The list shows all fields of a row.
+
+**Lists on the left**
+
+- **Subfolder:** there only when more than one folder has tables. The folder with the newest table is selected first.
+- **Search:** 4 levels of subfolders and at most 5,000 folders, the nearest first. Folders whose name begins with a dot and linked folders are left out. A line below **Subfolder** says when the search stopped early or a folder could not be read.
+- **Net:** the net in the file name; `(all nets)` for a table of all nets.
+- **Output prefix:** any, not only `xa`. The part of the name before the first `-` is the prefix, the part after it the net. When the tables of a folder have several prefixes, the list shows the prefix with the net.
+- **A prefix that holds a `-`:** `my-run-NETA_vmax` is read as net `run-NETA` of prefix `my`. The table itself is read as before. To correct the names, start [the viewer on its own](#the-results-viewer-on-its-own) with `--prefix my-run`.
+- **Files not recognised:** files `.ascii` with another name are counted below the list. **Details…** shows their names and the reasons.
 
 | Analysis | Kind | Rows of the table |
 |---|---|---|
 | `imax`, `irms`, `iabs`, `iavg`, `acpc` | EM | one per resistor |
 | `vmax` | IR drop | one per end of a resistor |
-
-A file `.ascii` with another name is listed as not recognised, with the reason.
 
 ### Map
 
@@ -679,15 +721,17 @@ A file `.ascii` with another name is listed as not recognised, with the reason.
 | Drag with the left button | move the map |
 | **Fit**, F | show everything |
 | **+**, **−** and the same keys | zoom around the centre |
-| Click | select the worst row at this point, within 3 pixels |
-| **Previous**, **Next** | step through the rows at this point, the highest level first |
-| Line of the worst rows | centre the map on the row and mark it |
+| Click | list the rows at this point, within 3 pixels, the highest level first; the first one is marked |
+| Select one of these rows | mark it, without moving the map |
+| **Worst rows** | list the worst rows of the table again |
+| Select one of the worst rows | centre the map on the row and mark it |
 
 - **Pixels:** each pixel shows the worst level of the highlighted shapes that touch it. A violation is therefore visible at every zoom, however small its shape is.
+- **List of rows:** at most 100. Its title gives the number of all, for example "100 worst rows of 10,164" or "3 rows at this point".
 - **Mark:** a blue frame with four arms around the selected row. When the shape is larger than the map, the frame runs along the edge.
 - **Position and length:** the cursor position stands above the map in um, the scale bar in its lower left corner.
 - **Zoom range:** from 1 database unit (0.0001 um) per pixel to 4 times the area of the shapes.
-- **Small window:** the map and the worst rows share the height; drag the line between them to divide it differently. The list **Violation level** scrolls when it does not fit, with the worst levels on top.
+- **Small window:** the map and the list of rows share the height; drag the line between them to divide it differently. The list **Violation level** scrolls when it does not fit, with the worst levels on top.
 
 ### Layers
 
@@ -695,7 +739,7 @@ A file `.ascii` with another name is listed as not recognised, with the reason.
 
 - **Highlight:** a click on a layer shows it in the level colours and the other visible layers in grey. Ctrl+click adds a layer or takes it off, Shift+click selects a range. A second click on the only selected layer, or Esc, ends the highlight.
 - **Nothing selected:** all visible layers are in the level colours.
-- **Visible:** the check box shows or hides a layer. **All visible** and **None visible** set all of them.
+- **Visible:** the check box shows or hides a layer. **All** and **None** set all of them.
 - **Click in the map:** the highlighted layers go first. A grey shape is selected only where no highlighted one lies.
 - **Order:** by name, with the numbers in it compared by value.
 
@@ -711,58 +755,102 @@ The list **Violation level** shows the colours with the number of rows of the hi
 | 4 | yellow | 9 | red |
 | 5 | gold | 10, at or above the limit | magenta, in place of the blinking red of the tool |
 
-### Partner file
+### Shapes from a second table
 
-Each kind of table lacks something. The IR-drop table has the ends of the resistors but no width, and an EM table without `x2 y2` has one point per resistor. **Partner file** names a second table of the same net that adds it.
+**Why a second table is needed.** No table alone has everything a wire needs: two ends, a width and a value.
 
-![Results tab with an IR-drop map drawn with the shapes of an EM file](docs/screenshots/results_irdrop.png)
+| Table | Two ends | Width | IR drop |
+|---|---|---|---|
+| `vmax` | yes, one row per end | no | yes |
+| EM, with `x2 y2` | yes | yes | no |
+| EM, without `x2 y2` | no, one point | yes | no |
 
-| Selected file | Partner file | Effect |
+Alone, a `vmax` table gives points and an EM table without `x2 y2` gives squares. Both list the same resistors by name. The second table therefore gives the shape, the first one the colour. An EM table with `x2 y2` needs no second one.
+
+![Results tab with an IR-drop map drawn with the shapes of an EM table, after a click](docs/screenshots/results_irdrop.png)
+
+The choice is below the list of the tables. It is there only when the selected table needs a second one and the folder has one.
+
+| Selected table | Choice | Effect |
 |---|---|---|
-| `vmax` | an EM file; by default the first there is of `imax`, `irms`, `iavg`, `iabs`, `acpc` | each resistor is drawn with the shape of its EM row, in the colour of the largest level of its ends (EMIR p. 215) |
-| EM file without `x2 y2` | by default the `vmax` file | each resistor with two ends in that table is drawn as a wire between them |
-| EM file with `x2 y2` | by default `none` | the file has the shapes itself; a partner file is not used, and a notice says so |
-| any | `none` | the table alone |
+| `vmax` | **Shapes from** an EM table: the first there is of `imax`, `irms`, `iavg`, `iabs`, `acpc` | each resistor is drawn with the shape of its EM row, in the colour of the largest level of its ends (EMIR p. 215) |
+| EM without `x2 y2` | **Ends from** the `vmax` table | each resistor with two ends in that table is drawn as a wire between them |
+| either | `none` | the table alone |
 
-- **Join:** by the name of the resistor, over the whole file. The rows of a resistor may stand anywhere. Both tables need the column `resname`.
-- **Files of one net,** by their file names, are joined by the resistor name alone. The lines `Processing net:` in them play no part: they may be missing or spell the net differently.
-- **Files of all nets** (`xa_<analysis>.ascii`) are joined by net and resistor name, so that equal names of two nets stay apart. The net comes from the lines `Processing net:`.
-- **EM file without `x2 y2` as the partner file:** the IR-drop map takes the width from the EM row and the ends from its own rows.
-- **Click in an IR-drop map with a partner file:** selects the row with the largest drop of the resistor. **Next** steps through its other rows, then through the other resistors at the point.
-- **Grey resistors** are in the EM table and have no row in the IR-drop table. A click marks the shape and says so; there are no fields to show. The list **Violation level** counts them as "no IR-drop row". All other numbers there count rows, that is ends.
+- **Join:** by the name of the resistor, over the whole table. The rows of a resistor may stand anywhere. Both tables need the column `resname`.
+- **Same run, same net:** only tables with the same prefix and net in their file names are offered.
+- **Tables of one net** are joined by the resistor name alone. The lines `Processing net:` in them may be missing or spell the net differently.
+- **Tables of several nets** are joined by net and resistor name, so that equal names of two nets stay apart. The net comes from the lines `Processing net:`. This holds for `xa_<analysis>.ascii`, and for any pair in which one table names more than one net, whatever its file name says.
+- **EM table without `x2 y2` under Shapes from:** the IR-drop map takes the width from the EM row and the ends from its own rows.
+- **Click in an IR-drop map with shapes:** lists all rows of each resistor at the point, the largest drop first.
+- **Grey resistors** are in the EM table and have no row in the IR-drop table. A click marks the shape, and the title of the list says so; there are no fields to show. The list **Violation level** counts them as "no IR-drop row". All other numbers there count rows, that is ends.
 
 ### Notices
 
+The line above the map shows the first notice and their number; without a notice the line is not there. **Details…** opens the full text, which can be copied. An error in a table stands in the same line in red.
+
 | Notice | Meaning and remedy |
 |---|---|
-| "No columns x2 and y2 in the file: each row is drawn as a square at one point, which is not the real shape" | an EM file without `x2 y2`, loaded without a partner file. Load it with the `vmax` file as **Partner file**, or add `x2 y2` to the line `asciicols em` of the RA Tcl file and repeat phase II. Colours, layers, fields and worst rows are right without them; only the shapes are not |
-| "IR-drop table: the ends of the resistors are drawn as points" | `vmax` without a partner file: the table has one row per end and no width. Select an EM file as **Partner file** |
-| "Partner file …: … resistors drawn with the shape of the EM row and the largest level of the ends" | the number of resistors found in both tables |
+| "No columns x2 and y2 in the file: each row is drawn as a square at one point, which is not the real shape" | an EM table without `x2 y2`, loaded alone. Load it with the `vmax` table under **Ends from**, or add `x2 y2` to the line `asciicols em` of the RA Tcl file and repeat phase II. Colours, layers, fields and worst rows are right without them; only the shapes are not |
+| "IR-drop table: the ends of the resistors are drawn as points" | `vmax`, loaded alone: the table has one row per end and no width. Select an EM table under **Shapes from** |
+| "Shapes from …: … resistors drawn with the shape of the EM row and the largest level of the ends" | the number of resistors found in both tables |
 | "… resistors without an IR-drop row: drawn in grey" | the EM table has them, the IR-drop table does not |
 | "… IR-drop rows without an EM row: drawn as points" | the IR-drop table has them, the EM table does not |
-| "… EM rows without x2 and y2 drawn between the two ends of the resistor" | the ends are node positions of the IR-drop table, an approximation of the drawn shape. For the drawn shape add `x2 y2` to `asciicols em` |
+| "Ends from …: … EM rows without x2 and y2 drawn between the two ends of the resistor" | the ends are node positions of the IR-drop table, an approximation of the drawn shape. For the drawn shape add `x2 y2` to `asciicols em` |
 | "… EM rows drawn as squares at one point: …" | the reasons with their numbers: both ends at one point (a via), one end in the IR-drop table, none, or more than two different positions |
-| "The partner file … was not used: no column resname …" | the join needs the names of the resistors. Add `resname` to the line the notice names |
+| "The second table … was not used: no column resname …" | the join needs the names of the resistors. Add `resname` to the line the notice names |
 | "Note: … with the name of an earlier row, kept" | the EM table lists a resistor more than once |
-| "Note: … left out of the join, because different names have the same key" | these resistors are drawn as without a partner file; not expected in practice |
+| "Note: … left out of the join, because different names have the same key" | these resistors are drawn as without a second table; not expected in practice |
 | "… slanted: drawn as chains of squares, an approximation" | a wire that is neither horizontal nor vertical |
 | "… without a width: drawn as thin as possible" | width 0, or no column `width` in the file |
 | "Note: …" | what the reader found in the file, for example a title that is [not confirmed](#verification-status-and-limitations) or a unit that is not in the header |
 
 ### Check of the result files
 
-**Check result files** reads every table of the folder once and shows columns, rows, notes and a summary of each in a dialog; the same text goes to the log. The last line is `RESULTS PASS` when every file could be read and has known titles only, otherwise `RESULTS FAIL` with the first reason. It does not judge the violations. `python3 emir.py --results` prints the same text.
+**Check result files** reads every table of the folder on screen once and shows columns, rows, notes and a summary of each in a dialog; in the main window the same text goes to the log. The last line is `RESULTS PASS` when every file could be read and has known titles only, otherwise `RESULTS FAIL` with the first reason. It does not judge the violations. `python3 emir.py --results` prints the same text.
 
 ### Limits of the map
 
-- **One table at a time:** **Load** frees the loaded table before it reads the next one. The partner file is in memory only until the shapes are made. **Check result files** keeps the map and needs memory for one more table while it runs.
+- **One table at a time.** Up to 5 million rows (about 400 MB) the loaded table stays until the next one is read, so that **Cancel** leaves its map. A larger one is freed first; after **Cancel** no table is loaded. The second table is in memory only until the shapes are made. **Check result files** keeps the map and needs memory for one more table while it runs.
 - **Load time and memory,** measured on synthetic tables on the development machine: about 13 s to read 10 million rows, 15 s until the map is there, and 55 bytes per row for the table. The shapes take 16 bytes per row more.
-- **With a partner file,** measured in the same way with 10 million resistors and 20 million IR-drop rows: 36 s until the map is there, against 20 s without. About 4 s of it is the join. The memory reaches about 3 GB, against 1.5 GB without.
+- **With a second table,** measured in the same way with 10 million resistors and 20 million IR-drop rows: 36 s until the map is there, against 20 s without. About 4 s of it is the join. The memory reaches about 3 GB, against 1.5 GB without.
 - **Progress bar:** it counts the bytes read and stands at its end during the join.
-- **Files of all nets need the lines `Processing net:`** in both tables, with the same spelling. Otherwise nothing is joined; the notices show it as 0 resistors drawn with the shape of the EM row.
+- **Tables of several nets need the lines `Processing net:`** in both tables, with the same spelling. Otherwise nothing is joined; the notices show it as 0 resistors drawn with the shape of the EM row.
 - **Names are compared by a 64-bit key.** Two EM rows with different names and the same key are found and left out. An IR-drop row that has the key of another resistor is not noticed. With 10 million resistor names, the chance that any two have the same key is about 3 in 1,000,000 per pair of files.
 - **Drawing:** 0.05 to 0.4 s for 10 million rows. Until the new picture is there, the last one is moved or scaled.
 - **Text files only:** the tool reads neither `.ragds` nor compressed files.
+
+## The results viewer on its own
+
+The same viewer in a window of its own. It needs no setup file, no work area and no tool: only result tables.
+
+```bash
+cd <any folder with result tables>
+python3 <path>/EMIRTool/emirview.py
+```
+
+With the [aliases](#requirements-and-installation): `emirpy`, then `emirview`.
+
+![Window of the results viewer with an IR-drop map of a synthetic power grid](docs/screenshots/viewer.png)
+
+- **What it lists:** all tables `<prefix>-<net>_<analysis>.ascii` in the folder and its subfolders. The first table of the newest folder is selected; Return loads it.
+- **What it writes:** nothing, neither in the folder searched nor in the current one. Only the colour theme is remembered, in the user's settings, as for `emir.py`.
+- **Controls:** those of [the tab Results](#the-results), without **Last run**. Ctrl+Q closes the window. The theme button is at the right end of the status bar.
+- **Python:** the environment of EMIRTool, as for `emir.py`: see [Requirements and installation](#requirements-and-installation).
+
+| Option | Meaning |
+|---|---|
+| `DIR` | folder to search; default: the current directory |
+| `--depth N` | levels of subfolders, default 4; `0` for `DIR` alone |
+| `--prefix NAME` | only the tables of this output prefix. Needed when the prefix holds a `-`: without it, the prefix ends at the first `-` of the file name |
+| `--theme dark\|light` | colour theme of the window |
+| `--version` | version |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | the window was closed |
+| 1 | a release of PyQt5 that is known to be unusable |
+| 2 | usage error, `DIR` is not a folder, or the Qt packages are missing |
 
 ## The files of the blocks
 
@@ -967,18 +1055,18 @@ The config file `emir.cfg` is not among them: EMIRTool never writes it. Missing 
 | unit of the time and of the voltage | found by comparison with the run, see [Units](#units) |
 | unit of the current | not known |
 
-**Results: synthetic files only.** The reader of the result files and the map were tested on files written for the tests, and the map against a second, slow calculation of each pixel. The join with a partner file was compared with a slow join, name by name. No file of a real run has been read yet. The engineer's report of 2026-12-23 shows the header of one EM table and one IR-drop table:
+**Results: synthetic files only.** The reader of the result files and the map were tested on files written for the tests, and the map against a second, slow calculation of each pixel. The join of two tables was compared with a slow join, name by name, and the search of folders with a slow search. The viewer on its own ran as a program on such files only. No file of a real run has been read yet. The engineer's report of 2026-12-23 shows the header of one EM table and one IR-drop table:
 
 | Column titles | EM table | IR-drop table |
 |---|---|---|
 | Confirmed by that report | Resistor, Layer, I,current, I/Imax, I,threshold, X, Y, Violation Level, EM Length, Width, Length, Wire Length1 and 2, Wire Width1 and 2 | Resistor, Layer, Voltage, Time, IRDrop in mV and in %, Vmax, X, Y, Level |
 | Guessed from the names of the columns in the manual (EMIR p. 236-239) | X2, Y2, Area, Time, J,current, J/Jmax and the titles of all further columns | X2, Y2 and the titles of all further columns |
 
-The header of the IR-drop table states no unit for X and Y; um is assumed. A guessed title that turns out to be different is not lost: the column is kept, the text below **Load** names it as unknown, and **Check result files** ends with `RESULTS FAIL`. `python3 emir.py --unchecked` lists every guess.
+The header of the IR-drop table states no unit for X and Y; um is assumed. A guessed title that turns out to be different is not lost: the column is kept, **Details…** above the map names it as unknown, and **Check result files** ends with `RESULTS FAIL`. `python3 emir.py --unchecked` lists every guess.
 
 **Files: synthetic folders only.** The tab **Files** was tested on macOS with Python 3.9 on folders written for the tests. It has not run on the server, on Linux or on a network file system.
 
-**Not verified.** The engineer has tested an earlier version on the server; version 0.15.0 has not been run with the real tools. That `xcalibre` reads the `emir.cfg` at the top of the work area is the engineer's description. The stub models it: in the tests it reads the file from a folder they name. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
+**Not verified.** The engineer has tested an earlier version on the server; version 0.16.0 has not been run with the real tools. That `xcalibre` reads the `emir.cfg` at the top of the work area is the engineer's description. The stub models it: in the tests it reads the file from a folder they name. The development tests ran on macOS with Python 3.9; the functions to try on the server are listed in [First run on the server](#first-run-on-the-server).
 
 **Open questions for the engineer**
 
@@ -999,8 +1087,8 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 15. **Other entries:** does the folder of a library hold folders that are not cells? Assumed: none, except names that begin with a dot; files are ignored.
 16. **Special characters:** do names with characters such as `-` or `.` exist, and is the folder of a cell `my-cell` named `my#2dcell`? Assumed: `#` and two hexadecimal digits stand for one character. Which name does the block folder of such a cell have? `emir_runs/{cell}` takes the name in the field **Cell**, here `emir_runs/my-cell`.
 17. **Keys for the power SPF file:** which keys of the config file make `xcalibre` write the `.pwr.spf` file, besides `TARGET_PWRA: YES`? EMIRTool expects the power SPF file whenever it passes the config file, and does not look into the file.
-18. **Resistor names:** does a resistor have the same name in the EM files and in the `vmax` file of a run? The partner file depends on it. Assumed: yes.
-19. **Net line:** does the `vmax` file of a real run have the line `Processing net:`, with the net spelled as in the EM files? Only the files of all nets depend on it.
+18. **Resistor names:** does a resistor have the same name in the EM files and in the `vmax` file of a run? The join of two tables depends on it. Assumed: yes.
+19. **Net line:** does the `vmax` file of a real run have the line `Processing net:`, with the net spelled as in the EM files? Only tables of several nets depend on it.
 20. **Titles of `x2 y2`:** which titles do these columns have in the header of a real file? `X2` and `Y2` are still a guess.
 21. **Text waveform file:** does the installed `xa` write a `.out` file with the line of the check box? What is its name: `xa.out`?
 22. **Layout and units:** does **Check waveform file** end with `WAVES PASS`? If not, what does **Describe file** show? Do `waves.stop` and `waves.voltage` pass?
@@ -1020,35 +1108,53 @@ The header of the IR-drop table states no unit for X and Y; um is assumed. A gue
 
 ## First run on the server
 
-Start every command from step 2 on in the work area, `.../workareas/<user>`. `<folder>` is the EMIR folder, `emir_runs/<cell>`.
+A checklist of the functions, done in the window. Do the rows in this order: each one uses the results of the rows before it. Two programs are started by typing, with the [aliases](#requirements-and-installation) or in full:
 
-| Step | Command | Passes when |
+| Alias | Full command | Typed in |
 |---|---|---|
-| 1. Setup and tests | `./setup_emirpy.sh --test` in `EMIRTool/`, then enable the environment | `PASS import.numpy` is there, the last check is `PASS emirtool.tests` and `SETUP PASS` follows; `qt.display` is `PASS` in a shell with a display |
-| 2. Libraries | `python3 <path>/EMIRTool/emir.py --libs`, then `--cells <lib>` for one library | exit code 0, and the numbers in the two last lines equal those of the Library Manager. Report the numbers and the times in ms, not the names |
-| 3. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` | exit code 0, the folders are the right ones, each `xcalibre` command is started in `verification`, and the commands equal the ones typed by hand. Without a folder `verification` the exit code is 1 and the problem names the missing folder: run `xcalibre -config` as usual first |
-| 4. Run | the same with `--prep` in place of `--print`, then, with the `emir.cfg` in use at the top of the work area, once more with `--prep --steps lpe --target-pwra yes` | the last lines are `PREP PASS: 3 of 3 steps ok` and `PREP PASS: 1 of 1 steps ok`. `lpe.output` names the SPF file (`…C.spf`) of today in the first run and the power SPF file (`…C.pwr.spf`) in the second, which also shows `PASS lpe.cfg`. When a run lists files as `needs --overwrite`, results of an earlier run are there: add `--overwrite` if they may be deleted |
-| 5. Window | `python3 <path>/EMIRTool/emir.py`; in the step **Parasitic extraction**, check the box **Give the config file (power SPF file)** | the line below **Config file** shows the full path at the top of the work area and `exists`, and the command at the bottom of the form ends with `-cfg emir.cfg`. The window opens without a cut label on all tabs, the lists of **Library** and **Cell** show the numbers of step 2, a run of the same cell asks about the CDL, GDS and SPF files of step 4, and after **Overwrite** it ends with `PREP PASS` |
-| 6. Instance and vector files | in the window, select the cell, check that **EMIR folder** shows `emir_runs/{cell}` (type it once if not) and fill in the fields of these steps; close it, then `python3 <path>/EMIRTool/emir.py --prep --steps subckt,sig,vec` | the last line is `PREP PASS: 3 of 3 steps ok`, and the files equal the ones made by hand |
-| 7. Deck | `python3 <path>/EMIRTool/emir.py --print-run --mode emir`, with `xa.cfg`, `ra.ratcl` and the models file in `<folder>` | exit code 0, and the deck matches the one written by hand |
-| 8. XA run | `python3 <path>/EMIRTool/emir.py --run --mode initial`, then `--mode emir` | the last line is `RUN PASS`, or `RUN UNVERIFIED` as long as `run.done_text` is not set |
-| 9. Run tab | tab **Run** in the window, **Run XA** in both modes | the deck shown equals the one of step 7, and the verdict equals that of step 8 |
-| 10. Result files | tab **Results**, **Last run**, **Check result files** | the last line of the dialog is `RESULTS PASS`. Otherwise report the titles it names as unknown, or the line it could not read, in own words |
-| 11. Map | select a file, **Load** | the first line of the worst rows equals the first row XA lists for that net and analysis: resistor, layer and value. The map looks like the layout of the net, or the notice about `x2 y2` is there |
-| 12. Partner file | tab **Results**, **Last run**, select the `vmax` file of a net, check that **Partner file** names an EM file such as `imax (EM)`, **Load** | the IR-drop map shows wires. The text below **Load** gives the number of resistors drawn with the shape of the EM row; the resistors without an IR-drop row and the IR-drop rows without an EM row are a small part of it. Report the three numbers. When the first one is 0, the names differ in the two files (question 18) |
-| 13. Files of a block | tab **Files**, click a file of a block, add a comment line, **Save** | the status bar at the bottom of the window reads `saved <block>/<file>, <n> bytes`, and the log on the tab **Run** ends with the same line with the full path. In a terminal the file shows the new line and no other change, and `ls -l` shows the same permissions as before |
-| 14. Change of the cell | in the window, with `emir_runs/{cell}` in **EMIR folder**, select a cell that has a block folder, then on the tab **Run** a second one. Open **Files**, then **Results** and press **Last run**. At the end clear **Cell** on the tab **Run** | the text in **EMIR folder** stays, the line under it reads `exists`, and its tool tip ends with `emir_runs/` and the selected cell. On the tab **Run**, the paths of the deck, the output directory and the RA Tcl file lie in the folder of the second cell. **Files** selects its block. **Last run** shows a folder in that block, or the text "there is no run folder" names it. Without a cell the line begins with `not named`, and **Run XA** is disabled |
-| 15. Text waveform file | tab **Run**, **Initial run**, check **Text waveform file**, **Run XA**. Then tab **Waves**, **Last run**, **Check waveform file** | the output folder has a `.out` file, the list shows it, and the last line of the dialog is `WAVES PASS`. Otherwise press **Describe file** and report its text and the name of the failed check with its line number, not the `FAIL` line itself |
-| 16. Time window | tab **Waves**, **Load**, **Peak**, drag across the peak, **Add window to Time windows** | the text below **Load** reads `Time in …, from the stop time of the run`. The peak is at the time your own waveform viewer shows. The status bar reads `Time windows on the tab Run: row … added`, and the row is in the table on the tab **Run** |
+| `emirpy` | `source <path>/EMIRTool/emirpy/bin/activate.csh`, in `bash` without `.csh` | each new shell, first |
+| `emir` | `python3 <path>/EMIRTool/emir.py` | the work area, `.../workareas/<user>` |
+| `emirview` | `python3 <path>/EMIRTool/emirview.py` | `emir_runs` in the work area |
 
-- **Step 15:** one more initial run, without the binary waveform file. For the comparison in step 16, use the `.fsdb` of the run of step 8.
-- **Wires in step 12:** with `x2 y2` in the line `asciicols em` they have the drawn shape. Without, they run between the two ends in the `vmax` file, and a resistor with one end there is a square.
-- **Tests alone:** `python3 -m unittest discover -s tests` in `EMIRTool/`. The last line is `OK`, or `OK` with a number of skipped tests when the Qt packages or a shell are missing.
-- **Layout tests in step 1:** `test_forms_fit_the_default_size` and `test_room_for_names_and_commands` measure the forms with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the forms allow at 1200 x 820; the environment and the tool work in spite of `SETUP FAIL: emirtool.tests`, and steps 2 to 5 can go on. Report the two names.
-- **Config file in steps 4 and 5:** when the line reads `does not exist: EMIRTool does not write it`, the file is not at the path shown: correct **Work area**, or put the file there.
-- **Warning "another file of this name exists":** an `emir.cfg` lies in `verification` too, possibly from an older version. Report what the warning says, and which of the two files `xcalibre` reads, if known. Remove or rename the second file if it is not wanted.
+**Cell for the checklist:** one whose block folder `emir_runs/<cell>` holds `xa.cfg`, `ra.ratcl`, the models file, the raw pin file from Virtuoso and the VCD file.
 
-**What to report back,** in own words and without files or logs: the final line of each step without project names, the names of failed checks, and the answers to the open questions. For step 1, the names of failed tests.
+**Before row 7,** copy files made by hand to another folder: `I0.subckt`, `<cell>.sig`, `<cell>.vec`, `<cell>_initial.sp` and `<cell>_emir.sp`. EMIRTool writes files with these names. The copies are for the comparison. When a question names one of them before a run, press **Run anyway**.
+
+| Function | In the window | Works when |
+|---|---|---|
+| 1. Start | `emirpy`, then `emir` in the work area. Look at all five tabs, Ctrl+1 to Ctrl+5 | The window opens. No label is cut. **Waves** and **Results** show no message about `numpy` |
+| 2. Folders | Read the lines under **Work area**, **Verification folder** and **Libraries folder** | Each reads `exists` |
+| 3. Library and cell | Open the list **Library** and select the library. Open the list **Cell** and select the cell | The lines under the lists, `… libraries` and `… cells`, give the numbers of the Library Manager. **EMIR folder** shows `emir_runs/{cell}`; type it once if not. The line under it reads `exists`, and its tool tip shows the path `…/emir_runs/<cell>` |
+| 4. Commands | Tab **Preprocessing**: check **CDL netlist**, **GDS stream** and **Parasitic extraction** only. Press **Commands…** | Three `xcalibre` commands, each equal to the one typed by hand. The line above each ends with `started in …/verification` |
+| 5. Extraction | Step **Parasitic extraction**: uncheck **Give the config file (power SPF file)**. **Run steps** (Ctrl+R). When a question lists existing files: **Overwrite** if they may be deleted | The status bar reads `PREP PASS: 3 of 3 steps ok`. The column **Last run** reads `ok` for the three steps. The line below **SPF file** shows the file of today, `…C.spf`, and `exists` |
+| 6. Power SPF file | Uncheck **CDL netlist** and **GDS stream**. Step **Parasitic extraction**: check **Give the config file (power SPF file)**. **Run steps** | Before the run: the line below **Config file** reads `exists`, and **Command** ends with `-cfg emir.cfg`. After it: `PREP PASS: 1 of 1 steps ok`, and the line below **Power SPF file** shows the file of today, `…C.pwr.spf` |
+| 7. Stimulus files | Check **Instance file**, **Signal file** and **Vector file** only. Fill in their forms until the badge at the top right begins with `No problems`. **Run steps** | `PREP PASS: 3 of 3 steps ok`. In the step **Instance file**, **Comparison** reads `same pins in the same order`. The three files in `emir_runs/<cell>` equal the copies |
+| 8. Files of a block | Tab **Files**: click `ra.ratcl` of the block, add the line `# check`, **Save** (Ctrl+S). Click another file, then `ra.ratcl` again. Take the line out, **Save** | The status bar reads `saved <cell>/ra.ratcl, … bytes`. The line is there after the click back |
+| 9. Deck | Tab **Run**: select **EM/IR run** and fill in the form. Read **Deck** on the right, or press **Deck…** | The badge begins with `No problems`; warnings may follow. The deck matches the one written by hand |
+| 10. Initial run | Select **Initial run**, check **Text waveform file (.out) for the tab Waves**, **Run XA** (Ctrl+R) | The status bar begins with `RUN PASS`, or with `RUN UNVERIFIED: run.done_text is not set` as long as **Completion text** is empty |
+| 11. Waveform file | Tab **Waves**: **Last run**, select the file, **Check waveform file** | The list shows the `.out` file. The last line of the dialog begins with `WAVES PASS` |
+| 12. Time window | **Load**. Select the supply current in the list below the plot, **Peak**. Drag across the peak, **Add window to Time windows** | The text below **Load** has the line `Time in …, from the stop time of the run`. The peak is at the time your own waveform viewer shows. The status bar reads `Time windows on the tab Run: row … added` |
+| 13. EM/IR run | Tab **Run**: select **EM/IR run**, uncheck **Text waveform file (.out) for the tab Waves**, **Run XA** | Before the run: the table **Time windows** has the row, and the line below it shows the new `swin` line. After it: `RUN PASS`, or `RUN UNVERIFIED` as in row 10 |
+| 14. Result tables | Tab **Results**: **Last run**, **Check result files** | The list shows the tables of the run. The last line of the dialog begins with `RESULTS PASS` |
+| 15. Map | Select an EM table, **Load** | The first of the **worst rows** below the map equals the first row XA lists for that net and analysis: resistor, layer and value. The map looks like the layout of the net, or the notice about `x2` and `y2` is there |
+| 16. IR-drop map | Select the `vmax (IR drop)` table of a net. **Shapes from** names an EM table, such as `imax (EM)`. **Load**, then **Details…** above the map | The map shows wires, not dots. **Details…** gives three numbers: resistors drawn with the shape of the EM row, resistors without an IR-drop row, IR-drop rows without an EM row. The last two are small, or their lines are not there |
+| 17. Layers and rows | Click a layer in **Layers**, and again to end. Click a wire in the map. **Worst rows** | The layer keeps its colours, the others turn grey. The list below the map reads `… rows at this point`. **Worst rows** brings back `100 worst rows of …` |
+| 18. Change of the cell | Select a second **Cell** that has a block folder. Look at **Run** and **Files**. Tab **Results**: **Last run** | On **Run**, the paths of the deck, the output directory and the RA Tcl file lie in `emir_runs/<second cell>`. **Files** has that block open in the list; a file of the first block stays in the editor. **Results** shows the last run of that block, or a message begins with `No result folder: there is no run folder` and names it |
+| 19. Viewer on its own | Close EMIRTool (Ctrl+Q). `emirview` in `emir_runs`. **Load** the table of row 16 | The newest run is selected under **Subfolder**; with one run only, this list is not there. The tables and the map are those of the last EM/IR run. `emir_runs` has no new file |
+
+- **Row 2, `does not exist` under Verification folder:** run `xcalibre -config` as usual first.
+- **Row 6, `does not exist: EMIRTool does not write it`:** the config file is not at the path shown. Correct **Work area**, or put the file there.
+- **Row 6, warning "another file of this name exists":** an `emir.cfg` lies in `verification` too, possibly from an older version. Click the badge to read the warning. Report which of the two files `xcalibre` reads, if known. Remove or rename the second file if it is not wanted.
+- **Row 10 writes no binary waveform file.** For the comparison of the peak in row 12, use the `.fsdb` of an earlier initial run with the same deck. Without one, start an initial run with the box unchecked before row 10.
+- **Row 11, `WAVES FAIL`:** press **Describe file**. Report its text and the name of the failed check with its line number, never the `FAIL` line itself.
+- **Row 14, `RESULTS FAIL`:** report the titles it names as unknown, or the line number it could not read, in own words.
+- **Row 16, wires:** with `x2 y2` in the line `asciicols em` they have the drawn shape. Without, they run between the two ends in the `vmax` table, and a resistor with one end there is a square.
+- **Row 16, first number 0:** the names of the resistors differ in the two tables (question 18).
+- **A step or run that is not `ok`:** double-click its row in the table at the bottom of **Preprocessing** or **Run**. The dialog lists the checks by name.
+
+**What to report back,** in own words and without files or logs: the verdict of each row without project names, the names of failed checks, the numbers of rows 3 and 16, and the answers to the [open questions](#verification-status-and-limitations).
+
+**Optional, for whoever maintains the installation, not part of the checklist:** `./setup_emirpy.sh --test` also runs the unit tests of the tool.
 
 ## Troubleshooting
 
@@ -1106,7 +1212,7 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `No module named '_ctypes'` | EMIRTool needs no `ctypes` since version 0.3.1. Update EMIRTool and run `setup_emirpy.sh` again; an existing environment stays valid |
 | `SETUP FAIL: pip.install` | the lines above it are the end of the output of pip. Without network access, use `--wheels DIR` |
 | `import.PyQt5` passes, `qt.offscreen` or `qt.display` fails | read the Qt report below the check; the rows above explain its lines |
-| "the results need numpy, which cannot be imported" on the tab **Results** | numpy is missing or does not fit this Python. Run `setup_emirpy.sh` again and read the line `import.numpy`. The other tabs work without it |
+| "The results need numpy, which cannot be imported" on the tab **Results** or in the viewer | numpy is missing or does not fit this Python. Run `setup_emirpy.sh` again and read the line `import.numpy`. The other tabs work without it |
 | "the waveforms need numpy, which cannot be imported" on the tab **Waves** | as in the row above |
 | "No text waveform file (…) in …" on the tab **Waves** | the run was made without the check box **Text waveform file**, or another setting won: `-wavefmt`, or `set_waveform_option` in `xa.cfg`. If neither, report the names of the new files in the output folder by their endings |
 | "… line …: a line that is not known", or another error with a line after **Load** on the tab **Waves** | the layout differs from the expected one. Press **Describe file** and report its text and the line number, not the message: it quotes the line |
@@ -1114,13 +1220,15 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | The plot shows no supply current after **Load** | the names in the file differ from `i(v<net>)` and `isub(<instance>.<net>)`. Find them with the filter **Signals**, check them, press **Plot** |
 | Problem "run.extra_lines: line … sets the waveform format …" | remove that line from **Additional lines**, or uncheck **Text waveform file** |
 | Warning "… it wins over `set_waveform_option -format out` in the deck" | remove the setting it names, or the run writes no text file |
-| "there is no run folder …" on the tabs **Waves** and **Results** | there is no run of this cell in the mode selected on the tab **Run**. Select the cell and the mode, or enter the **Result folder** |
-| The folder is read, but no file is listed | the run has not reached phase II, or `raformat` in the RA Tcl file does not name `ascii` |
+| "there is no run folder …" on the tabs **Waves** and **Results** | there is no run of this cell in the mode selected on the tab **Run**. Select the cell and the mode, or enter the folder |
+| "No result table (.ascii) in …" | the run has not reached phase II, or `raformat` in the RA Tcl file does not name `ascii`. Or the tables lie deeper than the text says: choose a folder nearer to them, or give the viewer on its own a larger `--depth` |
+| "Stopped after 5,000 folders: there may be more." | choose a folder nearer to the tables |
+| A table is listed under a wrong net | the output prefix holds a `-`: start `emirview.py` with `--prefix` |
 | "… line …: … fields, expected …" after **Load** | the row does not fit the titles. The run may still have been writing: load the file again after its end. Otherwise report the line in own words |
 | "changed after it was read: load it again" | the file was written again since **Load**; the fields of a row are read from the file when it is selected |
-| The map shows dots instead of wires | the table was loaded without a **Partner file**, or the partner file has no matching rows: see [Notices](#notices) |
-| "0 resistors drawn with the shape of the EM row" after **Load** | the resistor names of the two files differ (question 18), or one of two files of all nets has no lines `Processing net:`. Set **Partner file** to `none` to see the table alone |
-| "the partner file cannot be used: …" | the text names the fault in that file. Choose another partner file, or `none` |
+| The map shows dots instead of wires | the table was loaded alone, or the second table has no matching rows: see [Shapes from a second table](#shapes-from-a-second-table) and [Notices](#notices) |
+| "0 resistors drawn with the shape of the EM row" above the map | the resistor names of the two tables differ (question 18), or one of two tables of several nets has no lines `Processing net:`. Set **Shapes from** to `none` to see the table alone |
+| "the second table cannot be used: …" | the text names the fault in that table. Choose another one under **Shapes from** or **Ends from**, or `none` |
 | "The folder …/emir_runs does not exist yet" on the tab **Files** | **Work area** names another folder, or the block folders are kept elsewhere. Correct the field; the tab reads no other folder |
 | A file or block is missing on the tab **Files** | press **Rescan**. Files in sub-folders of a block are not listed |
 | "Read-only: no write permission in the folder …" on the tab **Files** | saving makes a new file in the block folder, so the folder must be writable too |
@@ -1131,6 +1239,7 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | Path | Content |
 |---|---|
 | `emir.py` | launcher |
+| `emirview.py` | launcher of the results viewer on its own |
 | `setup_emirpy.sh` | creates, updates and checks the Python environment `emirpy` |
 | `requirements.txt` | packages of the environment |
 | `emirtool/xcalibre.py`, `vcd2vec.py`, `xa.py` | one registry per tool: every switch and command; the only places where they are spelled |
@@ -1142,19 +1251,19 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `emirtool/libscan.py` | libraries, cells and views of the libraries folder; warnings of the selection |
 | `emirtool/deck.py`, `xarun.py` | deck; checks, start and judge of the XA run |
 | `emirtool/runner.py` | processes: chain, console log, stop |
-| `emirtool/results.py`, `asciimap.py` | names of the result files and their check; reader of the tables with the list of the column titles (imports numpy) |
-| `emirtool/mapgeom.py`, `mapdata.py`, `mapview.py` | shapes, picture and selection; data of the tab; colours and view |
+| `emirtool/results.py`, `asciimap.py` | names of the result files, search of folders, check; reader of the tables with the list of the column titles (imports numpy) |
+| `emirtool/mapgeom.py`, `mapdata.py`, `mapview.py` | shapes, picture and selection; data and notices of a loaded table; colours and view |
 | `emirtool/mapjoin.py` | join of an EM and an IR-drop table by resistor name |
 | `emirtool/wavefile.py` | reader of the text waveform file, arithmetic of the curves (imports numpy; no module besides this one and `asciimap.py` does) |
 | `emirtool/waves.py`, `waveshape.py` | files, units, check and window row of the tab **Waves**; **Describe file** |
 | `emirtool/background.py` | threads of the tabs **Waves** and **Results** |
 | `emirtool/blockfiles.py` | text files of the block folders: list, reading, writing, the name `emir_runs` |
 | `emirtool/cli.py` | command line |
-| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py`, `waves_tab.py`, `results_tab.py` and `editor_tab.py` (tab **Files**), `plotwidget.py` (plot), `mapwidget.py` (map), `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
-| `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `mapfiles.py` and `wavefiles.py` (synthetic result and waveform files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected decks |
+| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py`, `waves_tab.py`, `results_tab.py` and `editor_tab.py` (tab **Files**), `results_view.py` with `results_parts.py` (the results viewer of both windows), `viewer.py` and `viewerwindow.py` (its window of its own), `plotwidget.py` (plot), `mapwidget.py` (map), `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
+| `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` and `viewer_driver.py` (run the two windows as programs of their own), `mapfiles.py` and `wavefiles.py` (synthetic result and waveform files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (720 tests, about 310 s):
+**Tests** (799 tests, about 220 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests

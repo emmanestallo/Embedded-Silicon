@@ -23,10 +23,11 @@ Output, light theme, window 1200 x 820:
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
     results_map.png       Results tab with an invented power grid that has a hot spot
     results_layer.png     the same with one layer highlighted and the worst row selected
-    results_irdrop.png    an IR-drop map of the same grid with an EM file as the partner file
+    results_irdrop.png    an IR-drop map of the same grid with the shapes of an EM table, after a click in the map
+    viewer.png            the window of emirview.py on the folder of all runs, with the same IR-drop map
     files_tab.png         Files tab with a modified file of the block of the cell
 Prints one line per image and the final line
-    PASS: 11/11 screenshots written, <total> MB in <dir>
+    PASS: 12/12 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -47,7 +48,7 @@ from emirtool import blockfiles  # noqa: E402  (no Qt)
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
 NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "waves_tab", "run_setup",
-         "run_result", "results_map", "results_layer", "results_irdrop", "files_tab")
+         "run_result", "results_map", "results_layer", "results_irdrop", "viewer", "files_tab")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: the work area `work` with the config file of the extraction and the
@@ -146,6 +147,7 @@ def shoot(out):
         from emirtool.gui import theme
         from emirtool.gui.app import open_setup
         from emirtool.gui.mainwindow import MainWindow
+        from emirtool.gui.viewerwindow import ViewerWindow
         theme.apply(app, "light", persist=False)
         setup = open_setup(setup_path)
         win = MainWindow(setup)
@@ -176,6 +178,17 @@ def shoot(out):
             if box is not None:
                 save(NAMES[2], box)
                 box.reject()
+
+        def load(view, analysis):
+            """Load the table of an analysis in a viewer once its search has ended; False when that fails."""
+            if not spin(app, lambda: view.search is None and view.found is not None, 20):
+                return False
+            view.files.setCurrentCell([r.analysis for r in view.found.files].index(analysis), 0)
+            view.load()
+            if spin(app, lambda: view.task is None and not view.map.busy(), 20) and view.data is not None:
+                return True
+            print("error: the map of %s did not load: %s" % (analysis, view.notice.full_text()))
+            return False
 
         checked = QtCore.Qt.CheckState
         win.prep.select("lpe")                    # as the tool starts: the three extraction steps, no config file
@@ -226,31 +239,33 @@ def shoot(out):
             with open(os.path.join(win.last_output, "xa-NETA_%s.ascii" % name), "w", encoding="utf-8") as fh:
                 fh.write(text)
         win.tabs.setCurrentIndex(3)               # fills in the folder of the run above
-        tab = win.results
-        tab.files.setCurrentCell(2, 0)
-        tab.load()
-        if spin(app, lambda: tab.data is not None and not tab.map.busy(), 20):
+        view = win.results.view
+        if load(view, "irms"):
             save(NAMES[7])
-            tab.layers.selectRow(3)
-            tab.worst.setCurrentCell(0, 0)
-            spin(app, lambda: not tab.map.busy(), 20)
+            view.layers.selectRow(3)
+            view.rows.setCurrentCell(0, 0)
+            spin(app, lambda: not view.map.busy(), 20)
             save(NAMES[8])
-        else:
-            print("error: the map did not load: %s" % tab.state.text())
-        chosen = [r.analysis for r in tab.found.files].index("vmax")
-        tab.files.setCurrentCell(chosen, 0)       # the partner file is filled in: the first EM file
-        tab.load()
-        if spin(app, lambda: tab.data is not None and tab.data.partner is not None and not tab.map.busy(), 20):
+        if load(view, "vmax"):                    # 'Shapes from' is filled in: the first EM table
+            view._clicked(1275000, 875000, view.map.view.scale)       # a via and its wires at the hot spot
             save(NAMES[9])
-        else:
-            print("error: the map with a partner file did not load: %s" % tab.state.text())
+        other = os.path.join(top, "work", "emir_runs", "blk_a", "emir", "blk_a", "run001")       # an older run
+        os.makedirs(other)
+        shutil.copy(os.path.join(win.last_output, "xa-NETA_imax.ascii"), other)
+        os.utime(os.path.join(other, "xa-NETA_imax.ascii"), (1, 1))
+        viewer = ViewerWindow(os.path.join(top, "work", "emir_runs"))
+        viewer.resize(*SIZE)
+        viewer.show()
+        if load(viewer.view, "vmax"):
+            save(NAMES[10], viewer)
+        viewer.close()
         win.tabs.setCurrentIndex(4)               # shows the block of the cell
         tab = win.files
         if tab.open_file(os.path.join(tab.root, "mycell", "ra.ratcl")):
             tab.tree.select(tab.tree.files[tab.path])
             tab.edit.go(5, 0, 0)
             tab.edit.insertPlainText("# read off the initial run on the tab Waves\n")
-            save(NAMES[10])
+            save(NAMES[11])
             tab.save()                            # the window then closes without a question
         else:
             print("error: the file did not open: %s" % tab.last_message)

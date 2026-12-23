@@ -1,5 +1,5 @@
 """
-mapwidget.py -- the map of the Results tab: shows the picture of a violation map, zooms, pans, marks one row.
+mapwidget.py -- the map of the results viewer: shows the picture of a violation map, zooms, pans, marks one row.
 
 The view arithmetic is mapview.py. The picture is computed by mapdata.draw in a thread (background.Latest); until it
 is there, the last picture is shown where it belongs in the new view. While one is computed, further moves only ask for
@@ -144,7 +144,8 @@ class MapWidget(QtWidgets.QWidget):
         p.fillRect(self.rect(), QtGui.QColor(colors["editor"]))
         if self.view is None:
             p.setPen(QtGui.QColor(colors["dimFG"]))
-            p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), self.text)
+            p.drawText(self.rect().adjusted(12, 0, -12, 0),
+                       int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap), self.text)
         else:
             if self.picture is not None:
                 view, image = self.picture

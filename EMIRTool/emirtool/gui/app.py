@@ -3,7 +3,8 @@ app.py -- entry point of the window: main(setup_path, overrides=None, theme_name
 
 Called by emirtool.cli (python3 emir.py [SETUP]). Without PyQt5, or with a setup file that cannot be read, a message
 goes to stderr, the exit code is 2 and no window opens; the setup file is left as it is. The same with a release of
-PyQt5 that is known to be faulty (qtenv.FAULTY), with exit code 1.
+PyQt5 that is known to be faulty (qtenv.FAULTY), with exit code 1. ready() and run() start the window of the results
+viewer (viewer.py) in the same way.
 """
 import os
 import sys
@@ -13,7 +14,7 @@ import weakref
 from ..setup import Setup, SetupError
 from . import qtenv
 
-__all__ = ["main", "open_setup"]
+__all__ = ["main", "open_setup", "ready", "run"]
 
 
 def open_setup(setup_path, overrides=None):
@@ -24,26 +25,45 @@ def open_setup(setup_path, overrides=None):
     return setup
 
 
-def main(setup_path, overrides=None, theme_name=None):
+def ready():
+    """The environment for Qt; may start this program again, so it comes before the first import of Qt. False, with a
+    message, when the installed PyQt5 cannot be used."""
     problem = qtenv.fault(qtenv.pyqt5_version())
     if problem:
         print("the window does not open: %s" % problem, file=sys.stderr)
+        return False
+    qtenv.apply()
+    return True
+
+
+def main(setup_path, overrides=None, theme_name=None):
+    if not ready():
         return 1
-    qtenv.apply()                             # may start this program again; before the first import of Qt
     try:
         setup = open_setup(setup_path, overrides)
     except SetupError as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
+
+    def window():
+        from .mainwindow import MainWindow
+        win = MainWindow(setup)
+        if qtenv.note():
+            win.log(qtenv.note())
+        return win
+    return run(window, theme_name, "; --print, --prep, --print-run, --run and --unchecked work without it")
+
+
+def run(window, theme_name=None, without=""):
+    """Show the window that window() makes, until it is closed; the exit code, 2 when Qt cannot be loaded. The window
+    has report_error(title, exc, tb_text). without: end of the message on a missing Qt."""
     try:
         from .qt import QtWidgets
     except Exception as e:                    # not installed, or a system library of Qt is missing
         print("the GUI cannot start (%s): build and enable the environment with setup_emirpy.sh, which installs "
-              "PyQt5 from requirements.txt; --print, --prep, --print-run, --run and --unchecked work without it" % e,
-              file=sys.stderr)
+              "PyQt5 from requirements.txt%s" % (e, without), file=sys.stderr)
         return 2
     from . import theme
-    from .mainwindow import MainWindow
     from .widgets import exec_
 
     app = QtWidgets.QApplication.instance()
@@ -52,9 +72,7 @@ def main(setup_path, overrides=None, theme_name=None):
         app.setApplicationName("EMIRTool")
         app.setOrganizationName("EmbeddedSilicon")
     theme.apply(app, theme_name, persist=bool(theme_name))
-    win = MainWindow(setup)
-    if qtenv.note():
-        win.log(qtenv.note())
+    win = window()
     win.show()
     ref = weakref.ref(win)
     old_hook = sys.excepthook

@@ -450,7 +450,8 @@ class RowsField(QtWidgets.QWidget):
 
 
 class ElidedLabel(QtWidgets.QLabel):
-    """One-line label elided in the middle; the full text is in the tooltip."""
+    """One-line label elided in the middle, or as MODE says; the full text is in the tooltip."""
+    MODE = Qt.TextElideMode.ElideMiddle
 
     def __init__(self, text="", parent=None):
         super(ElidedLabel, self).__init__(parent)
@@ -472,8 +473,7 @@ class ElidedLabel(QtWidgets.QLabel):
         self._elide()
 
     def _elide(self):
-        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle,
-                                                   max(20, self.width() - 2)))
+        self.setText(self.fontMetrics().elidedText(self._full, self.MODE, max(20, self.width() - 2)))
 
 
 class FileState(QtWidgets.QWidget):

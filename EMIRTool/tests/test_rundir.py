@@ -319,7 +319,7 @@ class Window(Blocks, GuiBase):
             self.assertIs(w.files.tree.currentItem(), w.files.tree.blocks[cell])
             w.tabs.setCurrentIndex(RESULTS)
             w.results.last_btn.click()
-            self.assertEqual(w.results.folder.text(), self.emir(cell, "emir", cell, "run001"))
+            self.assertEqual(w.results.view.folder.text(), self.emir(cell, "emir", cell, "run001"))
         self.saved()
         self.assertEqual(json.loads(self.read("emirtool.json"))["run"]["rundir"], DEFAULT)
 

@@ -421,7 +421,7 @@ class Loading(Joined):
             d = self.result(F.pair_of(self.EM, self.IRD, ends))
             n = 3 if ends else 5
             self.assertEqual(d.notices[:3], [
-                "Partner file xa-NETA_imax.ascii: 4 resistors drawn with the shape of the EM row and the largest level "
+                "Shapes from xa-NETA_imax.ascii: 4 resistors drawn with the shape of the EM row and the largest level "
                 "of the ends.", "1 resistor without an IR-drop row: drawn in grey.",
                 "1 IR-drop row without an EM row: drawn as points."])
             self.assertEqual(len(d.notices), n, d.notices)
@@ -446,33 +446,69 @@ class Loading(Joined):
             self.assertEqual(D.rows_at(d, (100000, 0), 10, None, [ids["V1"]]), [0, 6, 2, 7])
             self.assertEqual(D.rows_at(d, (199500, 0), 0, None, [ids["V1"]]), [1, 5])
             self.assertEqual(D.rows_at(d, (0, 50000 if not ends else 70000), 0, None), [])        # grey: it has no row
-            self.assertIn("\nPartner file xa-NETA_imax.ascii: 4 resistors", D.summary_text(d))
+            self.assertIn("\nShapes from xa-NETA_imax.ascii: 4 resistors", D.summary_text(d))
 
     def test_net_lines_of_files_of_one_net(self):
         """The names of the files say that both are of one net: its spelling in the lines `Processing net:`, and whether
-        they are there, play no part, in both directions."""
+        they are there, play no part, in both directions, as long as each file names one net at most."""
         from emirtool import mapdata as D
         p = F.pair(random.Random(21), 200, odd=False)
         line, seen = F.NET % "NETA", []
         for em, ird in ((line, line), (line, ""), ("", line), ("", ""), (line, F.NET % "neta"),
-                        (F.NET % "top/NETA", line), (line + F.NET % "NETA_1", line)):
+                        (F.NET % "top/NETA", line), (line * 2, line)):
             files = [self.write("xa-NETA_imax.ascii", p.em.replace(line, em)),
                      self.write("xa-NETA_vmax.ascii", p.ird.replace(line, ird))]
             self.assertEqual([os.path.getsize(f) for f in files],
                              [len(t) - len(line) + len(n) for t, n in ((p.em, em), (p.ird, ird))])
             files = dict((r.analysis, r) for r in R.find(self.d).files)
             d = D.load(files["vmax"], partner=files["imax"])
-            self.assertTrue(d.notices[0].startswith("Partner file xa-NETA_imax.ascii: 200 resistors drawn"), d.notices)
+            self.assertTrue(d.notices[0].startswith("Shapes from xa-NETA_imax.ascii: 200 resistors drawn"), d.notices)
             self.assertEqual((sum(c[0] for c in d.counts), int(d.shapes.owner.max()), len(d.shapes)), (0, 199, 200))
             e = D.load(files["imax"], partner=files["vmax"])
             self.assertNotIn("with none", " ".join(e.notices))
             seen.append((Shapes.boxes(d.shapes), d.shapes.level.tolist(), Shapes.boxes(e.shapes)))
         self.assertEqual([s == seen[0] for s in seen], [True] * len(seen))
 
-    def test_a_name_twice_in_a_file_of_one_net(self):
-        """Below two spellings of the net it is still one resistor, not two names with one key."""
+    def test_two_nets_below_the_name_of_one(self):
+        """A file name can be read wrongly. When either table names two nets, equal names in them stay two resistors,
+        whatever the file names say: the shapes, their levels and the rows are those of the slow join per net."""
         from emirtool import mapdata as D
-        em = [("NETA", "R1_1", "M1", 0, 0, 9000, 0, 2000, 1), ("neta", "R1_1", "M1", 0, 0, 9000, 0, 2000, 1)]
+        both, crossed = ("NETA", "NETB"), 0
+        for seed in range(12):
+            ends = seed % 2 == 0
+            p = F.pair(random.Random(seed), 40, ends, both)
+            if seed % 3:                                                  # one of the tables has a single net
+                rows = [list(p.em_rows), list(p.ird_rows)]
+                rows[seed % 3 - 1] = [r for r in rows[seed % 3 - 1] if r[0] == "NETB"]
+                p = F.pair_of(rows[0], rows[1], ends)
+            names = [set(r[1] for r in p.em_rows + p.ird_rows if r[0] == net) for net in both]
+            crossed += len(names[0] & names[1])
+            d = self.result(p)
+            self.assertEqual((d.result.net, d.partner.net), ("NETA", "NETA"))
+            want, owner = Shapes.reference(self, p, ends)
+            self.assertEqual(d.shapes.owner.tolist(), owner)
+            s, got = d.shapes, {}
+            index = range(len(s)) if s.index is None else s.index.tolist()
+            for i, b, level, layer in zip(index, Shapes.boxes(s), s.level.tolist(), s.layer.tolist()):
+                got.setdefault(i, ([], level, d.names[layer]))[0].append(b)
+            self.assertEqual(got, want)
+            if not ends:                                                  # the ends of an EM table, the same join
+                e = self.result(p, "imax", "vmax")
+                at = {}
+                for r in p.ird_rows:
+                    at.setdefault(r[:2], set()).add(r[3:5])
+                for k, r in enumerate(p.em_rows):
+                    here = sorted(at.get(r[:2], ()))
+                    x1, y1, x2, y2 = D.row_box(e.shapes, k)
+                    u1, v1, u2, v2 = here[0] + here[1] if len(here) == 2 else r[3:5] * 2
+                    self.assertTrue(x1 <= min(u1, u2) and max(u1, u2) <= x2 and y1 <= min(v1, v2) and max(v1, v2) <= y2)
+                    self.assertLessEqual(max(x2 - x1 - abs(u2 - u1), y2 - y1 - abs(v2 - v1)), r[7])        # its width
+        self.assertGreater(crossed, 20)
+
+    def test_a_name_twice_in_a_file_of_one_net(self):
+        """It is one resistor, not two names with one key."""
+        from emirtool import mapdata as D
+        em = [("NETA", "R1_1", "M1", 0, 0, 9000, 0, 2000, 1)] * 2
         ird = [("NETA", "R1_1", "M1", x, 0, 5, 4.0) for x in (0, 9000)]
         d = self.result(F.pair_of(em, ird, True))
         self.assertIn("xa-NETA_imax.ascii: 1 row with the name of an earlier row, kept: they have the same IR-drop "
@@ -492,7 +528,7 @@ class Loading(Joined):
         self.assertEqual(R.partners(files.values(), files["vmax"]), [files["imax"]])
         d = D.load(files["vmax"], partner=files["imax"])
         self.assertEqual((d.shapes.level.tolist(), d.shapes.owner.tolist(), d.table.notes[-1:]),
-                         ([3, 9], [1, 1, 0, 0], ["partner file: the title 'Y2' is read as the column y2, which is not "
+                         ([3, 9], [1, 1, 0, 0], ["second table: the title 'Y2' is read as the column y2, which is not "
                                                  "confirmed"]))
 
     def test_grey_at(self):
@@ -539,26 +575,26 @@ class Loading(Joined):
         from emirtool import mapdata as D
         d = self.result(F.pair_of(self.EM, self.IRD), "imax", "vmax")
         self.assertEqual(d.notices, [
-            "Partner file xa-NETA_vmax.ascii: 2 EM rows without x2 and y2 drawn between the two ends of the resistor. "
+            "Ends from xa-NETA_vmax.ascii: 2 EM rows without x2 and y2 drawn between the two ends of the resistor. "
             + D.FROM_ENDS, "3 EM rows drawn as squares at one point: 1 with both ends there, as a via, 1 with one end "
             "in the IR-drop table, 1 with none."])
         self.assertEqual(D.row_box(d.shapes, 1), (100000, -1000, 200000, 1000))
         self.assertEqual(D.row_box(d.shapes, 3), (198000, -2000, 202000, 2000))
         self.assertEqual((D.rows_at(d, (150000, 0), 0, None), d.shapes.owner), ([1], None))
         self.assertNotIn("key", d.table.data)
-        self.assertIn("partner file: unit not stated in the header: X, taken as um", d.table.notes)
+        self.assertIn("second table: unit not stated in the header: X, taken as um", d.table.notes)
 
     def test_partner_not_used(self):
         from emirtool import mapdata as D
         d = self.result(F.pair_of(self.EM, self.IRD, True), "imax", "vmax")
         self.assertEqual((d.partner, d.notices), (None, [
-            "The file has the columns x2 and y2: the partner file xa-NETA_vmax.ascii is not needed and was not used."]))
+            "The file has the columns x2 and y2: the second table xa-NETA_vmax.ascii is not needed and was not used."]))
         self.write("xa-NETA_imax.ascii", "Layer  X  Y  Level\nM1 1 2 3\n")
         files = R.find(self.d).files
         d = D.load(files[0], partner=files[1])
         self.assertIsNone(d.partner)
         self.assertEqual(d.notices, [
-            "The partner file xa-NETA_imax.ascii was not used: no column resname in xa-NETA_imax.ascii. Remedy: add it "
+            "The second table xa-NETA_imax.ascii was not used: no column resname in xa-NETA_imax.ascii. Remedy: add it "
             "to `asciicols em` in the RA Tcl file.", D.ENDS])
 
     def test_without_partner(self):
@@ -602,16 +638,21 @@ class Loading(Joined):
                               ("nothing\n", "no line with column")):
             self.write("xa-NETA_imax.ascii", text)
             files = R.find(self.d).files
-            with self.assertRaisesRegex(FlowError, "the partner file cannot be used: .*xa-NETA_imax.ascii.*%s.*Set the "
-                                                   "partner file to 'none'" % message):
+            with self.assertRaisesRegex(FlowError, "the second table cannot be used: .*xa-NETA_imax.ascii.*%s.*Set "
+                                                   "'Shapes from' to 'none'" % message):
                 D.load(files[0], partner=files[1])
 
     def test_partners_of_a_file(self):
         for net, names in (("NETA", "acpc iabs iavg imax irms vmax"), ("NETB", "iabs irms"), ("NETC", "vmax")):
             for a in names.split():
                 self.write("xa-%s_%s.ascii" % (net, a), "")
-        self.write("xa_vmax.ascii", "")
-        files = R.find(self.d).files
+        for name in ("xa_vmax", "yy-NETB_vmax", "yy_imax", "yy-NETA_vmax"):          # yy: another run
+            self.write(name + ".ascii", "")
+        files = [r for r in R.find(self.d).files if r.prefix == "xa"]
+        self.assertEqual(len(R.find(self.d).files), len(files) + 3)
+        for r in R.find(self.d).files:
+            others = R.partners(R.find(self.d).files, r)
+            self.assertEqual([q for q in others if (q.prefix, q.net) != (r.prefix, r.net)], [])
         got = dict(((r.net, r.analysis), [(q.net, q.analysis) for q in R.partners(files, r)]) for r in files)
         self.assertEqual(got["NETA", "vmax"], [("NETA", a) for a in ("imax", "irms", "iavg", "iabs", "acpc")])
         for a in ("acpc", "iabs", "iavg", "imax", "irms"):

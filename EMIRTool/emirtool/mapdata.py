@@ -8,6 +8,7 @@ mapdata.py -- a violation map ready for the window: table, shapes, counts, worst
     rows_at(data, point, tolerance, layers, highlight)   the rows at a point, the worst first
     grey_at(data, point, tolerance, layers)              the area of a resistor without a row at a point
     row_box(shapes, row)               the area a row takes
+    headline, remarks, summary_text    texts on what was loaded: one line, the notices, both together
 
 A window module imports this one inside functions only: it brings numpy in.
 """
@@ -20,10 +21,10 @@ from .asciimap import DBU_PER_UM, LEVELS, NAME, RANKED, Cancelled, columns, need
 from .core import FlowError
 from .mapjoin import join
 from .mapview import LEVEL_COLORS, natural, rgb
-from .results import EM, IRD
+from .results import EM, GIVES, IRD
 
 __all__ = ["Loaded", "Job", "WORST", "load", "lacks_ends", "paint", "draw", "rows_at", "grey_at", "row_box",
-           "summary_text", "field_rows", "need_numpy", "DBU_PER_UM"]
+           "headline", "remarks", "summary_text", "need_numpy", "DBU_PER_UM"]
 
 WORST = 100                                           # rows in the list of the worst ones
 POINTS = "No columns x2 and y2 in the file: each row is drawn as a square at one point, which is not the real shape. " \
@@ -66,13 +67,14 @@ def load(result, progress=None, cancel=None, partner=None):
         table = read(result.path, result.kind, progress, cancel)
     else:
         table = read(result.path, result.kind, _part(progress, 0, partner.size), cancel, keys=True)
-        other = _of_partner(lambda: read(partner.path, partner.kind, _part(progress, result.size, 0), cancel,
-                                         columns=_NEEDS[partner.kind], keys=True))
+        other = _of_partner(result, lambda: read(partner.path, partner.kind, _part(progress, result.size, 0), cancel,
+                                                 columns=_NEEDS[partner.kind], keys=True))
     stage()
     if partner is None:
         shapes, names = G.make_shapes(table), table.layers
     else:
-        by_net = not (result.net and result.net == partner.net)               # files of all nets
+        # files of all nets, by their names or by what they hold: the net in a file name may be read wrongly
+        by_net = not (result.net and result.net == partner.net) or _several_nets(table) or _several_nets(other)
         shapes, names, why, notes = _joined(table, other, partner, by_net, cancel)
         notices += why
         del other
@@ -110,26 +112,31 @@ def _part(progress, before, after):
     return None if progress is None else lambda done, total: progress(before + done, before + total + after)
 
 
-def _of_partner(work):
-    """work(); its error says that it is about the partner file, and what to do."""
+def _several_nets(table):
+    """More than one net in the lines `Processing net:`; rows before the first of them have an empty name."""
+    return len([n for n in table.nets if n]) > 1
+
+
+def _of_partner(result, work):
+    """work(); its error says that it is about the second table, and what to do."""
     try:
         return work()
     except Cancelled:
         raise
     except FlowError as e:
-        raise FlowError("the partner file cannot be used: %s. Set the partner file to 'none' to see the map without it"
-                        % e)
+        raise FlowError("the second table cannot be used: %s. Set '%s' to 'none' to see the map without it" % (
+            e, GIVES[result.kind]))
 
 
 def _usable(result, partner):
     """(partner or None, notices), from the headers of both files."""
     name = os.path.basename(partner.path)
-    own, its = columns(result.path, result.kind), _of_partner(lambda: columns(partner.path, partner.kind))
+    own, its = columns(result.path, result.kind), _of_partner(result, lambda: columns(partner.path, partner.kind))
     if result.kind == EM and "x2" in own and "y2" in own:
-        return None, ["The file has the columns x2 and y2: the partner file %s is not needed and was not used." % name]
+        return None, ["The file has the columns x2 and y2: the second table %s is not needed and was not used." % name]
     missing = [r for r, c in ((result, own), (partner, its)) if NAME not in c]
     if missing:
-        return None, ["The partner file %s was not used: no column %s in %s. Remedy: add it to `asciicols %s` in the "
+        return None, ["The second table %s was not used: no column %s in %s. Remedy: add it to `asciicols %s` in the "
                       "RA Tcl file." % (name, NAME, os.path.basename(missing[0].path), missing[0].kind)]
     return partner, []
 
@@ -138,8 +145,8 @@ def _joined(table, other, partner, by_net, cancel):
     """(shapes, layer names, notices, notes) of a table with its partner."""
     em, ird = (table, other) if table.kind == EM else (other, table)
     joined = join(em, ird, by_net, cancel)
-    name = "Partner file %s: " % os.path.basename(partner.path)
-    notes = ["partner file: " + n for n in other.notes] + joined.notes
+    name = "%s %s: " % (GIVES[table.kind], os.path.basename(partner.path))
+    notes = ["second table: " + n for n in other.notes] + joined.notes
     if table.kind == EM:
         shapes, names, notices = G.make_shapes(em, joined), em.layers, []
     else:
@@ -188,17 +195,28 @@ def _counts(table, shapes, layers):
     return total.reshape(-1, width).tolist()
 
 
-def summary_text(data):
-    """One paragraph on the loaded table, then its notices and the notes of the reader, one per line."""
-    s, r = data.summary, data.result
+def headline(data):
+    """Rows, nets, largest value and violations of the loaded table, on one line."""
+    s = data.summary
     parts = [_rows(s.rows), "%d net%s" % (len(s.nets), "" if len(s.nets) == 1 else "s")]
     if s.largest is not None:
         unit = next(f.unit for f in data.table.fields if f.column == s.ranked)
         parts.append("largest %s %.6g%s" % (_TITLES[s.ranked], s.largest, " " + unit if unit else ""))
     if s.violations is not None:
         parts.append("%s with I/Imax >= 1" % _rows(s.violations))
-    first = "%s, %s: %s, loaded in %.2f s." % (r.net or "All nets", r.analysis, ", ".join(parts), data.seconds)
-    return "\n".join([first] + data.notices + ["Note: " + n for n in data.table.notes])
+    return ", ".join(parts)
+
+
+def remarks(data):
+    """How the drawing differs from the layout, then the notes of the reader."""
+    return data.notices + ["Note: " + n for n in data.table.notes]
+
+
+def summary_text(data):
+    """One paragraph on the loaded table, then its notices, one per line."""
+    r = data.result
+    return "\n".join(["%s, %s: %s, loaded in %.2f s." % (r.net or "All nets", r.analysis, headline(data), data.seconds)]
+                     + remarks(data))
 
 
 # ======================================================================== picture
@@ -282,11 +300,3 @@ def _item_box(shapes, item):
         part = slice(*np.searchsorted(shapes.index, [item, item + 1]).tolist())
     return (int(shapes.x1[part].min()), int(shapes.y1[part].min()),
             int(shapes.x2[part].max()), int(shapes.y2[part].max()))
-
-
-def field_rows(table, row):
-    """[(title, value, unit)] of all fields of a row, the net first."""
-    texts = table.row(row)
-    return [("Net", table.nets[int(table.data["net"][row])] or "(no net)", "")] + [
-        (f.title.replace("(%s)" % f.unit, "").strip(), texts.get(f.column, ""),
-         "not known" if f.unit is None else f.unit) for f in table.fields]

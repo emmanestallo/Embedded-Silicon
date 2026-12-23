@@ -90,7 +90,7 @@ class Registry(unittest.TestCase):
         """PyQt5 with its Qt is imported in gui/qt.py alone and numpy in asciimap.py and wavefile.py alone;
         pyqtgraph needs a Python with ctypes."""
         found, files = set(), 0
-        for pattern in ("emir.py", "emirtool/*.py", "emirtool/gui/*.py", "docs/*.py"):
+        for pattern in ("emir.py", "emirview.py", "emirtool/*.py", "emirtool/gui/*.py", "docs/*.py"):
             for path in glob.glob(os.path.join(ROOT, pattern)):
                 files += 1
                 with open(path, encoding="utf-8") as fh:
