@@ -63,7 +63,7 @@ class SetupEmirpy(unittest.TestCase):
     def ok(self, *args, **env):
         rc, out, err = self.run_script(*args, **env)
         self.assertEqual((rc, err), (0, ""), out)
-        self.assertIn("SETUP PASS: emirpy ready in %s (Python 3.9.6, PyQt5 5.15.11, PyQt5-Qt5 5.15.19, "
+        self.assertIn("SETUP PASS: emirpy ready in %s (Python 3.9.6, PyQt5 5.15.11, PyQt5-Qt5 5.15.19, numpy 2.0.2, "
                       "PyQt5-sip 12.17.1)\n" % env.get("EMIRPY_DIR", self.env_dir), out)
         self.assertNotIn("FAIL", out)
         return out
@@ -92,6 +92,7 @@ class SetupEmirpy(unittest.TestCase):
             [env_py, "-I", "-m", "pip", "check"]]
             + [[env_py, "-I", "-c", "CODE", "import", "PyQt5", "PyQt5"],
                [env_py, "-I", "-c", "CODE", "version", "PyQt5-Qt5"],
+               [env_py, "-I", "-c", "CODE", "import", "numpy", "numpy"],
                [env_py, "-I", "-c", "CODE", "version", "PyQt5-sip"]]
             + [[env_py, "-I", "-c", "CODE", "qt", "plugins", ROOT],
                [env_py, os.path.join(ROOT, "emir.py"), "qt-child", "info", {}]]
@@ -101,7 +102,7 @@ class SetupEmirpy(unittest.TestCase):
         self.assertEqual([tuple(x.split()[:2]) for x in out.splitlines() if x.split()[0] in ("PASS", "FAIL", "SKIP")],
                          [("PASS", n) for n in ("python.version", "python.modules", "venv.python",
                                                 "venv.activate", "pip.install", "pip.check", "import.PyQt5",
-                                                "package.PyQt5-Qt5", "qt.plugins", "qt.offscreen")]
+                                                "package.PyQt5-Qt5", "import.numpy", "qt.plugins", "qt.offscreen")]
                          + [("SKIP", "qt.display")])
         lines = [x.strip() for x in out.splitlines()]
         first = lines.index("Enable it in your shell:") + 1
@@ -215,7 +216,18 @@ class SetupEmirpy(unittest.TestCase):
         self.conf["installed"] = {"PyQt5-sip": None}
         rc, out, _ = self.run_script()
         self.assertEqual(rc, 0)
-        self.assertIn(", PyQt5-Qt5 5.15.19, PyQt5-sip version not known)\n", out)
+        self.assertIn(", PyQt5-Qt5 5.15.19, numpy 2.0.2, PyQt5-sip version not known)\n", out)
+
+    def test_numpy(self):
+        """One check line, against the one pin."""
+        out = self.ok()
+        self.assertEqual(out.count("import.numpy"), 1)
+        self.assertIn("PASS import.numpy got 2.0.2 expected importable, ==2.0.2\n", out)
+        self.conf = {"installed": {"numpy": "2.2.6"}}
+        self.assertIn("FAIL import.numpy got 2.2.6 expected importable, ==2.0.2\n", self.bad("import.numpy"))
+        self.conf = {"fail": {"import numpy": "ImportError: no libstdc++"}}
+        self.assertIn("FAIL import.numpy got ImportError: no libstdc++ expected importable, ==2.0.2\n",
+                      self.bad("import.numpy"))
 
     def test_ranges(self):
         """Only an exact pin is compared; the script and a requirements.txt of its own in another folder."""

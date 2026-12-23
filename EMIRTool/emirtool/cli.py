@@ -14,7 +14,9 @@ cli.py -- command line of EMIRTool (argparse); the GUI is imported only when it 
   emir.py --scopes VCD                   print the scope paths of a VCD file and their types
   emir.py [SETUP] --libs                 print the libraries of the libraries folder and their number (libscan.py)
   emir.py [SETUP] --cells LIB            print the cells of a library with their views, and their number
-  emir.py --unchecked                    list every switch, command and key that is not confirmed
+  emir.py [SETUP] --results [DIR]        read the EM/IR result tables of a folder (default: the output folder of the
+                                         last run): columns, rows, notes and summary of each, then RESULTS PASS | FAIL
+  emir.py --unchecked                    list every switch, command, key and column title that is not confirmed
   emir.py --qt-report                    why Qt starts or does not start on this machine (gui/qtreport.py)
   emir.py make-subckt | make-sig ...     two preprocessing steps by hand (internal.py)
 GUI only: --theme dark|light (remembered).
@@ -85,6 +87,9 @@ def build_parser():
     mode.add_argument("--scopes", metavar="VCD", help="print the scope paths of a VCD file")
     mode.add_argument("--libs", action="store_true", help="print the libraries of the libraries folder")
     mode.add_argument("--cells", metavar="LIB", help="print the cells of a library and the names of their views")
+    mode.add_argument("--results", nargs="?", const="", metavar="DIR",
+                      help="read the EM/IR result tables (.ascii) of a folder and print a summary of each; without DIR "
+                           "the output folder of the last run of the setup")
     mode.add_argument("--unchecked", action="store_true", help="list what is not confirmed about the tools")
     mode.add_argument("--qt-report", action="store_true",
                       help="print why the window opens or does not open on this machine; needs no display")
@@ -377,6 +382,26 @@ def _cmd_list(args, setup):
     return 0
 
 
+def _cmd_results(folder):
+    from .results import check
+
+    def out(line):
+        print(line)
+        sys.stdout.flush()
+    return 0 if check(folder, out) else 1
+
+
+def _cmd_last_results(setup):
+    from .core import FlowError
+    from .results import default_folder
+    try:
+        folder = default_folder(setup)
+    except FlowError as e:
+        print("RESULTS FAIL: %s" % e)
+        return 1
+    return _cmd_results(folder)
+
+
 def _cmd_gui(args):
     from .gui.app import main as gui_main             # imports Qt only when it is called
     from .setup import default_setup_path
@@ -451,8 +476,9 @@ def _main(argv):
     if args.steps and not (args.prep or args.show):
         parser.error("--steps applies to --prep and --print")
     if args.unchecked:
+        from .asciimap import unchecked_report
         for line in (X.unchecked_report() + [""] + V.unchecked_report() + [""] + XA.unchecked_report() + [""]
-                     + S.unchecked_report()):
+                     + S.unchecked_report() + [""] + unchecked_report()):
             print(line)
         return 0
     if args.qt_report:
@@ -460,7 +486,10 @@ def _main(argv):
     if args.scopes is not None:
         return _cmd_scopes(args.scopes)
     listing = args.libs or args.cells is not None
-    if not (args.show or args.write_cfg or args.prep or args.print_run or args.run or listing):
+    if args.results:
+        return _cmd_results(args.results)
+    results = args.results is not None                # of the last run: needs the setup
+    if not (args.show or args.write_cfg or args.prep or args.print_run or args.run or listing or results):
         return _cmd_gui(args)
     if args.setup and not os.path.isfile(args.setup):
         parser.error("setup file not found: %s" % os.path.abspath(args.setup))
@@ -472,6 +501,8 @@ def _main(argv):
         return 1
     if listing:
         return _cmd_list(args, setup)
+    if results:
+        return _cmd_last_results(setup)
     if args.show:
         return _cmd_print(args, setup)
     if args.write_cfg:

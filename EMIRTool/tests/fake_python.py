@@ -3,10 +3,10 @@
 Started as `fake_python.py EXE ARGS...` by the small scripts write_exe() creates (EXE: path of that script). It plays
 the calls setup_emirpy.sh makes: the question for version, path and missing modules (-c CODE OPTIONAL NEEDED ...),
 -m venv, -m pip, emir.py --qt-report and -m unittest. The code of the probes (-c CODE import PACKAGE MODULE, version
-PACKAGE, qt NAME DIR) and of the start of the tests (-c CODE unittest) is executed, with a PyQt5 that holds no Qt and
-the metadata "pip install" writes; the Qt probe starts Qt with emir.py qt-child qt or info. Every call is appended
-to $FAKE_PYTHON_TRACE as a JSON line [EXE, ARG, ...], CODE replaced by "CODE"; the start of Qt and of the tests have
-their Qt variables as a last item.
+PACKAGE, qt NAME DIR) and of the start of the tests (-c CODE unittest) is executed, with a PyQt5 that holds no Qt, an
+empty numpy and the metadata "pip install" writes; the Qt probe starts Qt with emir.py qt-child qt or info. Every call
+is appended to $FAKE_PYTHON_TRACE as a JSON line [EXE, ARG, ...], CODE replaced by "CODE"; the start of Qt and of the
+tests have their Qt variables as a last item.
 
 $FAKE_PYTHON holds a JSON object:
     version    {file name of an interpreter: version}, default 3.9.6; an environment keeps the version that built it
@@ -39,7 +39,7 @@ QT_VARIABLES = ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PAT
                 "EMIRTOOL_SAVED_ENV")
 
 
-INSTALLED = {"PyQt5": "5.15.11", "PyQt5-Qt5": "5.15.19", "PyQt5-sip": "12.17.1"}
+INSTALLED = {"PyQt5": "5.15.11", "PyQt5-Qt5": "5.15.19", "PyQt5-sip": "12.17.1", "numpy": "2.0.2"}
 
 
 def install(site, versions):
@@ -114,6 +114,8 @@ def main(exe, args):
         os.makedirs(os.path.join(env, "site", "PyQt5", "Qt5", "plugins", "platforms"), exist_ok=True)
         for name in ("__init__.py", os.path.join("Qt5", "plugins", "platforms", "libqstub.so")):
             open(os.path.join(env, "site", "PyQt5", name), "w").close()
+        os.makedirs(os.path.join(env, "site", "numpy"), exist_ok=True)
+        open(os.path.join(env, "site", "numpy", "__init__.py"), "w").close()
         with open(os.path.join(env, "pyvenv.cfg"), "w") as fh:
             fh.write("version = %s\nlacks = %s\n" % (version, " ".join(lacks)))
         for name in ("activate", "activate.csh"):

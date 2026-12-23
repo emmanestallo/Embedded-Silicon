@@ -1,13 +1,14 @@
 # EMIRTool
 
-EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has two parts:
+EMIRTool is the tool around the PrimeSim XA EM/IR flow. It has three parts:
 
 - **Preprocessing:** CDL netlist, GDS stream, parasitic extraction, instance file, signal file and vector file, up to six steps in one chain.
 - **XA run:** the simulation deck, the time windows in the RA Tcl file, the start of `xa` and the check of what it leaves.
+- **Results:** a map of the EM and IR-drop violations of a run, with the metal layers to highlight.
 
 By default the parasitic extraction is a plain one, without a config file. The EM/IR flow needs the power SPF file: set `TARGET_PWRA` to `YES` in the [config table](#switch-of-the-config-file).
 
-The window has one tab for each part. The command line runs the same steps from the same setup file. Every step is judged from the files it leaves.
+The window has one tab for each part. The command line runs the steps of the first two from the same setup file and checks the result files of the third. Every step is judged from the files it leaves.
 
 **Workflow in the window**
 
@@ -15,10 +16,11 @@ The window has one tab for each part. The command line runs the same steps from 
 2. On the tab **Preprocessing**, check the steps to run, fill in their forms and press **Run steps**. The verdict is `PREP PASS`, `PREP FAIL` or `PREP UNVERIFIED`.
 3. On the tab **Run**, fill in the form and start the **Initial run**. Find the time windows of the peak supply current in its result.
 4. Enter the time windows, select **EM/IR run** and press **Run XA**. The verdict is `RUN PASS`, `RUN FAIL` or `RUN UNVERIFIED`.
+5. On the tab **Results**, select a result file of the run and press **Load**. Click a layer to highlight it.
 
 ![Preprocessing tab, step Parasitic extraction, after a passing chain with the stubs](docs/screenshots/prep_extraction.png)
 
-**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.9.0 has not run there yet. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
+**Status:** tested on synthetic data with stubs in place of `xcalibre`, `vcd2vec` and `xa`. The engineer has tested an earlier version on the server (2026-12-23); version 0.10.0 has not run there yet, and the tab **Results** has never read a file of a real run. The switches and keys of `xcalibre` and `vcd2vec`, and part of the XA commands, come from the engineer's description of the flow (2026-12-22) and are unchecked. The engineer has confirmed the output switches of the CDL and GDS steps, the corners, folder and name of the SPF files, when the extraction gets the config file, and that `xcalibre` does not rewrite an existing file (2026-12-23); `python3 emir.py --unchecked` lists what is left. See [First run on the server](#first-run-on-the-server).
 
 ## Contents
 
@@ -29,6 +31,7 @@ The window has one tab for each part. The command line runs the same steps from 
 - [The preprocessing steps](#the-preprocessing-steps)
 - [The config file](#the-config-file)
 - [The XA run](#the-xa-run)
+- [The results](#the-results)
 - [Checks and step statuses](#checks-and-step-statuses)
 - [Command line](#command-line)
 - [Files written by the tool](#files-written-by-the-tool)
@@ -85,9 +88,10 @@ EMIRTool works with the work area and three folders, by default all in the work 
 | Component | Requirement |
 |---|---|
 | System | Linux, with `bash` for the setup script |
-| Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation) |
+| Python | 3.8 or newer, with its standard modules `venv`, `zlib` and `ssl` (`ssl` not for an offline installation). Use 3.9 to 3.12 for the tab **Results**: `numpy` 2.0.2 has wheels for these versions only. With 3.8 the installation of the packages fails, above 3.12 pip has to compile numpy |
 | Packages for the window | `PyQt5==5.15.11` and `PyQt5-Qt5==5.15.19` (`requirements.txt`). The versions are exact because PyQt5 5.15.12 does not find its own Qt plugins and must not be installed |
-| Packages for the command line | none |
+| Package for the results | `numpy==2.0.2`: the last version for Python 3.9, with a wheel for Python 3.10 on Linux too. Only the tab **Results** and `--results` use it; without it everything else works |
+| Packages for the other modes of the command line | none |
 | Tools | `xcalibre`, `vcd2vec` and `xa`, each as an executable file or script; PrimeSim XA W-2024.09 is assumed |
 
 Plotting tools that are added to this environment later will need `pyqtgraph`, and with it a Python that has the standard module `ctypes`.
@@ -130,6 +134,7 @@ Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. T
 | `pip.check` | `pip check` reports no broken requirement |
 | `import.PyQt5` | the package can be imported, and its version, shown in the line, is the one of `requirements.txt` |
 | `package.PyQt5-Qt5` | the installed version is the one of `requirements.txt`. The package holds the Qt libraries and has no module to import |
+| `import.numpy` | the same for numpy, which reads the result files |
 | `qt.plugins` | Qt looks for its plugins inside the PyQt5 package, and the folder `platforms` there holds a file; the line shows the path |
 | `qt.offscreen` | a Qt application starts without a display |
 | `qt.display` | a Qt application starts on the display of the shell; `SKIP` when `DISPLAY` is not set |
@@ -137,7 +142,7 @@ Each check prints one line, `PASS|FAIL|SKIP <check> got <...> expected <...>`. T
 
 The `qt` checks start Qt the way the window does. The text `library path corrected` in the line of `qt.offscreen` or `qt.display` means that the shell leads to another Qt and that EMIRTool corrects this for its window, see [Environment of the window](#environment-of-the-window). When one of these two fails, the script prints the [Qt report](#qt-report) below it.
 
-`SETUP PASS` names the versions of Python, PyQt5, PyQt5-Qt5 and PyQt5-sip. PyQt5-sip is not in `requirements.txt`: pip selects a version that fits PyQt5 and the Python in use.
+`SETUP PASS` names the versions of Python, PyQt5, PyQt5-Qt5, numpy and PyQt5-sip. PyQt5-sip is not in `requirements.txt`: pip selects a version that fits PyQt5 and the Python in use.
 
 **After a change of `requirements.txt`,** run the script again. It updates the existing environment in place.
 
@@ -221,7 +226,7 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 ## The window
 
-**Design block.** The two rows above the tabs belong to both. The line under each folder shows whether it exists. The line under **Library** and **Cell** shows how many names were found, or why there is no list.
+**Design block.** The two rows above the tabs belong to all of them. The line under each folder shows whether it exists. The line under **Library** and **Cell** shows how many names were found, or why there is no list.
 
 | Field | Switch | Default | Meaning |
 |---|---|---|---|
@@ -241,7 +246,9 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 
 **Tab Run.** The form is on the left. The right side shows the deck, the command and the notes of the run as it would start now.
 
-**Problems.** The badge in the top right corner counts the problems and warnings of the current tab, and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
+**Tab Results.** The files are on the left, the map is in the middle, the layers and the colours are on the right: see [The results](#the-results). The run bar and the log below the tabs are hidden here to give the map their room; a run that is active goes on, and Ctrl+. stops it.
+
+**Problems.** The badge in the top right corner counts the problems and warnings of the current tab (the tab **Results** has none), and **Run steps** or **Run XA** is enabled when that tab has no problem. An unfinished tab **Run** never blocks the preprocessing. Click the badge for the list; double-click a line to go to its field.
 
 | Control | Tab Preprocessing | Tab Run |
 |---|---|---|
@@ -251,12 +258,12 @@ python3 <path>/EMIRTool/emir.py --qt-report          # with the environment emir
 | **Run folder**, **Output folder** | directory with `run.json` and the console logs of the cell | output directory of the last run |
 | Table | steps of the last chain | runs of this session, newest first |
 
-- **One chain at a time:** while one runs, both tabs are blocked for a new run. The status bar names the one that is running.
+- **One chain at a time:** while one runs, the first two tabs are blocked for a new run. The status bar names the one that is running.
 - **Stop** sends SIGTERM to the process group, and SIGKILL after 5 s. Closing the window during a run asks first, then stops in the same way.
-- **Log:** commands, console output with the step as prefix, check lines and verdicts of both tabs; the last 5000 lines.
+- **Log:** commands, console output with the step as prefix, check lines and verdicts of all tabs; the last 5000 lines.
 - **Questions before a run:** a file that EMIRTool did not write and other cases listed in [Confirmations](#confirmations) are shown in one question. Result files of the extraction that exist already are shown in [a second one](#existing-result-files). **Cancel** starts nothing.
 - **File states:** the lines under the file fields are updated 150 ms after an edit, when a tab is shown, when the window is activated and after a run.
-- **Further keys:** Ctrl+1 and Ctrl+2 select the tab, Ctrl+S saves now, Ctrl+Q closes. The theme button switches between dark and light.
+- **Further keys:** Ctrl+1, Ctrl+2 and Ctrl+3 select the tab, Ctrl+S saves now, Ctrl+Q closes. The theme button switches between dark and light.
 
 ### Confirmations
 
@@ -529,6 +536,87 @@ The deck is written by EMIRTool; the XA command file and the RA Tcl file are the
 
 The last line is `RUN PASS`, `RUN FAIL` with the first failed check, or `RUN UNVERIFIED`. `RUN PASS` states that the run ended and left its files. It does not state that the results are correct or cover all nets.
 
+## The results
+
+Phase II of an EM/IR run writes one text table per net and analysis into the output directory: `xa-<net>_<analysis>.ascii`. The tab **Results** reads these tables and draws each resistor in the colour of its violation level. It writes no file and needs no other output of the run.
+
+![Results tab with a synthetic power grid](docs/screenshots/results_map.png)
+
+**Steps in the window**
+
+1. Open the tab **Results** (Ctrl+3). **Result folder** is filled with the output directory of the last run, and the table below it lists the files. **Last run** does the same again later, **Browse…** chooses another folder, and **Read folder** or Return reads a path that was typed.
+2. Select a file and press **Load**, or double-click it. **Cancel** stops the reading. The window stays usable meanwhile.
+3. Read the text below the buttons: number of rows and nets, the largest value, the rows with I/Imax >= 1, and [notices](#notices).
+4. Click a layer in the list **Layers** to highlight it.
+5. Select a line of the **worst rows**, or click a shape in the map, to see all its fields.
+
+| Analysis | Kind | Rows of the table |
+|---|---|---|
+| `imax`, `irms`, `iabs`, `iavg`, `acpc` | EM | one per resistor |
+| `vmax` | IR drop | one per end of a resistor |
+
+A file `.ascii` with another name is listed as not recognised, with the reason.
+
+### Map
+
+| Action | Effect |
+|---|---|
+| Mouse wheel | zoom around the cursor |
+| Drag with the left button | move the map |
+| **Fit**, F | show everything |
+| **+**, **−** and the same keys | zoom around the centre |
+| Click | select the worst row at this point, within 3 pixels |
+| **Previous**, **Next** | step through the rows at this point, the highest level first |
+| Line of the worst rows | centre the map on the row and mark it |
+
+- **Pixels:** each pixel shows the worst level of the highlighted shapes that touch it. A violation is therefore visible at every zoom, however small its shape is.
+- **Mark:** a blue frame with four arms around the selected row. When the shape is larger than the map, the frame runs along the edge.
+- **Position and length:** the cursor position stands above the map in um, the scale bar in its lower left corner.
+- **Zoom range:** from 1 database unit (0.0001 um) per pixel to 4 times the area of the shapes.
+
+### Layers
+
+![Results tab with one layer highlighted and the worst row selected](docs/screenshots/results_layer.png)
+
+- **Highlight:** a click on a layer shows it in the level colours and the other visible layers in grey. Ctrl+click adds a layer or takes it off, Shift+click selects a range. A second click on the only selected layer, or Esc, ends the highlight.
+- **Nothing selected:** all visible layers are in the level colours.
+- **Visible:** the check box shows or hides a layer. **All visible** and **None visible** set all of them.
+- **Click in the map:** the highlighted layers go first. A grey shape is selected only where no highlighted one lies.
+- **Order:** by name, with the numbers in it compared by value.
+
+### Colours
+
+The list **Violation level** shows the colours with the number of rows of the highlighted layers. The order is that of the map of the tool (EMIR p. 210-211, 214-215; EMIR stands for the PrimeSim EMIR Reference Manual Y-2026.03).
+
+| Level | Colour | Level | Colour |
+|---|---|---|---|
+| 1 | forest green | 6 | orange |
+| 2 | green | 7 | brown |
+| 3 | lime | 8 | maroon |
+| 4 | yellow | 9 | red |
+| 5 | gold | 10, at or above the limit | magenta, in place of the blinking red of the tool |
+
+### Notices
+
+| Notice | Meaning and remedy |
+|---|---|
+| "No columns x2 and y2 in the file: each row is drawn as a square at one point, which is not the real shape" | add `x2 y2` to the line `asciicols em` of the RA Tcl file and repeat phase II. Colours, layers, fields and worst rows are right without them; only the shapes are not |
+| "IR-drop table: the ends of the resistors are drawn as points" | always so for `vmax`: the table has one row per end and no width. The ends are not joined to wires yet |
+| "… slanted: drawn as chains of squares, an approximation" | a wire that is neither horizontal nor vertical |
+| "… without a width: drawn as thin as possible" | width 0, or no column `width` in the file |
+| "Note: …" | what the reader found in the file, for example a title that is [not confirmed](#verification-status-and-limitations) or a unit that is not in the header |
+
+### Check of the result files
+
+**Check result files** reads every table of the folder once and shows columns, rows, notes and a summary of each in a dialog; the same text goes to the log. The last line is `RESULTS PASS` when every file could be read and has known titles only, otherwise `RESULTS FAIL` with the first reason. It does not judge the violations. `python3 emir.py --results` prints the same text.
+
+### Limits of the map
+
+- **One table at a time:** **Load** frees the loaded table before it reads the next one. **Check result files** keeps the map and needs memory for one more table while it runs.
+- **Load time and memory,** measured on synthetic tables on the development machine: about 13 s to read 10 million rows, 15 s until the map is there, and 55 bytes per row for the table. The shapes take 16 bytes per row more.
+- **Drawing:** 0.05 to 0.4 s for 10 million rows. Until the new picture is there, the last one is moved or scaled.
+- **Text files only:** the tool reads neither `.ragds` nor compressed files.
+
 ## Checks and step statuses
 
 A step is judged from its files and its exit code. Console messages are saved and shown, never interpreted, because their texts are not known.
@@ -582,7 +670,8 @@ python3 emir.py [SETUP] --run [--force]        start the XA run
 python3 emir.py --scopes VCD                   list the scope paths of a VCD file
 python3 emir.py [SETUP] --libs                 list the libraries of the libraries folder and their number
 python3 emir.py [SETUP] --cells LIB            list the cells of a library with their views, and their number
-python3 emir.py --unchecked                    list every switch, command and key that is not confirmed
+python3 emir.py [SETUP] --results [DIR]        read the EM/IR result files of a folder and report on them
+python3 emir.py --unchecked                    list every switch, command, key and column title that is not confirmed
 python3 emir.py --qt-report                    why the window opens or does not open on this machine
 python3 emir.py make-subckt --help             the steps subckt and sig (make-sig) by hand
 ```
@@ -600,6 +689,7 @@ python3 emir.py make-subckt --help             the steps subckt and sig (make-si
 | `--target-pwra yes\|no` | override the row `TARGET_PWRA` of the config table, see [Switch of the config file](#switch-of-the-config-file) |
 | `--xcalibre "COMMAND"`, `--spf PATTERN` | override the setup; `PATTERN` is the field **Power SPF file** and takes [its placeholders](#power-spf-file) |
 | `--mode initial\|emir` | override the setup of the XA run |
+| `--results [DIR]` | the text of [Check of the result files](#check-of-the-result-files); without `DIR` the output directory of the last run, which `--mode` selects |
 | `--theme dark\|light` | colour theme of the window |
 | `--version` | version of EMIRTool |
 
@@ -607,8 +697,8 @@ The former names `--extract` for `--prep` and `--lpe-output` for `--spf` still w
 
 | Exit code | Meaning |
 |---|---|
-| 0 | success; with `--prep` and `--run`: every selected step is `ok` |
-| 1 | problems in the setup, or a step that is not `ok` (also `unverified`); with `--libs` and `--cells`: the folder or the library is missing; with `--qt-report`: Qt does not start; for the window: a release of PyQt5 that is known to be unusable |
+| 0 | success; with `--prep` and `--run`: every selected step is `ok`; with `--results`: `RESULTS PASS` |
+| 1 | problems in the setup, or a step that is not `ok` (also `unverified`); with `--libs` and `--cells`: the folder or the library is missing; with `--results`: `RESULTS FAIL`; with `--qt-report`: Qt does not start; for the window: a release of PyQt5 that is known to be unusable |
 | 2 | usage error; for the window: Qt packages missing or setup file not readable |
 
 `--print` names the folder each command is started in, for example `cdl (in <work area>/verification): xcalibre -cdl …`. `--print` and `--print-run` show the SPF file in use with its modification time, or the pattern that matches no file; `--print` also says whether the config file is passed.
@@ -658,7 +748,16 @@ Missing directories of these files are created, except the verification folder a
 
 **Verified on synthetic data.** Unit tests cover the commands, the config file, every validation rule, the checks, stop and close, the command line and the window. Stubs in `tests/` take the place of `xcalibre`, `vcd2vec` and `xa`. The commands and the `emir.cfg` with `TARGET_PWRA: YES` are compared with the engineer's description character by character; the path of the GDS file and the name of the power SPF file follow the engineer's statements of 2026-12-23. The libraries folder is tested on synthetic folder trees.
 
-**Not verified.** The engineer has tested an earlier version on the server; version 0.9.0 has not been run with the real tools. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
+**Results: synthetic files only.** The reader of the result files and the map were tested on files written for the tests, and the map against a second, slow calculation of each pixel. No file of a real run has been read yet. The engineer's report of 2026-12-23 shows the header of one EM table and one IR-drop table:
+
+| Column titles | EM table | IR-drop table |
+|---|---|---|
+| Confirmed by that report | Resistor, Layer, I,current, I/Imax, I,threshold, X, Y, Violation Level, EM Length, Width, Length, Wire Length1 and 2, Wire Width1 and 2 | Resistor, Layer, Voltage, Time, IRDrop in mV and in %, Vmax, X, Y, Level |
+| Guessed from the names of the columns in the manual (EMIR p. 236-239) | X2, Y2, Area, Time, J,current, J/Jmax and the titles of all further columns | X2, Y2 and the titles of all further columns |
+
+The header of the IR-drop table states no unit for X and Y; um is assumed. A guessed title that turns out to be different is not lost: the column is kept, the text below **Load** names it as unknown, and **Check result files** ends with `RESULTS FAIL`. `python3 emir.py --unchecked` lists every guess.
+
+**Not verified.** The engineer has tested an earlier version on the server; version 0.10.0 has not been run with the real tools. The development tests ran on macOS with Python 3.9; the tests on the server are the first step below.
 
 **Open questions for the engineer**
 
@@ -685,6 +784,7 @@ Missing directories of these files are created, except the verification folder a
 - **One run per cell and work area:** two EMIRTool sessions on the same cell write the same files. There is no lock.
 - **Setup file open twice:** the window keeps its setup in memory and overwrites changes made to the file by another program.
 - **Processes outside the group:** **Stop** reaches the process group of the step. A process that starts a session of its own, or a job on another host, is not stopped.
+- **Results:** see [Limits of the map](#limits-of-the-map).
 - **Process left behind:** a step ends with the process EMIRTool started. A helper process that outlives it is left running and is not waited for.
 
 ## First run on the server
@@ -693,15 +793,17 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 
 | Step | Command | Passes when |
 |---|---|---|
-| 1. Setup and tests | `./setup_emirpy.sh --test` in `EMIRTool/`, then enable the environment | the last check is `PASS emirtool.tests` and `SETUP PASS` follows; `qt.display` is `PASS` in a shell with a display |
+| 1. Setup and tests | `./setup_emirpy.sh --test` in `EMIRTool/`, then enable the environment | `PASS import.numpy` is there, the last check is `PASS emirtool.tests` and `SETUP PASS` follows; `qt.display` is `PASS` in a shell with a display |
 | 2. Libraries | `python3 <path>/EMIRTool/emir.py --libs`, then `--cells <lib>` for one library | exit code 0, and the numbers in the two last lines equal those of the Library Manager. Report the numbers and the times in ms, not the names |
 | 3. Commands | `python3 <path>/EMIRTool/emir.py --print --lib <lib> --cell <cell>` | exit code 0, the folders are the right ones, each `xcalibre` command is started in `verification`, and the commands equal the ones typed by hand. Without a folder `verification` the exit code is 1 and the problem names the missing folder: run `xcalibre -config` as usual first |
 | 4. Run | the same with `--prep` in place of `--print`, then once more with `--prep --steps lpe --target-pwra yes` | the last lines are `PREP PASS: 3 of 3 steps ok` and `PREP PASS: 1 of 1 steps ok`. `lpe.output` names the SPF file (`…C.spf`) of today in the first run and the power SPF file (`…C.pwr.spf`) in the second, which also shows `PASS lpe.cfg`. When a run lists files as `needs --overwrite`, results of an earlier run are there: add `--overwrite` if they may be deleted |
-| 5. Window | `python3 <path>/EMIRTool/emir.py` | the window opens without a cut label on both tabs, the lists of **Library** and **Cell** show the numbers of step 2, a run of the same cell asks about the CDL, GDS and SPF files of step 4, and after **Overwrite** it ends with `PREP PASS` |
+| 5. Window | `python3 <path>/EMIRTool/emir.py` | the window opens without a cut label on all tabs, the lists of **Library** and **Cell** show the numbers of step 2, a run of the same cell asks about the CDL, GDS and SPF files of step 4, and after **Overwrite** it ends with `PREP PASS` |
 | 6. Instance and vector files | enter the EMIR folder `<folder>` and the fields of these steps in the window, close it, then `python3 <path>/EMIRTool/emir.py --prep --steps subckt,sig,vec` | the last line is `PREP PASS: 3 of 3 steps ok`, and the files equal the ones made by hand |
 | 7. Deck | `python3 <path>/EMIRTool/emir.py --print-run --mode emir`, with `xa.cfg`, `ra.ratcl` and the models file in `<folder>` | exit code 0, and the deck matches the one written by hand |
 | 8. XA run | `python3 <path>/EMIRTool/emir.py --run --mode initial`, then `--mode emir` | the last line is `RUN PASS`, or `RUN UNVERIFIED` as long as `run.done_text` is not set |
 | 9. Run tab | tab **Run** in the window, **Run XA** in both modes | the deck shown equals the one of step 7, and the verdict equals that of step 8 |
+| 10. Result files | tab **Results**, **Last run**, **Check result files** | the last line of the dialog is `RESULTS PASS`. Otherwise report the titles it names as unknown, or the line it could not read, in own words |
+| 11. Map | select a file, **Load** | the first line of the worst rows equals the first row XA lists for that net and analysis: resistor, layer and value. The map looks like the layout of the net, or the notice about `x2 y2` is there |
 
 - **Tests alone:** `python3 -m unittest discover -s tests` in `EMIRTool/`. The last line is `OK`, or `OK` with a number of skipped tests when the Qt packages or a shell are missing.
 - **Layout tests in step 1:** `test_forms_fit_the_default_size` and `test_room_for_names_commands_and_keys` measure the forms with the fonts installed on the machine. When only these two fail, the fonts of the server need more room than the forms allow at 1200 x 820; the environment and the tool work in spite of `SETUP FAIL: emirtool.tests`, and steps 2 to 5 can go on. Report the two names.
@@ -756,6 +858,12 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `No module named '_ctypes'` | EMIRTool needs no `ctypes` since version 0.3.1. Update EMIRTool and run `setup_emirpy.sh` again; an existing environment stays valid |
 | `SETUP FAIL: pip.install` | the lines above it are the end of the output of pip. Without network access, use `--wheels DIR` |
 | `import.PyQt5` passes, `qt.offscreen` or `qt.display` fails | read the Qt report below the check; the rows above explain its lines |
+| "the results need numpy, which cannot be imported" on the tab **Results** | numpy is missing or does not fit this Python. Run `setup_emirpy.sh` again and read the line `import.numpy`. The other tabs work without it |
+| "there is no run folder …" on the tab **Results** | there is no EM/IR run in the output directory of the mode selected on the tab **Run**. Select the mode, or enter the **Result folder** |
+| The folder is read, but no file is listed | the run has not reached phase II, or `raformat` in the RA Tcl file does not name `ascii` |
+| "… line …: … fields, expected …" after **Load** | the row does not fit the titles. The run may still have been writing: load the file again after its end. Otherwise report the line in own words |
+| "changed after it was read: load it again" | the file was written again since **Load**; the fields of a row are read from the file when it is selected |
+| The map shows dots instead of wires | the file has no columns `x2 y2`: see [Notices](#notices) |
 | "setup … is not valid JSON" | the file is left as it is. Correct it, or move it away to start with the defaults |
 
 ## Files and development
@@ -774,12 +882,15 @@ Start every command from step 2 on in the work area, `.../workareas/<user>`. `<f
 | `emirtool/libscan.py` | libraries, cells and views of the libraries folder; warnings of the selection |
 | `emirtool/deck.py`, `xarun.py` | deck; checks, start and judge of the XA run |
 | `emirtool/runner.py` | processes: chain, console log, stop |
+| `emirtool/results.py`, `asciimap.py` | names of the result files and their check; reader of the tables with the list of the column titles (the only import of numpy) |
+| `emirtool/mapgeom.py`, `mapdata.py`, `mapview.py` | shapes, picture and selection; data of the tab; colours and view |
+| `emirtool/background.py` | threads of the tab **Results** |
 | `emirtool/cli.py` | command line |
-| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py` and `run_tab.py`, `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
-| `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `golden/` with the expected config file and decks |
+| `emirtool/gui/` | window: `app.py`, `mainwindow.py`, the tabs `prep_tab.py`, `run_tab.py` and `results_tab.py`, `mapwidget.py` (map), `cfg_panel.py`, `forms.py` (field texts, link between fields and setup), `runpanel.py`, `widgets.py`, `theme.py`, `qt.py` (the only import of PyQt5), `qtenv.py` (environment of the window and of the tools), `qtreport.py` (Qt report) |
+| `tests/` | unit tests, the stubs `fake_*.py`, `window_driver.py` (runs the window as a program of its own), `mapfiles.py` (synthetic result files), `bench_results.py` (load and drawing time, started by hand), `golden/` with the expected config file and decks |
 | `docs/make_screenshots.py` | regenerates `docs/screenshots/*.png` from synthetic data |
 
-**Tests** (about 90 s):
+**Tests** (about 150 s):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests

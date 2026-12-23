@@ -155,6 +155,9 @@ QToolButton#badge[problems="true"] {{ color: {error}; border: 1px solid {error};
 QToolButton#badge[problems="false"] {{ color: {success}; }}
 QTableView::indicator {{ width: 12px; height: 12px; background: {inputBG}; border: 1px solid {dimFG}; }}
 QTableView::indicator:checked {{ background: {accent}; border: 1px solid {accent}; }}
+QTableWidget#layers::item:selected, QTableWidget#layers::item:selected:hover {{ background: {accent};
+    color: {buttonFG}; }}
+QPlainTextEdit[error="true"] {{ border: 1px solid {error}; }}
 """
 
 

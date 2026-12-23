@@ -1,5 +1,6 @@
 """
-mainwindow.py -- the window: header, design block, the tabs Preprocessing and Run, run panel, status bar.
+mainwindow.py -- the window: header, design block, the tabs Preprocessing, Run and Results, run panel,
+status bar.
 
 The window holds one Setup object (self.setup), the single source of truth: forms.Binder and the tabs edit it and call
 changed(), which saves it (debounced 500 ms, atomic) and refreshes the window (debounced 150 ms, because validation and
@@ -7,8 +8,8 @@ previews look at files). Badge, red fields and Run button follow the problems of
 The lists of Library and Cell are read (libscan.py) when their folder changes and when they are opened, in the GUI
 thread: one list of 5000 folders takes about 10 ms on a local disk.
 Nothing here composes a command, a file text or a verdict: they come from prep.py and xarun.py. The jobs run in
-runner.JobRunner, one chain at a time, whose event queue a QTimer polls; every other action is short and runs in the
-GUI thread.
+runner.JobRunner, one chain at a time, whose event queue a QTimer polls; the tab Results reads and draws in threads of
+background.py; every other action is short and runs in the GUI thread.
 
 ask, choose_file, show_text and pick_scope are plain attributes, so that tests and scripts can replace the dialogs.
 """
@@ -30,6 +31,7 @@ from . import qtenv, theme
 from .forms import Binder, texts
 from .prep_tab import PrepTab
 from .qt import QtCore, QtGui, QtWidgets
+from .results_tab import ResultsTab
 from .run_tab import RunTab
 from .runpanel import STATUS_COLOR, STATUS_TEXT, ProblemsDialog, RunPanel, tail_text
 from .widgets import ElidedLabel, TextDialog, exec_, flag, shortcut, tool_button
@@ -41,7 +43,7 @@ __all__ = ["MainWindow"]
 AUTOSAVE_MS = 500
 REFRESH_MS = 150
 POLL_MS = 100
-TITLES = {"prep": "Preprocessing", "run": "Run"}
+TITLES = {"prep": "Preprocessing", "run": "Run", "results": "Results"}        # in the order of the tabs
 # design fields in the order of the Tab key -> (row, column of the label, columns of the field)
 DESIGN = {"workdir": (0, 0, 3), "lib_dir": (0, 4, 3), "verif_dir": (2, 0, 1), "run.rundir": (2, 2, 1), "lib": (2, 4, 1),
           "cell": (2, 6, 1)}
@@ -125,10 +127,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs = QtWidgets.QTabWidget()
         self.prep = PrepTab(self.setup, self.binder, self)
         self.run_tab = RunTab(self.setup, self.binder, self)
-        self.tabs.addTab(self.prep, TITLES["prep"])
-        self.tabs.addTab(self.run_tab, TITLES["run"])
-        self.tabs.setTabToolTip(0, "Ctrl+1")
-        self.tabs.setTabToolTip(1, "Ctrl+2")
+        self.results = ResultsTab(self.setup, self)
+        for k, (page, title) in enumerate(zip((self.prep, self.run_tab, self.results), TITLES.values())):
+            self.tabs.addTab(page, title)
+            self.tabs.setTabToolTip(k, "Ctrl+%d" % (k + 1))
+            shortcut("Ctrl+%d" % (k + 1), self, lambda k=k: self.tabs.setCurrentIndex(k))
         self.prep.cfg.load()
         self.split.addWidget(self.tabs)
         self.panel = RunPanel(lambda token: theme.colors()[token])
@@ -147,8 +150,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for which, table in self.panel.tables.items():
             table.rowActivated.connect(lambda key, w=which: self.show_entry(w, key))
         for seq, slot in (("Ctrl+R", self.run), ("Ctrl+.", self.stop), ("Ctrl+S", self.save_now),
-                          ("Ctrl+Q", self.close), ("Ctrl+1", lambda: self.tabs.setCurrentIndex(0)),
-                          ("Ctrl+2", lambda: self.tabs.setCurrentIndex(1))):
+                          ("Ctrl+Q", self.close)):
             shortcut(seq, self, slot)
         self._theme_text()
 
@@ -212,11 +214,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 read()
 
     def current(self):
-        """The tab on screen: 'prep' or 'run'."""
-        return "prep" if self.tabs.currentIndex() == 0 else "run"
+        """The tab on screen: 'prep', 'run' or 'results'."""
+        return list(TITLES)[self.tabs.currentIndex()]
 
     def _tab_changed(self, _index):
-        self.panel.show_tab(self.current())
+        which = self.current()
+        self.panel.setVisible(which != "results")     # it runs nothing: the room is for the map
+        if which == "results":
+            self.results.shown()
+        else:
+            self.panel.show_tab(which)
         self.refresh()
 
     # ================================================================ messages and dialogs
@@ -352,7 +359,8 @@ class MainWindow(QtWidgets.QMainWindow):
         """Validation, previews and file states of the current setup; no save."""
         self._refresh_timer.stop()
         which = self.current()
-        self.problems, self.warnings = (P if which == "prep" else xarun).validate(self.setup)
+        self.problems, self.warnings = ([], []) if which == "results" else (
+            P if which == "prep" else xarun).validate(self.setup)
         text = _count(len(self.problems), "problem") if self.problems else "No problems"
         if self.warnings:
             text += ", " + _count(len(self.warnings), "warning")
@@ -367,7 +375,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for field, path, state in P.folders(self.setup):
             self.folder_states[field].set_full_text(state)
             self.folder_states[field].setToolTip("\n".join(t for t in (path, state) if t))
-        (self.prep if which == "prep" else self.run_tab).refresh(by_field)
+        if which != "results":
+            (self.prep if which == "prep" else self.run_tab).refresh(by_field)
         self._update_buttons()
         if self._problems_dialog is not None and self._problems_dialog.isVisible():
             self._problems_dialog.show_issues(self.problems, self.warnings, TITLES[self.current()])
@@ -405,6 +414,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.running:
             return
         which = self.current()
+        if which == "results":                        # Ctrl+R; the button is on the other tabs
+            return
         try:
             self._commit()
             self.refresh()
@@ -552,6 +563,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.panel.recolor()
         for step in self.entries["prep"]:
             self._step_status(step, self.panel.tables["prep"].state[step])
+        self.results.recolor()
         self.refresh()
 
     def changeEvent(self, ev):
@@ -598,6 +610,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 [("close", "Close without saving"), ("keep", "Keep the window open")]) != "close":
             ev.ignore()
             return
+        self.results.stop()
         self._poll.stop()
         self._save_timer.stop()
         self._refresh_timer.stop()

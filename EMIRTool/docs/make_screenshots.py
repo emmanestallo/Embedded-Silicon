@@ -17,8 +17,10 @@ Output, light theme, window 1200 x 820:
     prep_signals.png      Preprocessing tab, step Signal file
     run_setup.png         Run tab in EM/IR mode, before a run
     run_result.png        Run tab after a passing run, scrolled to the control files and the time windows
+    results_map.png       Results tab with an invented power grid that has a hot spot
+    results_layer.png     the same with one layer highlighted and the worst row selected
 Prints one line per image and the final line
-    PASS: 6/6 screenshots written, <total> MB in <dir>
+    PASS: 8/8 screenshots written, <total> MB in <dir>
 or FAIL with the reason. Exit code 0 PASS, 1 FAIL.
 """
 import argparse
@@ -32,11 +34,13 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 
+import mapfiles  # noqa: E402  (tests/, synthetic result files)
 from emirtool.setup import Extraction  # noqa: E402  (no Qt)
 
-NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result")
+NAMES = ("prep_extraction_plain", "prep_extraction", "prep_overwrite", "prep_signals", "run_setup", "run_result",
+         "results_map", "results_layer")
 SIZE = (1200, 820)
 QT_NOISE = ("propagateSizeHints", "does not support raise()", "does not support grabbing")
 # the files a real flow brings along, all invented: work area `work`, EMIR folder `emir_mycell`
@@ -63,7 +67,7 @@ SETUP = {
 
 def make_demo_dir():
     """(temporary directory, setup file): the stubs on PATH, Qt settings kept inside."""
-    top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_"))
+    top = os.path.realpath(tempfile.mkdtemp(prefix="emir_demo_", dir="/tmp"))        # the images show this path
     for name in ("bin", "work/emir_mycell", "work/verification/CDLOUT", "work/verification/STREAMOUT"):
         os.makedirs(os.path.join(top, name))
     for name in ("mylib/mycell", "mylib/mycell_tb", "mylib/bias", "mylib/buffer", "otherlib/inv"):
@@ -179,6 +183,22 @@ def shoot(out):
         bar.setValue(bar.maximum())
         if good:
             save(NAMES[5])
+        for name, text in (("irms", mapfiles.power_grid()), ("imax", mapfiles.power_grid(60, 50)),
+                           ("vmax", mapfiles.IRD_HEADER + mapfiles.NET % "NETA" + mapfiles.IRD_ROW)):
+            with open(os.path.join(win.last_output, "xa-NETA_%s.ascii" % name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        win.tabs.setCurrentIndex(2)               # fills in the folder of the run above
+        tab = win.results
+        tab.files.setCurrentCell(2, 0)
+        tab.load()
+        if spin(app, lambda: tab.data is not None and not tab.map.busy(), 20):
+            save(NAMES[6])
+            tab.layers.selectRow(3)
+            tab.worst.setCurrentCell(0, 0)
+            spin(app, lambda: not tab.map.busy(), 20)
+            save(NAMES[7])
+        else:
+            print("error: the map did not load: %s" % tab.state.text())
         win.close()
         QtCore.qInstallMessageHandler(None)
     finally:

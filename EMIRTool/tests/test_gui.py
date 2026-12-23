@@ -226,7 +226,8 @@ class Form(GuiBase):
     def test_default_window(self):
         w = self.open()
         ex = w.setup.extraction
-        self.assertEqual([w.tabs.tabText(k) for k in range(w.tabs.count())], ["Preprocessing", "Run"])
+        self.assertEqual([w.tabs.tabText(k) for k in range(w.tabs.count())], ["Preprocessing", "Run",
+                                                                                  "Results"])
         t = w.prep.table
         self.assertEqual([t.item(r, 0).text() for r in range(t.rowCount())], [P.TITLES[s] for s in P.STEPS])
         self.assertEqual([s for r, s in enumerate(P.STEPS) if t.item(r, 0).checkState()

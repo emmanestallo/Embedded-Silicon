@@ -100,8 +100,8 @@ class Registry(unittest.TestCase):
             self.assertEqual("  %s " % e.name in text, not e.verified, e.name)
 
     def test_packages(self):
-        """PyQt5 with its Qt is the only package, imported in gui/qt.py alone; pyqtgraph and numpy need a Python with
-        ctypes."""
+        """PyQt5 with its Qt is imported in gui/qt.py alone and numpy in asciimap.py alone; pyqtgraph needs a
+        Python with ctypes."""
         found, files = set(), 0
         for pattern in ("emir.py", "emirtool/*.py", "emirtool/gui/*.py", "docs/*.py"):
             for path in glob.glob(os.path.join(ROOT, pattern)):
@@ -113,11 +113,12 @@ class Registry(unittest.TestCase):
                         [n.module] if isinstance(n, ast.ImportFrom) and not n.level else []
                     found.update((name.split(".")[0], os.path.relpath(path, ROOT)) for name in names)
         self.assertGreater(files, 20)
-        self.assertEqual([f for f in sorted(found) if f[0] in ("pyqtgraph", "numpy", "ctypes")], [])
+        self.assertEqual([f for f in sorted(found) if f[0] in ("pyqtgraph", "ctypes", "_ctypes")], [])
+        self.assertEqual([f for name, f in found if name == "numpy"], [os.path.join("emirtool", "asciimap.py")])
         self.assertEqual([f for name, f in found if name == "PyQt5"], [os.path.join("emirtool", "gui", "qt.py")])
         with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
             self.assertEqual([x for x in fh.read().splitlines() if x and not x.startswith("#")], [
-                "PyQt5==5.15.11", "PyQt5-Qt5==5.15.19"])
+                "PyQt5==5.15.11", "PyQt5-Qt5==5.15.19", "numpy==2.0.2"])
 
     def test_removed_step_is_not_named(self):
         """The technology config was removed in 0.4.0. Two places may name it: the loader, which drops the old section,
